@@ -721,18 +721,45 @@ uint32_t Util_converter_y2r_init(void)
 static uint32_t converter_y2r_wait_for_frame(Handle event);
 static void converter_y2r_cancel_frame(void);
 
-/* Legacy single-call paths used to ignore the wait result and always report
- * success. On a timeout the caller then freed or reused buffers that Y2R DMA
- * could still be writing. Confirm completion, otherwise stop the transfer. */
-static uint32_t converter_y2r_finish_legacy(Handle event)
+/* Legacy single-call paths: run one conversion whose parameters and buffers are
+ * already set. The end event is obtained (and cleared) BEFORE the transfer is
+ * started, so a failure to get it can never leave a running transfer behind.
+ * Completion is confirmed before returning; on any failure after the start the
+ * transfer is stopped, so the caller can free or reuse its buffers safely. */
+static uint32_t converter_y2r_run_legacy(void)
 {
-	uint32_t result = converter_y2r_wait_for_frame(event);
+	Handle event = 0;
+	uint32_t result = Y2RU_GetTransferEndEvent(&event);
 
 	if(result != DEF_SUCCESS)
 	{
-		DEF_LOG_RESULT(converter_y2r_wait_for_frame, false, result);
-		converter_y2r_cancel_frame();
+		DEF_LOG_RESULT(Y2RU_GetTransferEndEvent, false, result);
+		return result;
 	}
+
+	result = svcClearEvent(event);
+	if(result != DEF_SUCCESS)
+	{
+		DEF_LOG_RESULT(svcClearEvent, false, result);
+		svcCloseHandle(event);
+		return result;
+	}
+
+	result = Y2RU_StartConversion();
+	if(result == DEF_SUCCESS)
+	{
+		result = converter_y2r_wait_for_frame(event);
+		if(result != DEF_SUCCESS)
+			DEF_LOG_RESULT(converter_y2r_wait_for_frame, false, result);
+	}
+	else
+		DEF_LOG_RESULT(Y2RU_StartConversion, false, result);
+
+	/* Same policy as the planes path: after a start attempt, never return
+	 * while the hardware might still be reading or writing. */
+	if(result != DEF_SUCCESS)
+		converter_y2r_cancel_frame();
+
 	svcCloseHandle(event);
 	return result;
 }
@@ -741,7 +768,6 @@ uint32_t Util_converter_y2r_yuv420p_to_rgb565le(const uint8_t* yuv420p, uint8_t*
 {
 	uint32_t result = DEF_ERR_OTHER;
 	Y2RU_ConversionParams y2r_parameters;
-	Handle conversion_finish_event_handle = 0;
 
 	if(!util_y2r_init)
 		goto not_inited;
@@ -799,22 +825,7 @@ uint32_t Util_converter_y2r_yuv420p_to_rgb565le(const uint8_t* yuv420p, uint8_t*
 		goto nintendo_api_failed;
 	}
 
-	result = Y2RU_StartConversion();
-	if(result != DEF_SUCCESS)
-	{
-		DEF_LOG_RESULT(Y2RU_StartConversion, false, result);
-		goto nintendo_api_failed;
-	}
-
-	result = Y2RU_GetTransferEndEvent(&conversion_finish_event_handle);
-	if(result != DEF_SUCCESS)
-	{
-		DEF_LOG_RESULT(Y2RU_GetTransferEndEvent, false, result);
-		goto nintendo_api_failed;
-	}
-
-	result = converter_y2r_finish_legacy(conversion_finish_event_handle);
-	conversion_finish_event_handle = 0;
+	result = converter_y2r_run_legacy();
 	if(result != DEF_SUCCESS)
 		return result;
 
@@ -837,7 +848,6 @@ uint32_t Util_converter_y2r_yuv420p_to_rgba8888(const uint8_t* yuv420p, uint8_t*
 {
 	uint32_t result = DEF_ERR_OTHER;
 	Y2RU_ConversionParams y2r_parameters;
-	Handle conversion_finish_event_handle = 0;
 
 	if(!util_y2r_init)
 		goto not_inited;
@@ -895,22 +905,7 @@ uint32_t Util_converter_y2r_yuv420p_to_rgba8888(const uint8_t* yuv420p, uint8_t*
 		goto nintendo_api_failed;
 	}
 
-	result = Y2RU_StartConversion();
-	if(result != DEF_SUCCESS)
-	{
-		DEF_LOG_RESULT(Y2RU_StartConversion, false, result);
-		goto nintendo_api_failed;
-	}
-
-	result = Y2RU_GetTransferEndEvent(&conversion_finish_event_handle);
-	if(result != DEF_SUCCESS)
-	{
-		DEF_LOG_RESULT(Y2RU_GetTransferEndEvent, false, result);
-		goto nintendo_api_failed;
-	}
-
-	result = converter_y2r_finish_legacy(conversion_finish_event_handle);
-	conversion_finish_event_handle = 0;
+	result = converter_y2r_run_legacy();
 	if(result != DEF_SUCCESS)
 		return result;
 
@@ -933,7 +928,6 @@ uint32_t Util_converter_y2r_yuv420p_to_rgba8888_direct(const uint8_t* yuv420p, u
 {
 	uint32_t result = DEF_ERR_OTHER;
 	Y2RU_ConversionParams y2r_parameters;
-	Handle conversion_finish_event_handle = 0;
 
 	if(!util_y2r_init)
 		goto not_inited;
@@ -974,14 +968,7 @@ uint32_t Util_converter_y2r_yuv420p_to_rgba8888_direct(const uint8_t* yuv420p, u
 	result = Y2RU_SetReceiving(dst, (uint32_t)width * height * 4, (uint32_t)width * 4 * 8, (uint32_t)(tex_width - width) * 4 * 8);
 	if(result != DEF_SUCCESS) { DEF_LOG_RESULT(Y2RU_SetReceiving, false, result); goto nintendo_api_failed; }
 
-	result = Y2RU_StartConversion();
-	if(result != DEF_SUCCESS) { DEF_LOG_RESULT(Y2RU_StartConversion, false, result); goto nintendo_api_failed; }
-
-	result = Y2RU_GetTransferEndEvent(&conversion_finish_event_handle);
-	if(result != DEF_SUCCESS) { DEF_LOG_RESULT(Y2RU_GetTransferEndEvent, false, result); goto nintendo_api_failed; }
-
-	result = converter_y2r_finish_legacy(conversion_finish_event_handle);
-	conversion_finish_event_handle = 0;
+	result = converter_y2r_run_legacy();
 	if(result != DEF_SUCCESS)
 		return result;
 	return DEF_SUCCESS;
@@ -993,8 +980,6 @@ uint32_t Util_converter_y2r_yuv420p_to_rgba8888_direct(const uint8_t* yuv420p, u
 	return DEF_ERR_INVALID_ARG;
 
 	nintendo_api_failed:
-	if(conversion_finish_event_handle)
-		svcCloseHandle(conversion_finish_event_handle);
 	return result;
 }
 
@@ -1002,7 +987,6 @@ uint32_t Util_converter_y2r_yuv420p_sbs_to_rgba8888(const uint8_t* yuv420p, uint
 {
 	uint32_t result = DEF_ERR_OTHER;
 	Y2RU_ConversionParams y2r_parameters;
-	Handle conversion_finish_event_handle = 0;
 	uint16_t half_w = full_width / 2;
 	uint32_t y_size = (uint32_t)full_width * height;          // Y plane bytes (full width)
 	uint32_t uv_size = y_size / 4;                            // U or V plane bytes (full width)
@@ -1047,14 +1031,7 @@ uint32_t Util_converter_y2r_yuv420p_sbs_to_rgba8888(const uint8_t* yuv420p, uint
 	result = Y2RU_SetReceiving(dst_left, (uint32_t)half_w * height * 4, (uint32_t)half_w * 4 * 8, (uint32_t)(tex_width - half_w) * 4 * 8);
 	if(result != DEF_SUCCESS) { DEF_LOG_RESULT(Y2RU_SetReceiving, false, result); goto nintendo_api_failed; }
 
-	result = Y2RU_StartConversion();
-	if(result != DEF_SUCCESS) { DEF_LOG_RESULT(Y2RU_StartConversion, false, result); goto nintendo_api_failed; }
-
-	result = Y2RU_GetTransferEndEvent(&conversion_finish_event_handle);
-	if(result != DEF_SUCCESS) { DEF_LOG_RESULT(Y2RU_GetTransferEndEvent, false, result); goto nintendo_api_failed; }
-
-	result = converter_y2r_finish_legacy(conversion_finish_event_handle);
-	conversion_finish_event_handle = 0;
+	result = converter_y2r_run_legacy();
 	if(result != DEF_SUCCESS)
 		return result;
 
@@ -1077,14 +1054,7 @@ uint32_t Util_converter_y2r_yuv420p_sbs_to_rgba8888(const uint8_t* yuv420p, uint
 	result = Y2RU_SetReceiving(dst_right, (uint32_t)half_w * height * 4, (uint32_t)half_w * 4 * 8, (uint32_t)(tex_width - half_w) * 4 * 8);
 	if(result != DEF_SUCCESS) { DEF_LOG_RESULT(Y2RU_SetReceiving, false, result); goto nintendo_api_failed; }
 
-	result = Y2RU_StartConversion();
-	if(result != DEF_SUCCESS) { DEF_LOG_RESULT(Y2RU_StartConversion, false, result); goto nintendo_api_failed; }
-
-	result = Y2RU_GetTransferEndEvent(&conversion_finish_event_handle);
-	if(result != DEF_SUCCESS) { DEF_LOG_RESULT(Y2RU_GetTransferEndEvent, false, result); goto nintendo_api_failed; }
-
-	result = converter_y2r_finish_legacy(conversion_finish_event_handle);
-	conversion_finish_event_handle = 0;
+	result = converter_y2r_run_legacy();
 	if(result != DEF_SUCCESS)
 		return result;
 
@@ -1097,8 +1067,6 @@ uint32_t Util_converter_y2r_yuv420p_sbs_to_rgba8888(const uint8_t* yuv420p, uint
 	return DEF_ERR_INVALID_ARG;
 
 	nintendo_api_failed:
-	if(conversion_finish_event_handle)
-		svcCloseHandle(conversion_finish_event_handle);
 	return result;
 }
 

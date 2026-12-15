@@ -69,6 +69,14 @@ uint32_t Util_decoder_mvd_init(uint8_t session);
 void Util_decoder_audio_get_info(Media_a_info* audio_info, uint8_t audio_index, uint8_t session);
 
 /**
+ * @brief Whether an audio track could be opened by Util_decoder_audio_init()
+ * (unsupported tracks are skipped instead of failing the whole init).
+ * @param audio_index (in) Audio track index.
+ * @param session (in) Session number.
+*/
+bool Util_decoder_audio_is_track_initialized(uint8_t audio_index, uint8_t session);
+
+/**
  * @brief Get video info.
  * Do nothing if video decoder is not initialized.
  * @param video_info (out) Pointer for video info.
@@ -218,6 +226,16 @@ uint32_t Util_decoder_audio_decode(uint32_t* samples, uint8_t** raw_data, double
 uint32_t Util_decoder_video_decode(uint8_t packet_index, uint8_t session);
 
 /**
+ * @brief End of stream: flush frames the software decoder is still holding (B-frame delay).
+ * Call repeatedly after the last packet was decoded.
+ * @param packet_index (in) Packet index.
+ * @param session (in) Session number.
+ * @return DEF_SUCCESS (got a frame / made progress, call again), DEF_ERR_TRY_AGAIN (raw buffer full),
+ * DEF_ERR_NEED_MORE_INPUT (fully drained), or DEF_ERR_* on failure.
+*/
+uint32_t Util_decoder_video_drain(uint8_t packet_index, uint8_t session);
+
+/**
  * @brief Decode video using MVD service.
  * Call it after calling Util_decoder_ready_video_packet().
  * @param session (in) Session number.
@@ -346,6 +364,7 @@ void Util_decoder_close_file(uint8_t session);
 #define Util_decoder_video_init(...) DEF_ERR_DISABLED
 #define Util_decoder_mvd_init(...) DEF_ERR_DISABLED
 #define Util_decoder_audio_get_info(...)
+#define Util_decoder_audio_is_track_initialized(...) false
 #define Util_decoder_video_get_info(...)
 #define Util_decoder_clear_cache_packet(...)
 #define Util_decoder_get_available_packet_num(...) 0
@@ -361,6 +380,7 @@ void Util_decoder_close_file(uint8_t session);
 #define Util_decoder_mvd_get_raw_image_buffer_size(...) 0
 #define Util_decoder_audio_decode(...) DEF_ERR_DISABLED
 #define Util_decoder_video_decode(...) DEF_ERR_DISABLED
+#define Util_decoder_video_drain(...) DEF_ERR_DISABLED
 #define Util_decoder_mvd_decode(...) DEF_ERR_DISABLED
 #define Util_decoder_video_clear_raw_image(...)
 #define Util_decoder_mvd_clear_raw_image(...)

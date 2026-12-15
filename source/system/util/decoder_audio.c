@@ -56,9 +56,58 @@ static uint8_t util_audio_decoder_sample_format_size_table[] =
 	sizeof(int64_t),
 };
 
-uint32_t DecoderAudio_init(uint8_t num_of_audio_tracks, uint8_t session)
+/* Open one audio track. On failure the track is left closed and unusable. */
+static uint32_t decoder_audio_open_track(uint8_t track, uint8_t session)
 {
 	int32_t ffmpeg_result = 0;
+	AVStream* stream = DecoderDemux_format_context(session)->streams[DecoderDemux_audio_stream_num(session, track)];
+
+	util_audio_decoder_codec[session][track] = avcodec_find_decoder(stream->codecpar->codec_id);
+	if(!util_audio_decoder_codec[session][track])
+	{
+		DEF_LOG_RESULT(avcodec_find_decoder, false, DEF_ERR_FFMPEG_RETURNED_NOT_SUCCESS);
+		goto ffmpeg_api_failed;
+	}
+
+	util_audio_decoder_context[session][track] = avcodec_alloc_context3(util_audio_decoder_codec[session][track]);
+	if(!util_audio_decoder_context[session][track])
+	{
+		DEF_LOG_RESULT(avcodec_alloc_context3, false, DEF_ERR_FFMPEG_RETURNED_NOT_SUCCESS);
+		goto ffmpeg_api_failed;
+	}
+
+	ffmpeg_result = avcodec_parameters_to_context(util_audio_decoder_context[session][track], stream->codecpar);
+	if(ffmpeg_result != 0)
+	{
+		DEF_LOG_RESULT(avcodec_parameters_to_context, false, ffmpeg_result);
+		goto ffmpeg_api_failed;
+	}
+
+	util_audio_decoder_context[session][track]->flags = AV_CODEC_FLAG_OUTPUT_CORRUPT;
+	ffmpeg_result = avcodec_open2(util_audio_decoder_context[session][track], util_audio_decoder_codec[session][track], NULL);
+	if(ffmpeg_result != 0)
+	{
+		DEF_LOG_RESULT(avcodec_open2, false, ffmpeg_result);
+		goto ffmpeg_api_failed;
+	}
+
+	util_audio_decoder_init[session][track] = true;
+	return DEF_SUCCESS;
+
+	ffmpeg_api_failed:
+	util_audio_decoder_init[session][track] = false;
+	avcodec_free_context(&util_audio_decoder_context[session][track]);
+	return DEF_ERR_FFMPEG_RETURNED_NOT_SUCCESS;
+}
+
+/* Tracks are opened one by one: an unsupported track (e.g. a codec missing from
+ * this FFmpeg build) only disables that track. Previously one failure closed every
+ * track, so a file with one bad track played without any sound.
+ * Succeeds if at least one track could be opened; DecoderAudio_is_track_initialized()
+ * tells which ones. */
+uint32_t DecoderAudio_init(uint8_t num_of_audio_tracks, uint8_t session)
+{
+	uint8_t num_of_opened = 0;
 
 	if(num_of_audio_tracks == 0 || num_of_audio_tracks > DEF_DECODER_MAX_AUDIO_TRACKS || session >= DEF_DECODER_MAX_SESSIONS)
 		goto invalid_arg;
@@ -80,37 +129,14 @@ uint32_t DecoderAudio_init(uint8_t num_of_audio_tracks, uint8_t session)
 
 	for(uint8_t i = 0; i < num_of_audio_tracks; i++)
 	{
-		util_audio_decoder_codec[session][i] = avcodec_find_decoder(DecoderDemux_format_context(session)->streams[DecoderDemux_audio_stream_num(session, i)]->codecpar->codec_id);
-		if(!util_audio_decoder_codec[session][i])
-		{
-			DEF_LOG_RESULT(avcodec_find_decoder, false, DEF_ERR_FFMPEG_RETURNED_NOT_SUCCESS);
-			goto ffmpeg_api_failed;
-		}
-
-		util_audio_decoder_context[session][i] = avcodec_alloc_context3(util_audio_decoder_codec[session][i]);
-		if(!util_audio_decoder_context[session][i])
-		{
-			DEF_LOG_RESULT(avcodec_alloc_context3, false, DEF_ERR_FFMPEG_RETURNED_NOT_SUCCESS);
-			goto ffmpeg_api_failed;
-		}
-
-		ffmpeg_result = avcodec_parameters_to_context(util_audio_decoder_context[session][i], DecoderDemux_format_context(session)->streams[DecoderDemux_audio_stream_num(session, i)]->codecpar);
-		if(ffmpeg_result != 0)
-		{
-			DEF_LOG_RESULT(avcodec_parameters_to_context, false, ffmpeg_result);
-			goto ffmpeg_api_failed;
-		}
-
-		util_audio_decoder_context[session][i]->flags = AV_CODEC_FLAG_OUTPUT_CORRUPT;
-		ffmpeg_result = avcodec_open2(util_audio_decoder_context[session][i], util_audio_decoder_codec[session][i], NULL);
-		if(ffmpeg_result != 0)
-		{
-			DEF_LOG_RESULT(avcodec_open2, false, ffmpeg_result);
-			goto ffmpeg_api_failed;
-		}
-
-		util_audio_decoder_init[session][i] = true;
+		if(decoder_audio_open_track(i, session) == DEF_SUCCESS)
+			num_of_opened++;
+		else
+			DEF_LOG_FORMAT("Audio track #%" PRIu8 " is not supported, skipped.", i);
 	}
+
+	if(num_of_opened == 0)
+		return DEF_ERR_FFMPEG_RETURNED_NOT_SUCCESS;
 
 	return DEF_SUCCESS;
 
@@ -122,14 +148,14 @@ uint32_t DecoderAudio_init(uint8_t num_of_audio_tracks, uint8_t session)
 
 	already_inited:
 	return DEF_ERR_ALREADY_INITIALIZED;
+}
 
-	ffmpeg_api_failed:
-	for(uint8_t i = 0; i < DEF_DECODER_MAX_AUDIO_TRACKS; i++)
-	{
-		util_audio_decoder_init[session][i] = false;
-		avcodec_free_context(&util_audio_decoder_context[session][i]);
-	}
-	return DEF_ERR_FFMPEG_RETURNED_NOT_SUCCESS;
+bool DecoderAudio_is_track_initialized(uint8_t track, uint8_t session)
+{
+	if(track >= DEF_DECODER_MAX_AUDIO_TRACKS || session >= DEF_DECODER_MAX_SESSIONS)
+		return false;
+
+	return util_audio_decoder_init[session][track];
 }
 
 void DecoderAudio_exit(uint8_t session)
@@ -145,6 +171,13 @@ void DecoderAudio_exit(uint8_t session)
 			av_packet_free(&util_audio_decoder_packet[session][i]);
 			av_packet_free(&util_audio_decoder_cache_packet[session][i]);
 			av_frame_free(&util_audio_decoder_raw_data[session][i]);
+		}
+		else
+		{
+			//A track that could not be opened can still hold a packet routed from the demuxer.
+			util_audio_decoder_cache_packet_ready[session][i] = false;
+			util_audio_decoder_packet_ready[session][i] = false;
+			av_packet_free(&util_audio_decoder_cache_packet[session][i]);
 		}
 	}
 }

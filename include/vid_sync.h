@@ -7,6 +7,11 @@ void Vid_init_desync_data(void);
 /** Recompute audio_current_pos from the speaker queue now (cheap, lock-free). */
 void Vid_refresh_audio_current_pos(void);
 void Vid_update_video_delay(Vid_eye eye_index);
+/** Queue a control message (abort request / abort reply) that must not be lost.
+ *  A full queue is retried (each try already waits QUEUE_OP_TIMEOUT_US) instead of
+ *  giving up; other errors (queue deleted) are returned so the caller does not wait
+ *  for a reply to a message that was never sent. */
+uint32_t Vid_queue_add_control(Queue_data* queue, uint32_t event_id, Queue_option option);
 void Vid_update_decoding_delay(double decoding_time, double* total_delay, Vid_eye eye_index);
 
 #endif //!defined(DEF_VID_SYNC_HPP)

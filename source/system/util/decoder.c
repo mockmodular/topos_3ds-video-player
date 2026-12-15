@@ -69,6 +69,11 @@ void Util_decoder_audio_get_info(Media_a_info* audio_info, uint8_t audio_index, 
 	DecoderAudio_get_info(audio_info, audio_index, session);
 }
 
+bool Util_decoder_audio_is_track_initialized(uint8_t audio_index, uint8_t session)
+{
+	return DecoderAudio_is_track_initialized(audio_index, session);
+}
+
 void Util_decoder_video_get_info(Media_v_info* video_info, uint8_t video_index, uint8_t session)
 {
 	DecoderVideoSoft_get_info(video_info, video_index, session);
@@ -142,6 +147,11 @@ uint32_t Util_decoder_audio_decode(uint32_t* samples, uint8_t** raw_data, double
 uint32_t Util_decoder_video_decode(uint8_t packet_index, uint8_t session)
 {
 	return DecoderVideoSoft_decode(packet_index, session);
+}
+
+uint32_t Util_decoder_video_drain(uint8_t packet_index, uint8_t session)
+{
+	return DecoderVideoSoft_drain(packet_index, session);
 }
 
 uint32_t Util_decoder_mvd_decode(uint8_t session)

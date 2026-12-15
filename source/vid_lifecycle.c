@@ -268,6 +268,7 @@ void Vid_init_video_data(void)
 	Util_sync_unlock(&vid_player.texture_init_free_lock);
 
 	vid_player.sbs_textures_ready = false;
+	vid_player.convert_frame_in_flight = false;
 }
 
 void Vid_init_audio_data(void)

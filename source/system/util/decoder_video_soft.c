@@ -29,6 +29,8 @@ static int util_video_decoder_worker_start_core = 0;
 static bool util_video_decoder_changeable_buffer_size[DEF_DECODER_MAX_SESSIONS][DEF_DECODER_MAX_VIDEO_TRACKS] = { 0, };
 static bool util_video_decoder_cache_packet_ready[DEF_DECODER_MAX_SESSIONS][DEF_DECODER_MAX_VIDEO_TRACKS] = { 0, };
 static bool util_video_decoder_packet_ready[DEF_DECODER_MAX_SESSIONS][DEF_DECODER_MAX_VIDEO_TRACKS] = { 0, };
+/* True once the end-of-stream (NULL) packet was sent; the codec then only returns delayed frames. */
+static bool util_video_decoder_draining[DEF_DECODER_MAX_SESSIONS][DEF_DECODER_MAX_VIDEO_TRACKS] = { 0, };
 static uint16_t util_video_decoder_available_raw_image[DEF_DECODER_MAX_SESSIONS][DEF_DECODER_MAX_VIDEO_TRACKS] = { 0, };
 static uint16_t util_video_decoder_raw_image_ready_index[DEF_DECODER_MAX_SESSIONS][DEF_DECODER_MAX_VIDEO_TRACKS] = { 0, };
 static uint16_t util_video_decoder_raw_image_current_index[DEF_DECODER_MAX_SESSIONS][DEF_DECODER_MAX_VIDEO_TRACKS] = { 0, };
@@ -462,6 +464,7 @@ uint32_t DecoderVideoSoft_init(uint8_t low_resolution, uint8_t num_of_video_trac
 
 		util_video_decoder_max_raw_image[session][i] = DEF_DECODER_MAX_RAW_IMAGE;
 		util_video_decoder_changeable_buffer_size[session][i] = true;
+		util_video_decoder_draining[session][i] = false;
 		util_video_decoder_init[session][i] = true;
 	}
 
@@ -700,8 +703,16 @@ uint32_t DecoderVideoSoft_decode(uint8_t packet_index, uint8_t session)
 
 	if(!util_video_decoder_packet_ready[session][packet_index])
 	{
-		//DEF_LOG_STRING("No packets are available!!!!!");
-		goto try_again;
+		/* Nothing to decode. Not TRY_AGAIN: callers treat TRY_AGAIN as "raw queue
+		 * full, sleep and retry", which never ends when there is no packet. */
+		goto no_packet;
+	}
+
+	if(util_video_decoder_draining[session][packet_index])
+	{
+		//A packet after the end-of-stream drain (should not happen; seek reopens the file): restart the codec.
+		avcodec_flush_buffers(util_video_decoder_context[session][packet_index]);
+		util_video_decoder_draining[session][packet_index] = false;
 	}
 
 	util_video_decoder_changeable_buffer_size[session][packet_index] = false;
@@ -777,6 +788,9 @@ uint32_t DecoderVideoSoft_decode(uint8_t packet_index, uint8_t session)
 	try_again:
 	return DEF_ERR_TRY_AGAIN;
 
+	no_packet:
+	return DEF_ERR_NEED_MORE_INPUT;
+
 	need_more_input:
 	//Packet was consumed but no frame yet (frame-thread pipeline still filling up).
 	av_frame_free(&util_video_decoder_raw_image[session][packet_index][buffer_num]);
@@ -796,6 +810,83 @@ uint32_t DecoderVideoSoft_decode(uint8_t packet_index, uint8_t session)
 	av_packet_free(&util_video_decoder_packet[session][packet_index]);
 	av_frame_free(&util_video_decoder_raw_image[session][packet_index][buffer_num]);
 	return DEF_ERR_FFMPEG_RETURNED_NOT_SUCCESS;
+}
+
+/* End of stream: codecs with B-frames (MPEG-2, H.264) hold back the last 1-2
+ * frames until they are told no more input follows. Send the NULL packet once,
+ * then take one delayed frame per call.
+ * Returns DEF_SUCCESS (progress, call again), DEF_ERR_TRY_AGAIN (raw queue full),
+ * DEF_ERR_NEED_MORE_INPUT (fully drained) or another DEF_ERR_* on failure. */
+uint32_t DecoderVideoSoft_drain(uint8_t packet_index, uint8_t session)
+{
+	int32_t ffmpeg_result = 0;
+	uint16_t buffer_num = 0;
+
+	if(session >= DEF_DECODER_MAX_SESSIONS || packet_index >= DEF_DECODER_MAX_VIDEO_TRACKS)
+		return DEF_ERR_INVALID_ARG;
+
+	if(!DecoderDemux_is_opened(session) || !util_video_decoder_init[session][packet_index])
+		return DEF_ERR_NOT_INITIALIZED;
+
+	//A packet is still waiting to be decoded: finish it before the end-of-stream packet.
+	if(util_video_decoder_packet_ready[session][packet_index])
+	{
+		uint32_t result = DecoderVideoSoft_decode(packet_index, session);
+
+		if(result == DEF_ERR_TRY_AGAIN)
+			return DEF_ERR_TRY_AGAIN;
+		if(result == DEF_SUCCESS || result == DEF_ERR_NEED_MORE_INPUT
+		|| result == DEF_ERR_DECODER_TRY_AGAIN || result == DEF_ERR_DECODER_TRY_AGAIN_NO_OUTPUT)
+			return DEF_SUCCESS;
+
+		return result;
+	}
+
+	if(util_video_decoder_available_raw_image[session][packet_index] >= util_video_decoder_max_raw_image[session][packet_index])
+		return DEF_ERR_TRY_AGAIN;
+
+	if(!util_video_decoder_draining[session][packet_index])
+	{
+		ffmpeg_result = avcodec_send_packet(util_video_decoder_context[session][packet_index], NULL);
+		if(ffmpeg_result != 0 && ffmpeg_result != AVERROR_EOF)
+		{
+			DEF_LOG_RESULT(avcodec_send_packet, false, ffmpeg_result);
+			return DEF_ERR_FFMPEG_RETURNED_NOT_SUCCESS;
+		}
+		util_video_decoder_draining[session][packet_index] = true;
+	}
+
+	util_video_decoder_changeable_buffer_size[session][packet_index] = false;
+	buffer_num = util_video_decoder_raw_image_current_index[session][packet_index];
+
+	util_video_decoder_raw_image[session][packet_index][buffer_num] = av_frame_alloc();
+	if(!util_video_decoder_raw_image[session][packet_index][buffer_num])
+	{
+		DEF_LOG_RESULT(av_frame_alloc, false, DEF_ERR_FFMPEG_RETURNED_NOT_SUCCESS);
+		return DEF_ERR_FFMPEG_RETURNED_NOT_SUCCESS;
+	}
+
+	ffmpeg_result = avcodec_receive_frame(util_video_decoder_context[session][packet_index], util_video_decoder_raw_image[session][packet_index][buffer_num]);
+	if(ffmpeg_result != 0)
+	{
+		av_frame_free(&util_video_decoder_raw_image[session][packet_index][buffer_num]);
+		if(ffmpeg_result == AVERROR_EOF)
+			return DEF_ERR_NEED_MORE_INPUT;
+
+		DEF_LOG_RESULT(avcodec_receive_frame, false, ffmpeg_result);
+		return DEF_ERR_FFMPEG_RETURNED_NOT_SUCCESS;
+	}
+
+	if(buffer_num + 1 < util_video_decoder_max_raw_image[session][packet_index])
+		util_video_decoder_raw_image_current_index[session][packet_index]++;
+	else
+		util_video_decoder_raw_image_current_index[session][packet_index] = 0;
+
+	LightLock_Lock(&util_video_decoder_raw_image_mutex[session][packet_index]);
+	util_video_decoder_available_raw_image[session][packet_index]++;
+	LightLock_Unlock(&util_video_decoder_raw_image_mutex[session][packet_index]);
+
+	return DEF_SUCCESS;
 }
 
 void DecoderVideoSoft_clear_raw_image(uint8_t packet_index, uint8_t session)
@@ -1099,6 +1190,7 @@ void DecoderVideoSoft_exit(uint8_t session)
 			util_video_decoder_init[session][i] = false;
 			util_video_decoder_cache_packet_ready[session][i] = false;
 			util_video_decoder_packet_ready[session][i] = false;
+			util_video_decoder_draining[session][i] = false;
 			avcodec_free_context(&util_video_decoder_context[session][i]);
 			av_packet_free(&util_video_decoder_packet[session][i]);
 			av_packet_free(&util_video_decoder_cache_packet[session][i]);

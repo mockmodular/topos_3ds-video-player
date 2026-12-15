@@ -171,6 +171,53 @@ static void decode_thread_issue_demux_seek(double *seek_start_pos_out)
 	NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_DO_NOT_ADD_IF_EXIST), (result == DEF_SUCCESS), result);
 }
 
+/* End of playback: is there still a decoded video frame the player can show?
+ * A frame moves raw image -> in flight (convert thread) -> texture slot, and
+ * each move marks the new place before leaving the old one. Reading in that
+ * same order (raw, in flight, slots) therefore sees every frame at least once.
+ * The old check looked only at raw images, so up to VIDEO_BUFFERS - 1
+ * converted frames were never shown when playback ended. */
+static bool vid_decode_has_pending_video(void)
+{
+	uint8_t num_of_tracks = vid_player.num_of_video_tracks;
+	uint16_t raw[EYE_MAX] = { 0, };
+	uint32_t min_pending = UINT32_MAX;
+
+	if(num_of_tracks > EYE_MAX)
+		num_of_tracks = EYE_MAX;
+	if(num_of_tracks == 0)
+		return false;
+
+	if(vid_player.sub_state & PLAYER_SUB_STATE_HW_DECODING)
+		raw[0] = Util_decoder_mvd_get_available_raw_image_num(DEF_VID_DECORDER_SESSION_ID);
+	else
+	{
+		for(uint8_t i = 0; i < num_of_tracks; i++)
+			raw[i] = Util_decoder_video_get_available_raw_image_num(i, DEF_VID_DECORDER_SESSION_ID);
+	}
+
+	__atomic_thread_fence(__ATOMIC_SEQ_CST);
+	if(vid_player.convert_frame_in_flight)
+		return true;
+	__atomic_thread_fence(__ATOMIC_SEQ_CST);
+
+	/* Decoded (raw) + converted but not yet shown (texture slots). The demuxer
+	 * opens one video track only; the minimum over tracks is kept so this stays
+	 * correct if that ever changes (a frame is shown only when every track has one). */
+	for(uint8_t i = 0; i < num_of_tracks; i++)
+	{
+		uint8_t store = vid_player.next_store_index[i];
+		uint8_t draw = vid_player.next_draw_index[i];
+		uint8_t slots = (draw <= store) ? (uint8_t)(store - draw) : (uint8_t)((VIDEO_BUFFERS - draw) + store);
+		uint32_t pending = (uint32_t)raw[i] + slots;
+
+		if(pending < min_pending)
+			min_pending = pending;
+	}
+
+	return (min_pending > 0);
+}
+
 /* Consumer/control-thread only: queue events wake the reader, and the active
  * flag prevents duplicate requests until completion has been processed. */
 static void vid_request_packet_refill(bool* reader_active, bool is_eof)
@@ -286,6 +333,7 @@ void Vid_decode_thread(void* arg)
 						is_eof = false;
 						vid_player.is_eof = false;
 						natural_eof_session_held = false;
+						__atomic_store_n(&vid_player.video_drain_state, VID_DRAIN_NONE, __ATOMIC_SEQ_CST);
 						is_read_packet_thread_active = false;
 						is_waiting_video_decoder = false;
 
@@ -345,7 +393,30 @@ void Vid_decode_thread(void* arg)
 								uint8_t playing_ch = 0;
 
 								for(uint8_t i = 0; i < num_of_audio_tracks; i++)
-									Util_decoder_audio_get_info(&vid_player.audio_info[i], i, DEF_VID_DECORDER_SESSION_ID);
+								{
+									if(Util_decoder_audio_is_track_initialized(i, DEF_VID_DECORDER_SESSION_ID))
+										Util_decoder_audio_get_info(&vid_player.audio_info[i], i, DEF_VID_DECORDER_SESSION_ID);
+									else
+									{
+										//This track's codec is not supported; the other tracks still play.
+										memset(&vid_player.audio_info[i], 0x00, sizeof(vid_player.audio_info[i]));
+										strcpy(vid_player.audio_info[i].format_name, "Unsupported format");
+										strcpy(vid_player.audio_info[i].short_format_name, "unsupported");
+									}
+								}
+
+								//Selected track unsupported: play the first track that works.
+								if(!Util_decoder_audio_is_track_initialized(vid_player.active_audio_track, DEF_VID_DECORDER_SESSION_ID))
+								{
+									for(uint8_t i = 0; i < num_of_audio_tracks; i++)
+									{
+										if(Util_decoder_audio_is_track_initialized(i, DEF_VID_DECORDER_SESSION_ID))
+										{
+											vid_player.active_audio_track = i;
+											break;
+										}
+									}
+								}
 
 
 								//3DS only supports up to 2ch.
@@ -400,7 +471,9 @@ void Vid_decode_thread(void* arg)
 
 								/* is_sbs_3d：不读封装/轨侧立体元数据；仅当 Settings→Video 为「auto」时，用 Vid_video_presentation_wh 展示分辨率判定 */
 								vid_player.is_sbs_3d = false;
-								if(sem_cfg.screen_mode == DEF_SEM_SCREEN_MODE_AUTO && num_of_video_tracks > 0)
+								/* Single-track SBS only (the demuxer opens one video track; with two, the SBS
+								 * path below would allocate EYE_RIGHT a second time and leak textures). */
+								if(sem_cfg.screen_mode == DEF_SEM_SCREEN_MODE_AUTO && num_of_video_tracks == 1)
 								{
 									uint32_t w, h;
 
@@ -670,6 +743,7 @@ void Vid_decode_thread(void* arg)
 				is_eof = false;
 				vid_player.is_eof = false;
 				natural_eof_session_held = false;
+				__atomic_store_n(&vid_player.video_drain_state, VID_DRAIN_NONE, __ATOMIC_SEQ_CST);
 				is_waiting_video_decoder = false;
 			vid_player.seek_request_deferred = false;
 			vid_player.seek_exec_epoch_start_ms = osGetTime();
@@ -703,6 +777,7 @@ void Vid_decode_thread(void* arg)
 				is_eof = false;
 				vid_player.is_eof = false;
 				natural_eof_session_held = false;
+				__atomic_store_n(&vid_player.video_drain_state, VID_DRAIN_NONE, __ATOMIC_SEQ_CST);
 				is_waiting_video_decoder = false;
 				/* 本 SEEK 事件已转为正式一波；若仍留 true，视频 seek 后 FINISHED_BUFFERING 会误再入队一次。 */
 				vid_player.seek_request_deferred = false;
@@ -738,6 +813,8 @@ void Vid_decode_thread(void* arg)
 				case DECODE_THREAD_ABORT_REQUEST:
 				case DECODE_THREAD_SHUTDOWN_REQUEST:
 				{
+					uint32_t abort_sent = DEF_ERR_OTHER;
+
 					//Do nothing if player state is idle or prepare playing.
 					if(vid_player.state == PLAYER_STATE_IDLE || vid_player.state == PLAYER_STATE_PREPARE_PLAYING)
 					{
@@ -771,9 +848,11 @@ void Vid_decode_thread(void* arg)
 					Util_decoder_request_io_abort(DEF_VID_DECORDER_SESSION_ID);
 
 					//Wait for read packet thread (also flush queues).
-					DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.read_packet_thread_command_queue, READ_PACKET_THREAD_ABORT_REQUEST,
-					NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_NONE), (result == DEF_SUCCESS), result);
-					while(true)
+					/* Control messages are retried until queued; wait only if one was actually sent.
+					 * abort_sent is separate from result: result is overwritten by every
+					 * (timed-out) Util_queue_get() inside the wait loops. */
+					abort_sent = Vid_queue_add_control(&vid_player.read_packet_thread_command_queue, READ_PACKET_THREAD_ABORT_REQUEST, QUEUE_OPTION_NONE);
+					while(abort_sent == DEF_SUCCESS)
 					{
 						result = Util_queue_get(&vid_player.decode_thread_notification_queue, (uint32_t*)&notification, NULL, QUEUE_OP_TIMEOUT_US);
 						if(result == DEF_SUCCESS && notification == READ_PACKET_THREAD_FINISHED_ABORTING_NOTIFICATION)
@@ -781,11 +860,10 @@ void Vid_decode_thread(void* arg)
 					}
 
 					//Wait for convert thread (also flush queues).
-					DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.convert_thread_command_queue, CONVERT_THREAD_ABORT_REQUEST,
-					NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_NONE), (result == DEF_SUCCESS), result);
-					if(result == DEF_SUCCESS)
+					abort_sent = Vid_queue_add_control(&vid_player.convert_thread_command_queue, CONVERT_THREAD_ABORT_REQUEST, QUEUE_OPTION_NONE);
+					if(abort_sent == DEF_SUCCESS)
 						LightEvent_Signal(&vid_player.convert_wakeup_event);
-					while(true)
+					while(abort_sent == DEF_SUCCESS)
 					{
 						result = Util_queue_get(&vid_player.decode_thread_notification_queue, (uint32_t*)&notification, NULL, QUEUE_OP_TIMEOUT_US);
 						if(result == DEF_SUCCESS && notification == CONVERT_THREAD_FINISHED_ABORTING_NOTIFICATION)
@@ -793,9 +871,8 @@ void Vid_decode_thread(void* arg)
 					}
 
 				//Wait for video decoding thread (also flush queues).
-				DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.decode_video_thread_command_queue, DECODE_VIDEO_THREAD_ABORT_REQUEST,
-				NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_NONE), (result == DEF_SUCCESS), result);
-				while(true)
+				abort_sent = Vid_queue_add_control(&vid_player.decode_video_thread_command_queue, DECODE_VIDEO_THREAD_ABORT_REQUEST, QUEUE_OPTION_NONE);
+				while(abort_sent == DEF_SUCCESS)
 				{
 					result = Util_queue_get(&vid_player.decode_thread_notification_queue, (uint32_t*)&notification, NULL, QUEUE_OP_TIMEOUT_US);
 					if(result == DEF_SUCCESS && notification == DECODE_VIDEO_THREAD_FINISHED_ABORTING_NOTIFICATION)
@@ -805,9 +882,8 @@ void Vid_decode_thread(void* arg)
 				//Wait for audio decode thread (also flush queues).
 				if(vid_player.num_of_audio_tracks > 0)
 				{
-					DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.audio_decode_thread_command_queue, AUDIO_DECODE_THREAD_ABORT_REQUEST,
-					NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_SEND_TO_FRONT), (result == DEF_SUCCESS), result);
-					while(true)
+					abort_sent = Vid_queue_add_control(&vid_player.audio_decode_thread_command_queue, AUDIO_DECODE_THREAD_ABORT_REQUEST, QUEUE_OPTION_SEND_TO_FRONT);
+					while(abort_sent == DEF_SUCCESS)
 					{
 						result = Util_queue_get(&vid_player.decode_thread_notification_queue, (uint32_t*)&notification, NULL, QUEUE_OP_TIMEOUT_US);
 						if(result == DEF_SUCCESS && notification == AUDIO_DECODE_THREAD_FINISHED_ABORTING_NOTIFICATION)
@@ -914,8 +990,18 @@ void Vid_decode_thread(void* arg)
 			switch (notification)
 			{
 				case READ_PACKET_THREAD_FINISHED_READING_EOF_NOTIFICATION:
-					is_eof = true;
-					vid_player.is_eof = true;
+					/* During PREPARE_SEEKING no new reads are requested, so an EOF arriving
+					 * now belongs to a read that started before the seek (the reader
+					 * reports it before it handles the seek). Keeping it would leave
+					 * is_eof set after the seek and block every refill (seek back near
+					 * the end -> playback stops). */
+					if(vid_player.state != PLAYER_STATE_PREPARE_SEEKING)
+					{
+						is_eof = true;
+						vid_player.is_eof = true;
+					}
+					else
+						DEF_LOG_STRING("Ignoring EOF from a read started before the seek.");
 
 				//Fall through.
 				case READ_PACKET_THREAD_FINISHED_READING_NOTIFICATION:
@@ -1207,7 +1293,28 @@ void Vid_decode_thread(void* arg)
 				//Wait for video playback.
 				if(Vid_has_video(vid_player.num_of_video_tracks, vid_player.video_frametime))
 				{
-					if(num_of_video_buffers > 0)
+					/* Software decoding: after the last packet, ask the video thread once to
+					 * pull the frames the codec still holds (B-frame delay). Playback is not
+					 * finished until that is done AND every frame has been shown. The state
+					 * is checked before the pending frames, since draining adds frames. */
+					if(!(vid_player.sub_state & PLAYER_SUB_STATE_HW_DECODING))
+					{
+						uint8_t drain_state = __atomic_load_n(&vid_player.video_drain_state, __ATOMIC_SEQ_CST);
+
+						if(drain_state == VID_DRAIN_NONE && !is_waiting_video_decoder)
+						{
+							//Mark first: the video thread may finish before Util_queue_add() returns.
+							__atomic_store_n(&vid_player.video_drain_state, VID_DRAIN_REQUESTED, __ATOMIC_SEQ_CST);
+							if(Util_queue_add(&vid_player.decode_video_thread_command_queue, DECODE_VIDEO_THREAD_DRAIN_REQUEST,
+							NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_DO_NOT_ADD_IF_EXIST) != DEF_SUCCESS)
+								__atomic_store_n(&vid_player.video_drain_state, VID_DRAIN_NONE, __ATOMIC_SEQ_CST);//Retry next loop.
+						}
+
+						if(__atomic_load_n(&vid_player.video_drain_state, __ATOMIC_SEQ_CST) != VID_DRAIN_DONE)
+							is_video_done = false;
+					}
+
+					if(vid_decode_has_pending_video())
 						is_video_done = false;
 				}
 
@@ -1381,8 +1488,30 @@ void Vid_decode_thread(void* arg)
 
 					if(result == DEF_SUCCESS)
 					{
+						/* Seeking without video: decoded audio is not played while SEEKING, so
+						 * the speaker-based clock (media_current_pos) stays at the old position
+						 * and a forward seek never reached its target (only the 5 s wall timeout
+						 * ended it, having thrown away all audio read meanwhile). Judge by the
+						 * PTS of the audio just decoded instead, and keep the packet that
+						 * reaches the target so playback resumes right there. */
+						if(vid_player.state == PLAYER_STATE_SEEKING
+						&& !Vid_has_video(vid_player.num_of_video_tracks, vid_player.video_frametime)
+						&& !(vid_player.sub_state & PLAYER_SUB_STATE_SEEK_BACKWARD_WAIT))
+						{
+							double packet_end_pos = pos;
+							uint32_t sample_rate = vid_player.audio_info[packet_index].sample_rate;
+
+							if(sample_rate > 0)
+								packet_end_pos += ((double)audio_samples * 1000.0 / sample_rate);
+
+							if(packet_end_pos >= vid_player.seek_demux_target_ms)
+								vid_decode_seek_wave_complete();
+						}
+
 						//When not seeking, hand decoded PCM off to the audio thread (convert+speaker happen there).
-						if(vid_player.state != PLAYER_STATE_SEEKING)
+						//(PREPARE_SEEKING: completing a seek wave above may start the next wave at once;
+						//this packet is from before that seek and must not be played after it.)
+						if(vid_player.state != PLAYER_STATE_SEEKING && vid_player.state != PLAYER_STATE_PREPARE_SEEKING)
 						{
 							Vid_audio_decoded_data* audio_data = (Vid_audio_decoded_data*)malloc(sizeof(Vid_audio_decoded_data));
 							if(audio_data)
@@ -1560,8 +1689,7 @@ void Vid_read_packet_thread(void* arg)
 					}
 
 					//Notify we've done aborting.
-					DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.decode_thread_notification_queue, READ_PACKET_THREAD_FINISHED_ABORTING_NOTIFICATION,
-					NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_NONE), (result == DEF_SUCCESS), result);
+					Vid_queue_add_control(&vid_player.decode_thread_notification_queue, READ_PACKET_THREAD_FINISHED_ABORTING_NOTIFICATION, QUEUE_OPTION_NONE);
 
 					break;
 				}
@@ -1633,10 +1761,18 @@ void Vid_audio_decode_thread(void* arg)
 							Util_sleep(2000);
 						}
 
-						//Broadcast: update audio position to reflect what is actually in the speaker queue.
-						//decode_thread uses this to calculate audio_current_pos = last_decoded_audio_pos - speaker_buffer_health_ms.
+						/* Audio clock input: END time of the audio now queued in NDSP, i.e. this
+						 * chunk's start PTS plus the duration actually queued. Vid_refresh_audio_current_pos
+						 * subtracts the not-yet-played queue (which includes this chunk). */
 						if(result == DEF_SUCCESS)
-							vid_player.last_decoded_audio_pos = audio_data->pos;
+						{
+							double queued_end_pos = audio_data->pos;
+
+							if(parameters.out_sample_rate > 0)
+								queued_end_pos += ((double)parameters.out_samples * 1000.0 / parameters.out_sample_rate);
+
+							vid_player.last_decoded_audio_pos = queued_end_pos;
+						}
 						}
 						else
 							DEF_LOG_RESULT(Util_converter_convert_audio, false, result);
@@ -1651,7 +1787,9 @@ void Vid_audio_decode_thread(void* arg)
 			case AUDIO_DECODE_THREAD_SEEK_REQUEST:
 			case AUDIO_DECODE_THREAD_ABORT_REQUEST:
 			{
-				//Drain all stale decode requests; free their data without touching the speaker.
+				/* Drain stale decode requests; free their data without touching the speaker.
+				 * An ABORT that arrives while a SEEK is being handled must not be thrown
+				 * away with the audio data: the decode thread waits for its reply. */
 				while(true)
 				{
 					Vid_command queued_event = NONE_REQUEST;
@@ -1660,6 +1798,9 @@ void Vid_audio_decode_thread(void* arg)
 					if(Util_queue_get(&vid_player.audio_decode_thread_command_queue,
 					(uint32_t*)&queued_event, &queued_msg, 0) != DEF_SUCCESS)
 						break;
+
+					if(queued_event == AUDIO_DECODE_THREAD_ABORT_REQUEST)
+						event = AUDIO_DECODE_THREAD_ABORT_REQUEST;
 
 					if(queued_event == AUDIO_DECODE_THREAD_DECODE_REQUEST)
 					{
@@ -1677,11 +1818,7 @@ void Vid_audio_decode_thread(void* arg)
 				//For abort: notify decode_thread that the audio queue is clean.
 				//For seek: fire-and-forget, decode_thread does not wait for this notification.
 				if(event == AUDIO_DECODE_THREAD_ABORT_REQUEST)
-				{
-					DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.decode_thread_notification_queue,
-					AUDIO_DECODE_THREAD_FINISHED_ABORTING_NOTIFICATION, NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_NONE),
-					(result == DEF_SUCCESS), result);
-				}
+					Vid_queue_add_control(&vid_player.decode_thread_notification_queue, AUDIO_DECODE_THREAD_FINISHED_ABORTING_NOTIFICATION, QUEUE_OPTION_NONE);
 				break;
 			}
 			default:

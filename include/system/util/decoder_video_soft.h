@@ -20,6 +20,7 @@ void DecoderVideoSoft_skip_packet(uint8_t packet_index, uint8_t session);
 void DecoderVideoSoft_set_raw_image_buffer_size(uint32_t max_num_of_buffer, uint8_t packet_index, uint8_t session);
 uint32_t DecoderVideoSoft_get_raw_image_buffer_size(uint8_t packet_index, uint8_t session);
 uint32_t DecoderVideoSoft_decode(uint8_t packet_index, uint8_t session);
+uint32_t DecoderVideoSoft_drain(uint8_t packet_index, uint8_t session);
 void DecoderVideoSoft_clear_raw_image(uint8_t packet_index, uint8_t session);
 uint16_t DecoderVideoSoft_get_available_raw_image_num(uint8_t packet_index, uint8_t session);
 uint32_t DecoderVideoSoft_get_image(uint8_t** raw_data, double* current_pos, uint32_t width, uint32_t height, uint8_t packet_index, uint8_t session);

@@ -105,7 +105,9 @@ void Vid_main(void)
 
 						/* next_frame_update_time ≤ current_ts：本圈按计划翻帧。再调「下次翻帧计划」：
 						 * video_delay = audio−画面时间线（ms）。画面前置音频 >12ms → 计划延后 1 主循环；
-						 * 画面落后音频 >12ms → 计划提前 1 主循环。 */
+						 * 画面落后音频 >12ms → 计划提前 1 主循环。
+						 * video_delay 比较的是「本次要翻上屏的帧」的 PTS 与「该帧真正上屏时（下一次刷新）」
+						 * 的音频时钟，见 Vid_update_video_delay；同步时为 0。 */
 
 						// Update buffer index.
 						image_index[i] = vid_player.next_draw_index[i];
@@ -413,9 +415,6 @@ void Vid_main(void)
 		vid_player.is_setting_volume = false;
 	else if(vid_player.is_setting_seek_duration)
 		vid_player.is_setting_seek_duration = false;
-
-	if(!aptIsSleepAllowed())
-		aptSetSleepAllowed(true);
 }
 
 void Vid_draw_init_exit_message(void)

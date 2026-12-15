@@ -317,7 +317,7 @@ bool Vid_has_video(uint8_t num_of_video_tracks, double video_frametimes[EYE_MAX]
 	{
 		for(uint8_t i = 0; i < num_of_video_tracks; i++)
 		{
-			//We don't treat it "video" if its frametime is unknown (that's usually tagged mp3 with only 1 image).
+			//We don't treat it "video" if its frametime is unknown (a still image; cover art itself is never opened, see DecoderDemux_open).
 			if(video_frametimes[i] != 0)
 				return true;
 		}
@@ -495,17 +495,22 @@ void Vid_decode_video_thread(void* arg)
 
 					(void)skip;
 					{
-						result = Util_decoder_ready_video_packet(packet_index, DEF_VID_DECORDER_SESSION_ID);
+						/* Keep the prepare result: the notification below used to overwrite it,
+						 * so a failed prepare still went on to decode. */
+						uint32_t ready_result = Util_decoder_ready_video_packet(packet_index, DEF_VID_DECORDER_SESSION_ID);
 
 						//Notify we've done copying packet to video decoder buffer
 						//so that decode thread can read the next packet.
-						//Too noisy.
-						// DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.decode_thread_notification_queue, DECODE_VIDEO_THREAD_FINISHED_COPYING_PACKET_NOTIFICATION,
-						// NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_NONE), (result == DEF_SUCCESS), result);
-						result = Util_queue_add(&vid_player.decode_thread_notification_queue, DECODE_VIDEO_THREAD_FINISHED_COPYING_PACKET_NOTIFICATION,
-						NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_NONE);
-						if(result != DEF_SUCCESS)
-							DEF_LOG_RESULT(Util_queue_add, false, result);
+						//(The decode thread waits for this whether or not the prepare worked,
+						//so a full queue is retried instead of dropping it.)
+						Vid_queue_add_control(&vid_player.decode_thread_notification_queue, DECODE_VIDEO_THREAD_FINISHED_COPYING_PACKET_NOTIFICATION, QUEUE_OPTION_NONE);
+
+						/* DEF_ERR_TRY_AGAIN: a previous packet is still in the decoder (or nothing is
+						 * cached); decoding below handles both. Any other failure: drop the packet. */
+						if(ready_result != DEF_SUCCESS && ready_result != DEF_ERR_TRY_AGAIN)
+							result = ready_result;
+						else
+							result = DEF_SUCCESS;
 
 						if(result == DEF_SUCCESS)
 						{
@@ -580,7 +585,7 @@ void Vid_decode_video_thread(void* arg)
 						else
 						{
 							Util_decoder_skip_video_packet(packet_index, DEF_VID_DECORDER_SESSION_ID);
-							DEF_LOG_RESULT(Util_decoder_ready_video_packet, false, result);
+							DEF_LOG_RESULT(Util_decoder_ready_video_packet, false, ready_result);
 						}
 
 						if(result == DEF_ERR_OUT_OF_MEMORY || result == DEF_ERR_OUT_OF_LINEAR_MEMORY)
@@ -591,6 +596,74 @@ void Vid_decode_video_thread(void* arg)
 						}
 					}
 
+					break;
+				}
+
+				case DECODE_VIDEO_THREAD_DRAIN_REQUEST:
+				{
+					/* End of stream (software decoding only): pull the frames the codec still
+					 * holds back for B-frame reordering (MPEG-2: 1, H.264: up to 2). */
+					if(vid_player.state != PLAYER_STATE_IDLE && vid_player.state != PLAYER_STATE_PREPARE_PLAYING
+					&& !(vid_player.sub_state & PLAYER_SUB_STATE_HW_DECODING))
+					{
+						for(uint8_t i = 0; i < vid_player.num_of_video_tracks && i < EYE_MAX; i++)
+						{
+							bool interrupted = false;
+							uint64_t stalled_since = 0;
+
+							while(true)
+							{
+								result = Util_decoder_video_drain(i, DEF_VID_DECORDER_SESSION_ID);
+
+								if(result == DEF_SUCCESS)
+								{
+									stalled_since = 0;
+									LightEvent_Signal(&vid_player.convert_wakeup_event);
+									continue;
+								}
+								else if(result == DEF_ERR_TRY_AGAIN)//Raw buffer full: wait for the convert thread.
+								{
+									/* While playing, a full raw buffer normally frees a slot every frame.
+									 * Safety net: if nothing moves for 3 s, give up on these last frames
+									 * rather than keep playback from ending. Paused time does not count. */
+									if(vid_player.state != PLAYER_STATE_PLAYING)
+										stalled_since = 0;
+									else if(stalled_since == 0)
+										stalled_since = osGetTime();
+									else if(osGetTime() - stalled_since > 3000)
+									{
+										DEF_LOG_STRING("Decoder drain stalled, skipping the last frames.");
+										break;
+									}
+
+									Util_sleep((vid_player.video_frametime[i] > 0)
+										? DEF_UTIL_MS_TO_US(vid_player.video_frametime[i]) : (1000000 / 60));
+
+									if(Util_queue_check_event_exist(&vid_player.decode_video_thread_command_queue, DECODE_VIDEO_THREAD_CLEAR_CACHE_REQUEST)
+									|| Util_queue_check_event_exist(&vid_player.decode_video_thread_command_queue, DECODE_VIDEO_THREAD_ABORT_REQUEST))
+									{
+										interrupted = true;
+										break;
+									}
+									continue;
+								}
+
+								if(result != DEF_ERR_NEED_MORE_INPUT)
+									DEF_LOG_RESULT(Util_decoder_video_drain, false, result);
+								break;
+							}
+
+							if(interrupted)
+								break;
+						}
+					}
+
+					//Report completion (a seek or abort may already have reset the request; then do nothing).
+					{
+						uint8_t expected = VID_DRAIN_REQUESTED;
+						__atomic_compare_exchange_n(&vid_player.video_drain_state, &expected, VID_DRAIN_DONE,
+						false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+					}
 					break;
 				}
 
@@ -637,17 +710,20 @@ void Vid_decode_video_thread(void* arg)
 							Util_decoder_video_clear_raw_image(i, DEF_VID_DECORDER_SESSION_ID);
 					}
 
-					//Flush the command queue.
+					//Flush the command queue (free queued packet info as well).
 					while(true)
 					{
-						result = Util_queue_get(&vid_player.decode_video_thread_command_queue, (uint32_t*)&event, NULL, 0);
+						void* queued_msg = NULL;
+
+						result = Util_queue_get(&vid_player.decode_video_thread_command_queue, (uint32_t*)&event, &queued_msg, 0);
 						if(result != DEF_SUCCESS)
 							break;
+
+						free(queued_msg);
 					}
 
 					//Notify we've done aborting.
-					DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.decode_thread_notification_queue, DECODE_VIDEO_THREAD_FINISHED_ABORTING_NOTIFICATION,
-					NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_NONE), (result == DEF_SUCCESS), result);
+					Vid_queue_add_control(&vid_player.decode_thread_notification_queue, DECODE_VIDEO_THREAD_FINISHED_ABORTING_NOTIFICATION, QUEUE_OPTION_NONE);
 
 					break;
 				}
@@ -752,8 +828,7 @@ void Vid_convert_thread(void* arg)
 					}
 
 					//Notify we've done aborting.
-					DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.decode_thread_notification_queue, CONVERT_THREAD_FINISHED_ABORTING_NOTIFICATION,
-					NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_NONE), (result == DEF_SUCCESS), result);
+					Vid_queue_add_control(&vid_player.decode_thread_notification_queue, CONVERT_THREAD_FINISHED_ABORTING_NOTIFICATION, QUEUE_OPTION_NONE);
 
 					break;
 				}
@@ -794,8 +869,8 @@ void Vid_convert_thread(void* arg)
 			}
 			else if(num_of_cached_raw_images == 0)
 			{
-				//We've run out of buffer, but frametime is unknown, this is most likely tagged mp3
-				//that has only one picture, so don't send out of buffer notification.
+				//We've run out of buffer, but frametime is unknown (a still image),
+				//so don't send out of buffer notification.
 				LightEvent_WaitTimeout(&vid_player.convert_wakeup_event, VID_CONVERT_STARVED_WAIT_NS);
 				continue;
 			}
@@ -832,6 +907,12 @@ void Vid_convert_thread(void* arg)
 
 					continue;
 				}
+
+				/* Mark the frame in flight before taking it, so the end-of-playback
+				 * check never sees it as neither raw nor texture. Cleared below
+				 * after the slot is published (release fence) or the frame dropped. */
+				vid_player.convert_frame_in_flight = true;
+				__atomic_thread_fence(__ATOMIC_SEQ_CST);
 
 				if(vid_player.sub_state & PLAYER_SUB_STATE_HW_DECODING)//Hardware decoder only supports 1 track at a time.
 					result = Util_decoder_mvd_get_image(&video, &pos, width, height, DEF_VID_DECORDER_SESSION_ID);
@@ -1193,6 +1274,10 @@ void Vid_convert_thread(void* arg)
 
 					Util_sleep(1000);
 				}
+
+				/* Slot (if any) is already published above. */
+				__atomic_thread_fence(__ATOMIC_SEQ_CST);
+				vid_player.convert_frame_in_flight = false;
 
 				free(yuv_video);
 				free(video);

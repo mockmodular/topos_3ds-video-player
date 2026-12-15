@@ -265,8 +265,8 @@ uint32_t DecoderMvd_decode(uint8_t session)
 
 	if(!DecoderVideoSoft_is_packet_ready(session, 0))
 	{
-		//DEF_LOG_STRING("No packets are available!!!!!");
-		goto try_again;
+		//Nothing to decode (not TRY_AGAIN, which callers treat as "raw queue full, retry").
+		goto no_packet;
 	}
 
 	util_mvd_video_decoder_changeable_buffer_size = false;
@@ -503,6 +503,9 @@ uint32_t DecoderMvd_decode(uint8_t session)
 
 	not_inited:
 	return DEF_ERR_NOT_INITIALIZED;
+
+	no_packet:
+	return DEF_ERR_NEED_MORE_INPUT;
 
 	try_again:
 	return DEF_ERR_TRY_AGAIN;

@@ -14,7 +14,7 @@
 #include "vid_panel.h"
 
 //Defines.
-#define VIDEO_BUFFERS								(uint8_t)(6)
+#define VIDEO_BUFFERS								(uint8_t)(4)
 #define MAX_FILE_NAME_LENGTH						(uint16_t)(256)
 #define MAX_PATH_LENGTH								(uint16_t)(8192)
 
@@ -22,6 +22,12 @@
 #define DEF_AV_SYNC_MS							(12.0)
 /* 与 Vid_main 目标节拍一致时约为一圈；用于相对 nominal 的下次翻帧计划微调，避免重复魔数。 */
 #define DEF_VID_MAIN_LOOP_PERIOD_MS				(1000.0 / 60.0)
+/* Time from the flip decision in Vid_main until the frame is on the LCD: the
+ * main loop is paced by VBlank (C3D_FRAME_SYNCDRAW), so a frame flipped now is
+ * shown at the next refresh, about one 60 Hz period later. The A/V sync
+ * compares the audio clock at that moment with the frame's PTS. Tune on
+ * hardware if a lip-sync test shows a constant offset. */
+#define DEF_VID_DISPLAY_LATENCY_MS				(1000.0 / 60.0)
 #define DEF_AV_SYNC_DEADBAND_MS					(DEF_AV_SYNC_MS)
 #define AV_SYNC_DEADBAND_MS(frametime)			(DEF_AV_SYNC_MS)
 
@@ -133,8 +139,15 @@ typedef enum
 	AUDIO_DECODE_THREAD_ABORT_REQUEST,
 	AUDIO_DECODE_THREAD_SHUTDOWN_REQUEST,
 
+	/* End of stream: pull the frames the software decoder still holds (B-frame delay). */
+	DECODE_VIDEO_THREAD_DRAIN_REQUEST,
+
 	MAX_REQUEST = UINT32_MAX,
 } Vid_command;
+
+#define VID_DRAIN_NONE								(uint8_t)(0)
+#define VID_DRAIN_REQUESTED							(uint8_t)(1)
+#define VID_DRAIN_DONE								(uint8_t)(2)
 
 typedef enum
 {
@@ -315,6 +328,14 @@ typedef struct
 	double buffer_progress;
 	uint8_t next_store_index[EYE_MAX];
 	uint8_t next_draw_index[EYE_MAX];
+	/* Convert thread: true from just before it takes a decoded frame until that
+	 * frame is published to a texture slot (or dropped). Lets the end-of-playback
+	 * check see a frame that is neither a raw image nor a texture yet. */
+	volatile bool convert_frame_in_flight;
+	/* End-of-stream decoder drain (software decoding): VID_DRAIN_* below.
+	 * Decode thread: NONE -> REQUESTED, and back to NONE on play/seek/abort.
+	 * Video decode thread: REQUESTED -> DONE (compare-and-swap, so a reset wins). */
+	volatile uint8_t video_drain_state;
 	uint16_t vps[EYE_MAX];
 	uint16_t vps_cache[EYE_MAX];
 	double next_frame_update_time[EYE_MAX];
@@ -336,7 +357,7 @@ typedef struct
 	uint8_t num_of_audio_tracks;
 	uint8_t active_audio_track;	/* Fixed for this playback session, including decoder reopen on seek. */
 	double audio_current_pos;
-	double last_decoded_audio_pos;
+	double last_decoded_audio_pos;	/* END time (ms) of the audio queued to NDSP so far. */
 	Media_a_info audio_info[DEF_DECODER_MAX_AUDIO_TRACKS];
 
 	//UI.

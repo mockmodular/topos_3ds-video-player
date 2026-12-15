@@ -95,17 +95,46 @@ uint32_t DecoderDemux_open(const char* path, uint8_t* num_of_audio_tracks, uint8
 
 	LightLock_Init(&dd_cache_packet_mutex[session]);
 
-	for(uint8_t i = 0; i < dd_format_context[session]->nb_streams; i++)
 	{
-		if(dd_format_context[session]->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO && audio_index < DEF_DECODER_MAX_AUDIO_TRACKS)
+		/* Video: the player shows ONE video track, the first real video stream.
+		 * Cover art (attached picture: MP3/FLAC/M4A album art, MP4/MKV covers) is
+		 * never shown: to FFmpeg it is a one-image "video stream", so it is skipped
+		 * here and its stream discarded. Audio with only cover art plays as audio. */
+		uint32_t video_stream = UINT32_MAX;
+		uint32_t num_of_streams = dd_format_context[session]->nb_streams;
+
+		//Stream numbers are stored as uint8_t (UINT8_MAX = none).
+		if(num_of_streams > UINT8_MAX)
+			num_of_streams = UINT8_MAX;
+
+		for(uint32_t i = 0; i < num_of_streams; i++)
 		{
-			dd_audio_stream_num[session][audio_index] = i;
-			audio_index++;
+			AVStream* stream = dd_format_context[session]->streams[i];
+
+			if(stream->codecpar->codec_type == AVMEDIA_TYPE_AUDIO && audio_index < DEF_DECODER_MAX_AUDIO_TRACKS)
+			{
+				dd_audio_stream_num[session][audio_index] = (uint8_t)i;
+				audio_index++;
+			}
+			else if(stream->codecpar->codec_type == AVMEDIA_TYPE_VIDEO
+			&& !(stream->disposition & AV_DISPOSITION_ATTACHED_PIC) && video_stream == UINT32_MAX)
+				video_stream = i;
 		}
-		else if(dd_format_context[session]->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO && video_index < DEF_DECODER_MAX_VIDEO_TRACKS)
+
+		if(video_stream != UINT32_MAX)
 		{
-			dd_video_stream_num[session][video_index] = i;
-			video_index++;
+			dd_video_stream_num[session][0] = (uint8_t)video_stream;
+			video_index = 1;
+		}
+
+		//Do not even read packets of the other video streams (cover art, extra video tracks).
+		//(All streams, also any past the uint8_t limit above: those are never selected.)
+		for(uint32_t i = 0; i < dd_format_context[session]->nb_streams; i++)
+		{
+			AVStream* stream = dd_format_context[session]->streams[i];
+
+			if(stream->codecpar->codec_type == AVMEDIA_TYPE_VIDEO && i != video_stream)
+				stream->discard = AVDISCARD_ALL;
 		}
 	}
 
@@ -264,7 +293,22 @@ uint32_t DecoderDemux_read_packet(uint8_t session)
 	fmt->interrupt_callback.callback = DecoderDemux_io_interrupt;
 	fmt->interrupt_callback.opaque = &intr_ctx;
 
-	ffmpeg_result = av_read_frame(dd_format_context[session], dd_cache_packet[session][dd_cache_packet_ready_index[session]]);
+	while(true)
+	{
+		AVPacket* pkt = dd_cache_packet[session][dd_cache_packet_ready_index[session]];
+
+		ffmpeg_result = av_read_frame(dd_format_context[session], pkt);
+
+		/* Skip packets of streams the player does not use (cover art, extra video tracks;
+		 * avformat_open_input() queues cover art before the stream is set to discard). */
+		if(ffmpeg_result == 0 && pkt->stream_index >= 0 && (uint32_t)pkt->stream_index < fmt->nb_streams
+		&& fmt->streams[pkt->stream_index]->discard == AVDISCARD_ALL)
+		{
+			av_packet_unref(pkt);
+			continue;
+		}
+		break;
+	}
 
 	fmt->interrupt_callback = saved_interrupt;
 
