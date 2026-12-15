@@ -83,7 +83,7 @@ void Vid_set_use_hw_decoding(bool value)
 
 void Vid_resume(void)
 {
-	/* 与 Sem `is_bottom_lcd_on` 一致：每次进入可播放/可交互运行态时默认点亮底屏（逻辑亮 + HW 线程随后跟上） */
+	/* 与 Sem `is_bottom_lcd_on` 一致：每次进入可播放/可交互运行态时默认点亮底屏（逻辑亮 + 主循环同步背光） */
 	Vid_exit_full_screen();
 
 	vid_player.thread_suspend = false;
@@ -267,8 +267,7 @@ void Vid_init_video_data(void)
 	}
 	Util_sync_unlock(&vid_player.texture_init_free_lock);
 
-	linearFree(vid_player.sbs_right_buf);
-	vid_player.sbs_right_buf = NULL;
+	vid_player.sbs_textures_ready = false;
 }
 
 void Vid_init_audio_data(void)
@@ -370,8 +369,9 @@ void Vid_init_thread(void* arg)
 
 	/* 每次启动：底屏固定为「亮」（两态之一）；设置读档后仍保证 Sem 与下屏电源一致 */
 	Vid_exit_full_screen();
-	vid_player.auto_full_screen_count = 0;
+	Sem_reset_bottom_lcd_idle_timer();
 
+	LightEvent_Init(&vid_player.convert_wakeup_event, RESET_ONESHOT);
 	vid_player.thread_run = true;
 	vid_player.thread_suspend = true;
 	vid_player.decode_thread = threadCreate(Vid_decode_thread, NULL, DEF_THREAD_STACKSIZE, DEF_THREAD_PRIORITY_REALTIME, 0, false);

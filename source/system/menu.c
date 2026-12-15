@@ -56,7 +56,6 @@ void Menu_init(void)
 	uint32_t watch_init_result = DEF_ERR_OTHER;
 	uint32_t result = DEF_ERR_OTHER;
 	Sem_config config = { 0, };
-	Sem_state state = { 0, };
 
 	sync_init_result = Util_sync_init();
 	queue_init_result = Util_queue_init();
@@ -76,8 +75,6 @@ void Menu_init(void)
 	DEF_LOG_RESULT_SMART(result, fsInit(), (result == DEF_SUCCESS), result);
 	DEF_LOG_RESULT_SMART(result, acInit(), (result == DEF_SUCCESS), result);
 	DEF_LOG_RESULT_SMART(result, aptInit(), (result == DEF_SUCCESS), result);
-	DEF_LOG_RESULT_SMART(result, mcuHwcInit(), (result == DEF_SUCCESS), result);
-	DEF_LOG_RESULT_SMART(result, ptmuInit(), (result == DEF_SUCCESS), result);
 	DEF_LOG_RESULT_SMART(result, romfsInit(), (result == DEF_SUCCESS), result);
 	DEF_LOG_RESULT_SMART(result, cfguInit(), (result == DEF_SUCCESS), result);
 	DEF_LOG_RESULT_SMART(result, amInit(), (result == DEF_SUCCESS), result);
@@ -89,7 +86,6 @@ void Menu_init(void)
 
 	Sem_init();
 	Sem_get_config(&config);
-	Sem_get_state(&state);
 
 	is_3d = Menu_top_screen_3d_from_config(&config);
 
@@ -145,8 +141,6 @@ void Menu_exit(void)
 	fsExit();
 	acExit();
 	aptExit();
-	mcuHwcExit();
-	ptmuExit();
 	romfsExit();
 	cfguExit();
 	amExit();

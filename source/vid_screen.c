@@ -151,32 +151,17 @@ bool Vid_player_top_should_fill_black(void)
 
 void Vid_enter_full_screen(void)
 {
-	Sem_config config = { 0, };
-
-	Sem_get_config(&config);
-	config.is_bottom_lcd_on = false;
-	Sem_set_config(&config);
-	Draw_set_refresh_needed(true);
+	Sem_set_bottom_lcd(false);
 }
 
 void Vid_exit_full_screen(void)
 {
-	Sem_config config = { 0, };
-
-	Sem_get_config(&config);
-	config.is_bottom_lcd_on = true;
-	Sem_set_config(&config);
-	Draw_set_refresh_needed(true);
+	Sem_set_bottom_lcd(true);
 }
 
 void Vid_toggle_bottom_lcd_player(void)
 {
-	Sem_config cfg = { 0, };
-
-	Sem_get_config(&cfg);
-	cfg.is_bottom_lcd_on = !cfg.is_bottom_lcd_on;
-	Sem_set_config(&cfg);
-	vid_player.auto_full_screen_count = 0;
+	Sem_toggle_bottom_lcd();
 
 	for(uint32_t i = 0; i < EYE_MAX; i++)
 		Vid_fit_to_screen(VID_PLAYER_TOP_FIT_W, VID_PLAYER_TOP_FIT_H, i);
@@ -186,21 +171,10 @@ void Vid_toggle_bottom_lcd_player(void)
 
 void Vid_control_full_screen(void)
 {
-	Sem_config cfg = { 0, };
-	Sem_get_config(&cfg);
-
-	/* 自动息屏：只把 Sem `is_bottom_lcd_on` 置 false，与 Select/空白同一开关 */
-	if(vid_player.auto_dim_5s && vid_player.panel == VID_PANEL_PLAYER && cfg.is_bottom_lcd_on)
+	/* Run on every main-loop iteration, even when eco mode skips drawing. */
+	if(Sem_update_bottom_lcd(vid_player.auto_dim_5s && vid_player.panel == VID_PANEL_PLAYER))
 	{
-		vid_player.auto_full_screen_count++;
-		if(vid_player.auto_full_screen_count >= 300)
-		{
-			vid_player.auto_full_screen_count = 0;
-			for(uint32_t i = 0; i < EYE_MAX; i++)
-				Vid_fit_to_screen(VID_PLAYER_TOP_FIT_W, VID_PLAYER_TOP_FIT_H, i);
-			Vid_enter_full_screen();
-		}
+		for(uint32_t i = 0; i < EYE_MAX; i++)
+			Vid_fit_to_screen(VID_PLAYER_TOP_FIT_W, VID_PLAYER_TOP_FIT_H, i);
 	}
-	else
-		vid_player.auto_full_screen_count = 0;
 }

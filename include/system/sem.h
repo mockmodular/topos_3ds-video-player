@@ -15,17 +15,6 @@ typedef uint8_t Sem_screen_mode;
 #define DEF_SEM_SCREEN_MODE_3D			(Sem_screen_mode)(2)
 #define DEF_SEM_SCREEN_MODE_MAX			(Sem_screen_mode)(DEF_SEM_SCREEN_MODE_3D + 1)
 
-typedef uint8_t Sem_wifi_signal;
-#define DEF_SEM_WIFI_SIGNAL_BAD_WITH_INTERNET			(Sem_wifi_signal)(0)
-#define DEF_SEM_WIFI_SIGNAL_NORMAL_WITH_INTERNET		(Sem_wifi_signal)(1)
-#define DEF_SEM_WIFI_SIGNAL_GOOD_WITH_INTERNET			(Sem_wifi_signal)(2)
-#define DEF_SEM_WIFI_SIGNAL_EXCELLENT_WITH_INTERNET		(Sem_wifi_signal)(3)
-#define DEF_SEM_WIFI_SIGNAL_BAD_WITHOUT_INTERNET		(Sem_wifi_signal)(4)
-#define DEF_SEM_WIFI_SIGNAL_NORMAL_WITHOUT_INTERNET		(Sem_wifi_signal)(5)
-#define DEF_SEM_WIFI_SIGNAL_GOOD_WITHOUT_INTERNET		(Sem_wifi_signal)(6)
-#define DEF_SEM_WIFI_SIGNAL_EXCELLENT_WITHOUT_INTERNET	(Sem_wifi_signal)(7)
-#define DEF_SEM_WIFI_SIGNAL_DISABLED					(Sem_wifi_signal)(8)
-
 typedef uint8_t Sem_model;
 /** Stored console generation for fake mode & logic: 0 = old-gen (O3DS family), 1 = new-gen (N3DS family). */
 #define DEF_SEM_MODEL_O3DS					(Sem_model)(0)
@@ -49,10 +38,8 @@ typedef struct
 	bool is_eco;					//Whether eco mode is enabled.
 	bool is_wifi_on;				//Whether Wifi is enabled.
 	bool is_top_lcd_on;				//Whether top is enabled.
-	/* 底屏唯一开关：true=亮 false=息。硬件背光见 sem.c Sem_hw_config_thread；Select/空白/自动息屏只改此字段 */
+	/* 底屏唯一开关：true=亮 false=息。主循环通过 Sem_update_bottom_lcd 同步硬件背光；Select/空白/自动息屏只改此字段 */
 	bool is_bottom_lcd_on;
-	uint16_t time_to_turn_off_lcd;	//Screen timeout in seconds, 0 to disable it.
-	uint16_t time_to_enter_sleep;	//Sleep timeout in seconds, 0 to disable it.
 	double scroll_speed;			//Scroll sensitivity.
 	char lang[8];					//Language.
 	Sem_screen_mode screen_mode;	//Current screen mode.
@@ -60,34 +47,22 @@ typedef struct
 
 typedef struct
 {
-	uint16_t years;			//Year, e.g. 2011.
-	uint8_t months;			//Month, e.g. 2.
-	uint8_t days;			//Day, e.g. 26.
-	uint8_t hours;			//Hour, e.g. 23.
-	uint8_t minutes;		//Minute, e.g. 59.
-	uint8_t seconds;		//Second, e.g. 59.
-} Sem_time;
-
-typedef struct
-{
-	bool is_charging;				//Whether charger is active.
-	uint8_t battery_level;			//Battery level in %.
-	uint8_t battery_temp;			//Battery temperature in degrees celsius (℃).
-	uint32_t free_ram;				//Free heap in bytes.
-	uint32_t free_linear_ram;		//Free linear RAM in bytes.
-	uint32_t num_of_launch;			//Number of application launches.
-	double battery_voltage;			//Battery voltage in volts.
-	char connected_wifi[33];		//Connected network (access point) name (empty string if not connected).
-	char msg[128];					//Preformatted status message.
-	Sem_wifi_signal wifi_signal;	//Wifi signal strength and whether connected to the Internet.
-	Sem_model console_model;		/* fake 关：由 Util_boot_cpu_core_count==4 定 N/O 档；强制 fake 时为用户所选 */
-	Sem_time time;					//The time.
+	uint32_t num_of_launch;
+	Sem_model console_model; /* Boot core count or the selected fake model. */
 } Sem_state;
+
+/* Input/worker callers: synchronized with main-loop auto-dim decisions. */
+void Sem_reset_bottom_lcd_idle_timer(void);
+void Sem_set_bottom_lcd(bool on);
+void Sem_toggle_bottom_lcd(void);
+/* Main thread only. Returns true when the five-second timeout closes the bottom LCD. */
+bool Sem_update_bottom_lcd(bool auto_dim);
 
 bool Sem_query_init_flag(void);
 
 void Sem_get_config(Sem_config* config);
 
+/* General settings only; use the dedicated setters for the bottom LCD. */
 void Sem_set_config(Sem_config* new_config);
 
 void Sem_get_state(Sem_state* state);

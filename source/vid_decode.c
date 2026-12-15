@@ -33,6 +33,13 @@ extern void memcpy_asm(uint8_t*, uint8_t*, uint32_t);
  * 墙钟超时兜底（坏索引/截断文件/目标后无视频包）。 */
 #define VID_SEEK_WALL_TIMEOUT_MS	((uint64_t)5000)
 #define VID_SEEK_COALESCE_DELAY_MS	((uint64_t)100)
+/* While the video thread still holds the previous packet (it is decoding a
+ * frame, ~20-40 ms on O3DS), block on the notification queue: its
+ * FINISHED_COPYING notification wakes this thread at once. This replaces a 1 ms
+ * sleep poll that woke this REALTIME core-0 thread ~1000 times/s, taking time
+ * from the FFmpeg slice worker that shares core 0. The cap bounds command
+ * latency (pause/seek/abort). */
+#define VID_DECODE_WAIT_VIDEO_DECODER_US	((uint64_t)10000)
 
 static uint64_t s_seek_decode_enter_ts;
 
@@ -164,6 +171,23 @@ static void decode_thread_issue_demux_seek(double *seek_start_pos_out)
 	NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_DO_NOT_ADD_IF_EXIST), (result == DEF_SUCCESS), result);
 }
 
+/* Consumer/control-thread only: queue events wake the reader, and the active
+ * flag prevents duplicate requests until completion has been processed. */
+static void vid_request_packet_refill(bool* reader_active, bool is_eof)
+{
+	if(*reader_active || is_eof || Util_decoder_io_abort_requested(DEF_VID_DECORDER_SESSION_ID))
+		return;
+	if(vid_player.state != PLAYER_STATE_PLAYING && vid_player.state != PLAYER_STATE_PAUSE
+	&& vid_player.state != PLAYER_STATE_BUFFERING && vid_player.state != PLAYER_STATE_SEEKING)
+		return;
+	if(Util_decoder_get_available_packet_num(DEF_VID_DECORDER_SESSION_ID) >= VID_PACKET_LOW_WATER_MARK)
+		return;
+
+	uint32_t result = Util_queue_add(&vid_player.read_packet_thread_command_queue,
+		READ_PACKET_THREAD_READ_PACKET_REQUEST, NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_DO_NOT_ADD_IF_EXIST);
+	*reader_active = (result == DEF_SUCCESS);
+}
+
 void Vid_decode_thread(void* arg)
 {
 	(void)arg;
@@ -196,9 +220,6 @@ void Vid_decode_thread(void* arg)
 		if(vid_player.state != PLAYER_STATE_IDLE)
 			timeout_us = 0;
 
-		//Reset afk count so that system won't go sleep.
-		if(vid_player.state != PLAYER_STATE_IDLE && vid_player.state != PLAYER_STATE_PAUSE)
-			Util_hid_reset_afk_time();
 
 		result = Util_queue_get(&vid_player.decode_thread_command_queue, (uint32_t*)&event, &message, timeout_us);
 		if(result == DEF_SUCCESS)
@@ -473,16 +494,8 @@ void Vid_decode_thread(void* arg)
 									Vid_large_texture_set_filter(&vid_player.large_image[i][k], Vid_effective_use_linear_texture_filter(k));
 							}
 
-						if(vid_player.is_sbs_3d)
-						{
-							uint32_t half_w = vid_player.video_info[EYE_LEFT].codec_width / 2;
-							uint32_t h = vid_player.video_info[EYE_LEFT].codec_height;
-						vid_player.sbs_right_buf = (uint8_t*)linearAlloc(half_w * h * 4);
-						if(!vid_player.sbs_right_buf)
-							{
-								goto error;
-							}
-						}
+						//Both SBS eye textures were allocated above.
+						vid_player.sbs_textures_ready = vid_player.is_sbs_3d;
 
 						{
 							APT_SetAppCpuTimeLimit(80);
@@ -546,14 +559,14 @@ void Vid_decode_thread(void* arg)
 						if(!(vid_player.sub_state & PLAYER_SUB_STATE_HW_DECODING))
 							VidSeekEngine_mark_playback_started();
 
-						//Start reading packets.
-						is_read_packet_thread_active = true;
-						DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.read_packet_thread_command_queue, READ_PACKET_THREAD_READ_PACKET_REQUEST,
-						NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_NONE), (result == DEF_SUCCESS), result);
+						//Initial fill uses the same event path as consumption.
+						vid_request_packet_refill(&is_read_packet_thread_active, is_eof);
 
 						//Start converting color, this thread keeps running unless we send abort request.
 						DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.convert_thread_command_queue, CONVERT_THREAD_CONVERT_REQUEST,
 						NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_NONE), (result == DEF_SUCCESS), result);
+						if(result == DEF_SUCCESS)
+							LightEvent_Signal(&vid_player.convert_wakeup_event);
 
 						if(!Vid_has_video(vid_player.num_of_video_tracks, vid_player.video_frametime))
 							Util_watch_add(WATCH_HANDLE_VIDEO_PLAYER, &audio_bar_pos, sizeof(audio_bar_pos));
@@ -564,7 +577,7 @@ void Vid_decode_thread(void* arg)
 						if(switch_player_panel_from_files_open)
 						{
 							vid_player.panel = VID_PANEL_PLAYER;
-							vid_player.auto_full_screen_count = 0;
+							Sem_reset_bottom_lcd_idle_timer();
 						}
 
 						break;
@@ -748,6 +761,7 @@ void Vid_decode_thread(void* arg)
 						{
 							//Exit the threads.
 							vid_player.thread_run = false;
+							LightEvent_Signal(&vid_player.convert_wakeup_event);
 							continue;
 						}
 
@@ -769,6 +783,8 @@ void Vid_decode_thread(void* arg)
 					//Wait for convert thread (also flush queues).
 					DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.convert_thread_command_queue, CONVERT_THREAD_ABORT_REQUEST,
 					NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_NONE), (result == DEF_SUCCESS), result);
+					if(result == DEF_SUCCESS)
+						LightEvent_Signal(&vid_player.convert_wakeup_event);
 					while(true)
 					{
 						result = Util_queue_get(&vid_player.decode_thread_notification_queue, (uint32_t*)&notification, NULL, QUEUE_OP_TIMEOUT_US);
@@ -815,8 +831,7 @@ void Vid_decode_thread(void* arg)
 				}
 			Util_sync_unlock(&vid_player.texture_init_free_lock);
 
-		linearFree(vid_player.sbs_right_buf);
-		vid_player.sbs_right_buf = NULL;
+		vid_player.sbs_textures_ready = false;
 
 			Vid_init_video_data();
 			Vid_init_audio_data();
@@ -855,6 +870,7 @@ void Vid_decode_thread(void* arg)
 					{
 						//Exit the threads.
 						vid_player.thread_run = false;
+						LightEvent_Signal(&vid_player.convert_wakeup_event);
 						continue;
 					}
 
@@ -891,7 +907,8 @@ void Vid_decode_thread(void* arg)
 		/* 每圈解码线程：自本波 seek 开始满 100ms 才把 deferred 的「最新 seek_pos」入队 */
 		vid_decode_finish_seek_wave_try_deferred();
 
-		result = Util_queue_get(&vid_player.decode_thread_notification_queue, (uint32_t*)&notification, NULL, 0);
+		result = Util_queue_get(&vid_player.decode_thread_notification_queue, (uint32_t*)&notification, NULL,
+		((is_waiting_video_decoder && event == NONE_REQUEST) ? VID_DECODE_WAIT_VIDEO_DECODER_US : 0));
 		if(result == DEF_SUCCESS)
 		{
 			switch (notification)
@@ -904,11 +921,14 @@ void Vid_decode_thread(void* arg)
 				case READ_PACKET_THREAD_FINISHED_READING_NOTIFICATION:
 				{
 					is_read_packet_thread_active = false;
+					/* Catch consumption below low water before completion arrived. */
+					vid_request_packet_refill(&is_read_packet_thread_active, is_eof);
 					break;
 				}
 
 				case READ_PACKET_THREAD_FINISHED_SEEKING_NOTIFICATION:
 				{
+					is_read_packet_thread_active = false;
 					//Do nothing if player state is not prepare seeking.
 					if(vid_player.state != PLAYER_STATE_PREPARE_SEEKING)
 						break;
@@ -921,6 +941,7 @@ void Vid_decode_thread(void* arg)
 						vid_player.seek_stall_rescue_packets = SEEK_STALL_RESCUE_PACKETS;
 						vid_player.state = PLAYER_STATE_SEEKING;
 						vid_decode_seek_mark_enter();
+						vid_request_packet_refill(&is_read_packet_thread_active, is_eof);
 					}
 					else
 					{
@@ -1006,6 +1027,7 @@ void Vid_decode_thread(void* arg)
 						break;
 
 					//All threads have stopped using the decoder 鈥?safe to reopen.
+					bool reopen_ok = false;
 					{
 						uint8_t num_audio = 0, num_video = 0;
 						char full_path[MAX_PATH_LENGTH + MAX_FILE_NAME_LENGTH];
@@ -1021,6 +1043,7 @@ void Vid_decode_thread(void* arg)
 
 						if(Util_decoder_open_file(full_path, &num_audio, &num_video, DEF_VID_DECORDER_SESSION_ID) == DEF_SUCCESS)
 						{
+							reopen_ok = true;
 							if(num_audio > 0)
 								Util_decoder_audio_init(num_audio, DEF_VID_DECORDER_SESSION_ID);
 
@@ -1029,7 +1052,9 @@ void Vid_decode_thread(void* arg)
 								uint8_t req_threads = (vid_player.use_multi_threaded_decoding ? vid_player.num_of_threads : 1);
 								Media_thread_type req_type = (vid_player.use_multi_threaded_decoding ? vid_player.thread_mode : MEDIA_THREAD_TYPE_NONE);
 								num_video = (uint8_t)Util_min(num_video, EYE_MAX);
-								Util_decoder_video_init(0, num_video, req_threads, req_type, DEF_VID_DECORDER_SESSION_ID);
+								if(Util_decoder_video_init(0, num_video, req_threads, req_type, DEF_VID_DECORDER_SESSION_ID) != DEF_SUCCESS
+								&& vid_player.num_of_video_tracks > 0)
+									reopen_ok = false;
 								if(use_hw && !vid_decode_mvd_blocked_real_o3ds_fake_off())
 								{
 									uint32_t mvd_r = Util_decoder_mvd_init(DEF_VID_DECORDER_SESSION_ID);
@@ -1046,6 +1071,21 @@ void Vid_decode_thread(void* arg)
 							Util_decoder_seek(vid_player.seek_demux_target_ms, MEDIA_SEEK_FLAG_BACKWARD, DEF_VID_DECORDER_SESSION_ID);
 							Util_decoder_clear_cache_packet(DEF_VID_DECORDER_SESSION_ID);
 						}
+					}
+
+					/* Reopen failed (e.g. SD card removed, file deleted): the session is
+					 * closed, so SEEKING/BUFFERING would never finish. Report it like an
+					 * open failure and stop playback instead of hanging. */
+					if(!reopen_ok)
+					{
+						DEF_LOG_STRING("Seek reopen failed, aborting playback.");
+						Util_err_set_show_flag(false);
+						vid_player.panel = VID_PANEL_FILES;
+						Vid_panel_files_show_play_error();
+						Draw_set_refresh_needed(true);
+						DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.decode_thread_command_queue, DECODE_THREAD_ABORT_REQUEST,
+						NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_SEND_TO_FRONT), (result == DEF_SUCCESS), result);
+						break;
 					}
 
 				for(uint8_t i = 0; i < vid_player.num_of_video_tracks; i++)
@@ -1083,6 +1123,7 @@ void Vid_decode_thread(void* arg)
 				vid_player.seek_stall_rescue_packets = SEEK_STALL_RESCUE_PACKETS;
 				vid_player.state = PLAYER_STATE_SEEKING;
 				vid_decode_seek_mark_enter();
+				vid_request_packet_refill(&is_read_packet_thread_active, is_eof);
 
 					break;
 				}
@@ -1104,12 +1145,10 @@ void Vid_decode_thread(void* arg)
 
 			bool key_frame = false;
 			uint8_t packet_index = 0;
-			uint8_t playing_ch = 0;
 			uint16_t num_of_cached_packets = 0;
 			uint16_t num_of_video_buffers = 0;
 			uint32_t audio_buffers_size = 0;
 			uint32_t required_free_ram = 0;
-			double audio_buffer_health_ms = 0;
 			Media_packet_type type = MEDIA_PACKET_TYPE_UNKNOWN;
 
 			//Calculate how much free RAM we need and check buffer health.
@@ -1137,14 +1176,8 @@ void Vid_decode_thread(void* arg)
 			num_of_cached_packets = Util_decoder_get_available_packet_num(DEF_VID_DECORDER_SESSION_ID);
 			audio_buffers_size = Util_speaker_get_available_buffer_size(DEF_VID_SPEAKER_SESSION_ID);
 
-			//Audio buffer health (in ms) is ((buffer_size / bytes_per_sample / playing_ch / sample_rate) * 1000).
-			//3DS only supports up to 2ch.
-			playing_ch = (vid_player.audio_info[vid_player.active_audio_track].ch > 2 ? 2 : vid_player.audio_info[vid_player.active_audio_track].ch);
-			audio_buffer_health_ms = DEF_UTIL_S_TO_MS_D(audio_buffers_size / 2.0 / playing_ch / vid_player.audio_info[vid_player.active_audio_track].sample_rate);
-
-			//Update audio position.
-			if(vid_player.num_of_audio_tracks > 0)
-				vid_player.audio_current_pos = (vid_player.last_decoded_audio_pos - audio_buffer_health_ms);
+			//Update audio position (same helper the draw thread uses before A/V sync).
+			Vid_refresh_audio_current_pos();
 
 			//Update current media position.
 			vid_player.media_current_pos = Vid_get_current_media_pos(vid_player.video_current_pos[EYE_LEFT], vid_player.video_current_pos[EYE_RIGHT], vid_player.audio_current_pos);
@@ -1156,18 +1189,6 @@ void Vid_decode_thread(void* arg)
 				//We want to update screen every 100ms hence divide by 100.
 				//(audio_bar_pos has been registerd in watch list.)
 				audio_bar_pos = (uint32_t)(vid_player.media_current_pos / 100);
-			}
-
-			//If we only have half number of packets in buffer, we have not reached eof
-			//and read packet thread is inactive, send a read packet request.
-			if((num_of_cached_packets < (DEF_DECODER_MAX_CACHE_PACKETS / 2)) && !is_read_packet_thread_active && !is_eof
-			&& !(natural_eof_session_held && vid_player.state == PLAYER_STATE_PAUSE))
-			{
-				is_read_packet_thread_active = true;
-
-				//Start reading packets.
-				DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.read_packet_thread_command_queue, READ_PACKET_THREAD_READ_PACKET_REQUEST,
-				NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_NONE), (result == DEF_SUCCESS), result);
 			}
 
 			if(num_of_cached_packets == 0 && is_eof)
@@ -1212,7 +1233,7 @@ void Vid_decode_thread(void* arg)
 				continue;
 			}
 
-		if(is_waiting_video_decoder || (num_of_video_buffers + 1 >= DEF_DECODER_MAX_RAW_IMAGE)
+		if(is_waiting_video_decoder || (num_of_video_buffers >= DEF_DECODER_MAX_RAW_IMAGE)
 		|| Util_check_free_linear_space() < required_free_ram)
 			{
 				//If one of them is true, wait and try again later.
@@ -1223,19 +1244,18 @@ void Vid_decode_thread(void* arg)
 
 				if(is_waiting_video_decoder)
 				{
-					//Wait for video decoder thread.
-					Util_sleep(1000);
+					//Already waited on the notification queue above.
 					continue;
 				}
 			else if(num_of_video_buffers > 0)
 				{
 					//We don't have enough free RAM but have cached raw pictures,
 					//so wait frametime ms for them to get playbacked and freed.
-					//If framerate is unknown, sleep 10ms.
+					//If framerate is unknown, sleep 1/60 second.
 					uint64_t sleep = 10000;
 
 					for(uint8_t i = 0; i < vid_player.num_of_video_tracks; i++)
-						sleep = Util_max(sleep, ((vid_player.video_info[i].framerate > 0) ? (1000000 / vid_player.video_info[i].framerate) : 10000));
+						sleep = Util_max(sleep, ((vid_player.video_info[i].framerate > 0) ? (1000000 / vid_player.video_info[i].framerate) : (1000000 / 60)));
 
 				if(vid_player.state == PLAYER_STATE_BUFFERING)
 				{
@@ -1261,6 +1281,8 @@ void Vid_decode_thread(void* arg)
 			result = Util_decoder_parse_packet(&type, &packet_index, &key_frame, DEF_VID_DECORDER_SESSION_ID);
 			if(result == DEF_ERR_TRY_AGAIN)//Packet is not ready, try again later.
 			{
+				/* Empty-cache demand also retries a failed refill enqueue. */
+				vid_request_packet_refill(&is_read_packet_thread_active, is_eof);
 				Util_sleep(5000);
 				continue;
 			}
@@ -1270,6 +1292,9 @@ void Vid_decode_thread(void* arg)
 				Util_sleep(10000);
 				continue;
 			}
+
+			/* A successful parse removed one packet: trigger refill right here. */
+			vid_request_packet_refill(&is_read_packet_thread_active, is_eof);
 
 			//Handle seek request.
 			if(vid_player.state == PLAYER_STATE_SEEKING && (type == MEDIA_PACKET_TYPE_VIDEO
@@ -1415,7 +1440,14 @@ void Vid_decode_thread(void* arg)
 						result = Util_queue_add(&vid_player.decode_video_thread_command_queue, DECODE_VIDEO_THREAD_DECODE_REQUEST,
 						packet_info, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_NONE);
 						if(result != DEF_SUCCESS)
+						{
+							/* The queue did not take ownership: nobody will ever send
+							 * FINISHED_COPYING, so waiting would stall playback for good. */
 							DEF_LOG_RESULT(Util_queue_add, false, result);
+							free(packet_info);
+							is_waiting_video_decoder = false;
+							Util_decoder_skip_video_packet(packet_index, DEF_VID_DECORDER_SESSION_ID);
+						}
 					}
 					else
 						Util_decoder_skip_video_packet(packet_index, DEF_VID_DECORDER_SESSION_ID);
@@ -1455,18 +1487,17 @@ void Vid_read_packet_thread(void* arg)
 
 					while(true)
 					{
-						result = Util_decoder_read_packet(DEF_VID_DECORDER_SESSION_ID);
-						if(result == DEF_SUCCESS)
+						/* Check before reading: never overshoot high water. */
+						if(Util_decoder_get_available_packet_num(DEF_VID_DECORDER_SESSION_ID) >= VID_PACKET_HIGH_WATER_MARK
+						|| Util_decoder_io_abort_requested(DEF_VID_DECORDER_SESSION_ID)
+						|| Util_queue_check_event_exist(&vid_player.read_packet_thread_command_queue, READ_PACKET_THREAD_SEEK_REQUEST)
+						|| Util_queue_check_event_exist(&vid_player.read_packet_thread_command_queue, READ_PACKET_THREAD_ABORT_REQUEST))
 						{
-							if(Util_decoder_get_available_packet_num(DEF_VID_DECORDER_SESSION_ID) + 1 >= DEF_DECODER_MAX_CACHE_PACKETS)
-							{
-								//Notify we've done reading.
-								DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.decode_thread_notification_queue, READ_PACKET_THREAD_FINISHED_READING_NOTIFICATION,
-								NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_NONE), (result == DEF_SUCCESS), result);
-
-								break;
-							}
+							Util_queue_add(&vid_player.decode_thread_notification_queue, READ_PACKET_THREAD_FINISHED_READING_NOTIFICATION,
+								NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_NONE);
+							break;
 						}
+						result = Util_decoder_read_packet(DEF_VID_DECORDER_SESSION_ID);
 						if(result == DEF_ERR_FFMPEG_RETURNED_NOT_SUCCESS)
 						{
 							//Notify we've reached EOF.
@@ -1493,16 +1524,7 @@ void Vid_read_packet_thread(void* arg)
 							}
 						}
 
-						//If we get seek or abort request while reading, break the loop.
-						if(Util_queue_check_event_exist(&vid_player.read_packet_thread_command_queue, READ_PACKET_THREAD_SEEK_REQUEST)
-						|| Util_queue_check_event_exist(&vid_player.read_packet_thread_command_queue, READ_PACKET_THREAD_ABORT_REQUEST))
-						{
-							//Notify we've done reading.
-							DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.decode_thread_notification_queue, READ_PACKET_THREAD_FINISHED_READING_NOTIFICATION,
-							NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_NONE), (result == DEF_SUCCESS), result);
 
-							break;
-						}
 					}
 
 					break;

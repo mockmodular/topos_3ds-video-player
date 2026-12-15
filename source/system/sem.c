@@ -1,4 +1,4 @@
-/* Settings engine: config/state persistence, LCD HW thread.
+/* Settings engine: config/state persistence, main-loop bottom backlight control.
  * Full-screen Sem UI (Sem_main / Sem_hid) removed — use player Settings panel only. */
 
 #include "system/sem.h"
@@ -9,7 +9,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 #include "3ds.h"
 
@@ -22,7 +21,6 @@
 #include "system/util/log.h"
 #include "system/util/str.h"
 #include "system/util/sync.h"
-#include "system/util/thread_types.h"
 #include "system/util/util.h"
 #include "system/util/watch.h"
 
@@ -30,17 +28,22 @@ typedef struct {
 	Sem_model fake_model;
 } Sem_internal_state;
 
-static void Sem_get_system_info(void);
-void Sem_hw_config_thread(void* arg);
 static uint32_t Sem_persist_fake_model_to_disk(void);
 
 static bool sem_already_init = false;
-static bool sem_thread_run = false;
 static Sem_internal_state sem_internal_state = { 0, };
+static uint64_t sem_bottom_idle_tick;
+static aptHookCookie sem_apt_hook;
+static uint32_t sem_backlight_resync;
+/* Accessed only by the main loop. */
+static bool sem_backlight_known;
+static bool sem_backlight_applied;
+static bool sem_backlight_attempted;
+static bool sem_backlight_attempt_target;
+static uint64_t sem_backlight_retry_tick;
 static Sem_state sem_state = { 0, };
 static Sem_config sem_config = { 0, };
 static Sync_data sem_config_state_mutex = { 0, };
-static Thread sem_hw_config_thread = NULL;
 
 static const char* sem_model_name[2] = { "O3DS", "N3DS", };
 
@@ -48,6 +51,98 @@ static const char* sem_model_name[2] = { "O3DS", "N3DS", };
 static Sem_model sem_console_model_from_cpu_cores(void)
 {
 	return (Util_boot_cpu_core_count() == 4u) ? DEF_SEM_MODEL_N3DS : DEF_SEM_MODEL_O3DS;
+}
+
+/* APT callbacks only signal; all hardware calls stay on the main thread. */
+static void Sem_apt_callback(APT_HookType hook, void* arg)
+{
+	(void)arg;
+	if(hook == APTHOOK_ONRESTORE || hook == APTHOOK_ONWAKEUP)
+		__atomic_store_n(&sem_backlight_resync, 1, __ATOMIC_RELEASE);
+}
+
+void Sem_reset_bottom_lcd_idle_timer(void)
+{
+	if(!sem_already_init)
+		return;
+	Util_sync_lock(&sem_config_state_mutex, UINT64_MAX);
+	sem_bottom_idle_tick = svcGetSystemTick();
+	Util_sync_unlock(&sem_config_state_mutex);
+}
+
+void Sem_set_bottom_lcd(bool on)
+{
+	if(!sem_already_init)
+		return;
+	Util_sync_lock(&sem_config_state_mutex, UINT64_MAX);
+	sem_config.is_bottom_lcd_on = on;
+	sem_bottom_idle_tick = svcGetSystemTick();
+	Util_sync_unlock(&sem_config_state_mutex);
+	Draw_set_refresh_needed(true);
+}
+
+void Sem_toggle_bottom_lcd(void)
+{
+	if(!sem_already_init)
+		return;
+	Util_sync_lock(&sem_config_state_mutex, UINT64_MAX);
+	sem_config.is_bottom_lcd_on = !sem_config.is_bottom_lcd_on;
+	sem_bottom_idle_tick = svcGetSystemTick();
+	Util_sync_unlock(&sem_config_state_mutex);
+	Draw_set_refresh_needed(true);
+}
+
+bool Sem_update_bottom_lcd(bool auto_dim)
+{
+	bool dimmed = false;
+	bool target;
+	uint64_t now;
+	uint32_t result;
+	if(!sem_already_init)
+		return false;
+
+	Util_sync_lock(&sem_config_state_mutex, UINT64_MAX);
+	now = svcGetSystemTick();
+	if(__atomic_exchange_n(&sem_backlight_resync, 0, __ATOMIC_ACQ_REL))
+	{
+		sem_backlight_known = false;
+		sem_backlight_attempted = false;
+		sem_bottom_idle_tick = now;
+		Draw_set_refresh_needed(true);
+	}
+	if(!auto_dim || !sem_config.is_bottom_lcd_on)
+		sem_bottom_idle_tick = now;
+	else if(now - sem_bottom_idle_tick >= (uint64_t)SYSCLOCK_ARM11 * 5)
+	{
+		sem_config.is_bottom_lcd_on = false;
+		dimmed = true;
+	}
+	target = sem_config.is_bottom_lcd_on;
+	Util_sync_unlock(&sem_config_state_mutex);
+
+	if(dimmed)
+		Draw_set_refresh_needed(true);
+	if(sem_backlight_known && sem_backlight_applied == target)
+		return dimmed;
+	/* Retry failed requests at most once a second; new targets apply immediately. */
+	if(sem_backlight_attempted && sem_backlight_attempt_target == target
+	&& now - sem_backlight_retry_tick < (uint64_t)SYSCLOCK_ARM11)
+		return dimmed;
+	sem_backlight_attempted = true;
+	sem_backlight_attempt_target = target;
+	sem_backlight_retry_tick = now;
+	result = Util_hw_config_set_screen_state(false, true, target);
+	if(result == DEF_SUCCESS)
+	{
+		sem_backlight_applied = target;
+		sem_backlight_known = true;
+	}
+	else
+	{
+		sem_backlight_known = false;
+		DEF_LOG_RESULT(Util_hw_config_set_screen_state, false, result);
+	}
+	return dimmed;
 }
 
 bool Sem_query_init_flag(void)
@@ -73,6 +168,8 @@ void Sem_set_config(Sem_config* new_config)
 
 	if(new_config->screen_mode >= DEF_SEM_SCREEN_MODE_MAX)
 		new_config->screen_mode = DEF_SEM_SCREEN_MODE_AUTO;
+	/* Bottom LCD has dedicated setters: a stale settings snapshot must not undo input/auto-dim. */
+	new_config->is_bottom_lcd_on = sem_config.is_bottom_lcd_on;
 	memcpy(&sem_config, new_config, sizeof(Sem_config));
 
 	Util_sync_unlock(&sem_config_state_mutex);
@@ -158,8 +255,6 @@ void Sem_init(void)
 	config.is_wifi_on = false;
 	config.is_top_lcd_on = true;
 	config.is_bottom_lcd_on = true;
-	config.time_to_turn_off_lcd = 0;
-	config.time_to_enter_sleep = 0;
 	config.scroll_speed = 0.5;
 	config.screen_mode = DEF_SEM_SCREEN_MODE_AUTO;
 	sem_config = config;
@@ -213,17 +308,11 @@ void Sem_init(void)
 				Util_str_init(&data[11]);
 				Util_str_set(&data[11], "175");
 			}
-			if(!Util_str_has_data(&data[12]))
-			{
-				Util_str_init(&data[12]);
-				Util_str_set(&data[12], "175");
-			}
-			if(!Util_str_has_data(&data[11]) || !Util_str_has_data(&data[12]))
+			if(!Util_str_has_data(&data[11]))
 				result = DEF_ERR_OUT_OF_MEMORY;
 
 			if(result == DEF_SUCCESS)
 			{
-			config.time_to_turn_off_lcd = 0;
 			config.scroll_speed = 0.5;
 			/* <4> 曾为 Send app info，已移除；读档时忽略 */
 			state.num_of_launch = (uint32_t)strtoul(DEF_STR_NEVER_NULL(&data[5]), NULL, 10);
@@ -250,7 +339,6 @@ void Sem_init(void)
 					sm = DEF_SEM_SCREEN_MODE_AUTO;
 				config.screen_mode = sm;
 			}
-			config.time_to_enter_sleep = 0;
 			sem_config = config;
 			}
 		}
@@ -265,8 +353,6 @@ void Sem_init(void)
 	sem_config = config;
 	sem_state = state;
 
-	sem_thread_run = true;
-	sem_hw_config_thread = threadCreate(Sem_hw_config_thread, NULL, DEF_THREAD_STACKSIZE, (DEF_THREAD_PRIORITY_HIGH - 1), 1, false);
 
 	Util_watch_add(WATCH_HANDLE_SETTINGS_MENU, &sem_config.screen_mode, sizeof(sem_config.screen_mode));
 	Util_watch_add(WATCH_HANDLE_SETTINGS_MENU, &sem_config.is_eco, sizeof(sem_config.is_eco));
@@ -279,7 +365,11 @@ void Sem_init(void)
 	sem_config.is_bottom_lcd_on = true;
 
 	sem_already_init = true;
-	Sem_get_system_info();
+	sem_bottom_idle_tick = svcGetSystemTick();
+	sem_backlight_known = false;
+	sem_backlight_attempted = false;
+	__atomic_store_n(&sem_backlight_resync, 0, __ATOMIC_RELEASE);
+	aptHook(&sem_apt_hook, Sem_apt_callback, NULL);
 
 	DEF_LOG_STRING("Initialized.");
 }
@@ -300,7 +390,7 @@ void Sem_exit(void)
 
 	Util_str_format_append(&data, "<0>%s</0>", config.lang);
 	Util_str_format_append(&data, "<1>0</1>");
-	Util_str_format_append(&data, "<2>%" PRIu16 "</2>", config.time_to_turn_off_lcd);
+	Util_str_format_append(&data, "<2>0</2>"); /* Retired setting; preserve file schema. */
 	Util_str_format_append(&data, "<3>%f</3>", config.scroll_speed);
 	Util_str_format_append(&data, "<4>0</4>");
 	Util_str_format_append(&data, "<5>%" PRIu32 "</5>", state.num_of_launch);
@@ -309,11 +399,11 @@ void Sem_exit(void)
 	Util_str_format_append(&data, "<8>1</8>");
 	Util_str_format_append(&data, "<9>0</9><10>0</10>");
 	Util_str_format_append(&data, "<11>%" PRIu8 "</11>", config.screen_mode);
-	Util_str_format_append(&data, "<12>%" PRIu16 "</12>", config.time_to_enter_sleep);
+	Util_str_format_append(&data, "<12>0</12>");
 	Util_str_format_append(&data, "<13>0</13>");
 
 	sem_already_init = false;
-	sem_thread_run = false;
+	aptUnhook(&sem_apt_hook);
 
 	{
 		Topos_md_bundle b = { 0, };
@@ -326,8 +416,6 @@ void Sem_exit(void)
 	}
 	Util_str_free(&data);
 
-	DEF_LOG_RESULT_SMART(result, threadJoin(sem_hw_config_thread, DEF_THREAD_WAIT_TIME), (result == DEF_SUCCESS), result);
-	threadFree(sem_hw_config_thread);
 
 	Util_watch_remove(WATCH_HANDLE_SETTINGS_MENU, &sem_config.screen_mode);
 	Util_watch_remove(WATCH_HANDLE_SETTINGS_MENU, &sem_config.is_eco);
@@ -335,129 +423,4 @@ void Sem_exit(void)
 	Util_sync_destroy(&sem_config_state_mutex);
 
 	DEF_LOG_STRING("Exited.");
-}
-
-static void Sem_get_system_info(void)
-{
-	uint8_t is_charging = 0;
-	uint32_t result = DEF_ERR_OTHER;
-	time_t unix_time = time(NULL);
-	const struct tm* tm_info = gmtime(&unix_time);
-	Sem_config config = { 0, };
-	Sem_state state = { 0, };
-
-	if(!tm_info)
-		return;
-
-	Sem_get_config(&config);
-	Sem_get_state(&state);
-
-	PTMU_GetBatteryChargeState(&is_charging);
-	state.is_charging = (bool)is_charging;
-
-	result = MCUHWC_GetBatteryLevel(&state.battery_level);
-	if(result == DEF_SUCCESS)
-	{
-		uint8_t battery_voltage = 0;
-		MCUHWC_GetBatteryVoltage(&battery_voltage);
-		MCUHWC_ReadRegister(0x0A, &state.battery_temp, 1);
-		state.battery_voltage = (5.0 * (battery_voltage / 256.0));
-	}
-	else
-	{
-		uint8_t ptmu_battery_level = 0;
-		PTMU_GetBatteryLevel(&ptmu_battery_level);
-		if(ptmu_battery_level == 0) state.battery_level = 0;
-		else if(ptmu_battery_level == 1) state.battery_level = 5;
-		else if(ptmu_battery_level == 2) state.battery_level = 10;
-		else if(ptmu_battery_level == 3) state.battery_level = 30;
-		else if(ptmu_battery_level == 4) state.battery_level = 60;
-		else if(ptmu_battery_level == 5) state.battery_level = 100;
-	}
-
-	state.wifi_signal = DEF_SEM_WIFI_SIGNAL_DISABLED;
-
-	state.time.years = (uint16_t)(tm_info->tm_year + 1900);
-	state.time.months = (uint8_t)(tm_info->tm_mon + 1);
-	state.time.days = (uint8_t)tm_info->tm_mday;
-	state.time.hours = (uint8_t)tm_info->tm_hour;
-	state.time.minutes = (uint8_t)tm_info->tm_min;
-	state.time.seconds = (uint8_t)tm_info->tm_sec;
-
-	snprintf(state.msg, sizeof(state.msg), "%02" PRIu32 "fps %04" PRIu16 "/%02" PRIu8 "/%02" PRIu8 " %02" PRIu8 ":%02" PRIu8 ":%02" PRIu8 " ",
-		(uint32_t)Draw_query_fps(), state.time.years, state.time.months, state.time.days, state.time.hours, state.time.minutes, state.time.seconds);
-
-	Util_sync_lock(&sem_config_state_mutex, UINT64_MAX);
-	sem_state = state;
-	Util_sync_unlock(&sem_config_state_mutex);
-}
-
-void Sem_hw_config_thread(void* arg)
-{
-	(void)arg;
-	DEF_LOG_STRING("Thread started.");
-	uint64_t previous_system_info_ts = 0;
-	uint64_t previous_draw_ts = 0;
-
-	while(!sem_already_init)
-		Util_sleep(DEF_THREAD_ACTIVE_SLEEP_TIME);
-
-	while(sem_thread_run)
-	{
-		uint32_t result = DEF_ERR_OTHER;
-		uint64_t current_ts = osGetTime();
-		Sem_config config = { 0, };
-		static Hid_info hid_info = { 0, };
-
-		Sem_get_config(&config);
-		Util_hid_query_key_state(&hid_info);
-
-		if((previous_system_info_ts + 250) <= current_ts)
-		{
-			Sem_get_system_info();
-			if((previous_system_info_ts + (250 * 1.5)) >= current_ts)
-				previous_system_info_ts += 250;
-			else
-				previous_system_info_ts = current_ts;
-		}
-
-		if((previous_draw_ts + 1000) <= current_ts)
-		{
-			Draw_set_refresh_needed(true);
-			if((previous_draw_ts + (1000 * 1.5)) >= current_ts)
-				previous_draw_ts += 1000;
-			else
-				previous_draw_ts = current_ts;
-		}
-
-		if(config.time_to_turn_off_lcd > 0 && DEF_UTIL_MS_TO_S(hid_info.afk_time_ms) > config.time_to_turn_off_lcd)
-		{
-			result = Util_hw_config_set_screen_state(true, true, false);
-			if(result != DEF_SUCCESS)
-				DEF_LOG_RESULT(Util_hw_config_set_screen_state, false, result);
-		}
-		else
-		{
-			result = Util_hw_config_set_screen_state(true, false, config.is_top_lcd_on);
-			if(result != DEF_SUCCESS)
-				DEF_LOG_RESULT(Util_hw_config_set_screen_state, false, result);
-			result = Util_hw_config_set_screen_state(false, true, config.is_bottom_lcd_on);
-			if(result != DEF_SUCCESS)
-				DEF_LOG_RESULT(Util_hw_config_set_screen_state, false, result);
-		}
-
-		if(config.time_to_enter_sleep > 0 && DEF_UTIL_MS_TO_S(hid_info.afk_time_ms) > config.time_to_enter_sleep)
-		{
-			result = Util_hw_config_sleep_system((HW_CONFIG_WAKEUP_BIT_OPEN_SHELL | HW_CONFIG_WAKEUP_BIT_PRESS_HOME_BUTTON));
-			if(result == DEF_SUCCESS)
-				Util_hid_reset_afk_time();
-			else
-				DEF_LOG_RESULT(Util_hw_config_sleep_system, false, result);
-		}
-
-		Util_sleep(DEF_THREAD_ACTIVE_SLEEP_TIME);
-	}
-
-	DEF_LOG_STRING("Thread exit.");
-	threadExit(0);
 }

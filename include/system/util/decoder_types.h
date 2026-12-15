@@ -11,6 +11,6 @@
 #define DEF_DECODER_MAX_VIDEO_TRACKS			(uint8_t)(2)
 #define DEF_DECODER_MAX_SESSIONS				(uint8_t)(2)
 #define DEF_DECODER_MAX_CACHE_PACKETS			(uint16_t)(256)
-#define DEF_DECODER_MAX_RAW_IMAGE				(uint16_t)(128)
+#define DEF_DECODER_MAX_RAW_IMAGE				(uint16_t)(64)
 
 #endif //!defined(DEF_DECODER_TYPES_H)

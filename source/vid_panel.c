@@ -20,6 +20,7 @@
 #include <malloc.h>
 
 #include "system/draw/draw.h"
+#include "system/draw/text_cache.h"
 #include "system/sem.h"
 #include "system/util/err.h"
 #include "system/util/hid.h"
@@ -33,6 +34,10 @@
  * ────────────────────────────────────────────────────────────────────────────*/
 static C2D_Font    s_font = NULL;
 static C2D_TextBuf s_tbuf = NULL;
+/* Layout cache for s_font: unchanged strings are not re-parsed on every redraw (see text_cache.h).
+ * NULL is fine: p_text_layout() then parses into s_tbuf every time, as before. */
+static Draw_text_cache* s_tcache = NULL;
+#define VP_TEXT_CACHE_GLYPHS 2048
 
 /* 依赖注入上下文（由 Vid_panel_init 写入，之后只读） */
 static VidPanelCtx s_ctx = { 0, };
@@ -116,15 +121,27 @@ static Draw_image_data s_files_play_err_ok      = { 0, };
 #define VP_Z_OVERLAY_DIM     0.60f
 #define VP_Z_OVERLAY_LAWVERE 0.62f
 
+/* Lay out str (parse + optimize) for drawing/measuring with s_font.
+ * Uses the layout cache; falls back to parsing into s_tbuf (old path) if the string can not be cached.
+ * The result must be used (measured / drawn) before the next p_text_layout() call.
+ * Returns false if nothing could be laid out: the caller then skips this text. */
+static bool p_text_layout(const char *str, C2D_Text *out)
+{
+    if (!str || str[0] == '\0' || !out) return false;
+    if (Draw_text_cache_get(s_tcache, str, strlen(str), out)) return true;
+    if (!s_tbuf) return false;
+    /* Fallback: the result is used right away, so the buffer can be cleared first (no truncation). */
+    C2D_TextBufClear(s_tbuf);
+    if (!C2D_TextFontParse(out, s_font, s_tbuf, str)) return false;
+    C2D_TextOptimize(out);
+    return true;
+}
+
 static void p_draw_text(const char *str, float x, float y, u32 color)
 {
     if (!str || str[0] == '\0' || !s_tbuf) return;
     C2D_Text t;
-    if (s_font)
-        C2D_TextFontParse(&t, s_font, s_tbuf, str);
-    else
-        C2D_TextParse(&t, s_tbuf, str);
-    C2D_TextOptimize(&t);
+    if (!p_text_layout(str, &t)) return;
     C2D_DrawText(&t, C2D_WithColor, x, y, VP_Z_ROW_TEXT,
                  VP_FONT_SCALE, VP_FONT_SCALE, color);
 }
@@ -137,11 +154,8 @@ static void p_draw_text_clipped(const char *str, float x, float y, float max_rig
     float avail = max_right - x;
     if (avail <= 0.0f) return;
 
-    C2D_TextBufClear(s_tbuf);
     C2D_Text td;
-    if (s_font) C2D_TextFontParse(&td, s_font, s_tbuf, str);
-    else        C2D_TextParse(&td, s_tbuf, str);
-    C2D_TextOptimize(&td);
+    if (!p_text_layout(str, &td)) return;
     float tw, th;
     C2D_TextGetDimensions(&td, VP_FONT_SCALE, VP_FONT_SCALE, &tw, &th);
     (void)th;
@@ -176,11 +190,8 @@ static void p_draw_text_bar(const char *str, float x, float max_right, u32 color
     float avail = max_right - x;
     if (avail <= 0.0f) return;
 
-    C2D_TextBufClear(s_tbuf);
     C2D_Text td;
-    if (s_font) C2D_TextFontParse(&td, s_font, s_tbuf, str);
-    else        C2D_TextParse(&td, s_tbuf, str);
-    C2D_TextOptimize(&td);
+    if (!p_text_layout(str, &td)) return;
     float tw, th;
     C2D_TextGetDimensions(&td, VP_CHROME_TOP_TEXT_SCALE, VP_CHROME_TOP_TEXT_SCALE, &tw, &th);
     float ty = vp_chrome_top_text_ty(th);
@@ -225,9 +236,7 @@ static void p_draw_button(float x, float y, float w, float h, const char *label)
     C2D_DrawRectSolid(x+w-1, y,     VP_Z_CHROME, 1, h, VP_COL_BTN_BORDER);
     if (!label || label[0] == '\0' || !s_tbuf) return;
     C2D_Text t;
-    if (s_font) C2D_TextFontParse(&t, s_font, s_tbuf, label);
-    else        C2D_TextParse(&t, s_tbuf, label);
-    C2D_TextOptimize(&t);
+    if (!p_text_layout(label, &t)) return;
     float tw, th;
     C2D_TextGetDimensions(&t, VP_FONT_SCALE, VP_FONT_SCALE, &tw, &th);
     /* 垂直：按 C2D 行高居中（与 GetDimensions 的 th 一致）；不用 path 条带的 +1 偏移 */
@@ -464,23 +473,15 @@ static void p_draw_files_play_error_overlay(void)
     const float gap_above_btn = 12.0f;
 
     float tw1 = 0, th1 = 0, tw2 = 0, th2 = 0;
-    C2D_TextBufClear(s_tbuf);
     {
         C2D_Text t;
-        const char *msg = "Unable to open file.";
-        if (s_font) C2D_TextFontParse(&t, s_font, s_tbuf, msg);
-        else        C2D_TextParse(&t, s_tbuf, msg);
-        C2D_TextOptimize(&t);
-        C2D_TextGetDimensions(&t, VP_FONT_SCALE, VP_FONT_SCALE, &tw1, &th1);
+        if (p_text_layout("Unable to open file.", &t))
+            C2D_TextGetDimensions(&t, VP_FONT_SCALE, VP_FONT_SCALE, &tw1, &th1);
     }
-    C2D_TextBufClear(s_tbuf);
     {
         C2D_Text t;
-        const char *msg = "Format not supported";
-        if (s_font) C2D_TextFontParse(&t, s_font, s_tbuf, msg);
-        else        C2D_TextParse(&t, s_tbuf, msg);
-        C2D_TextOptimize(&t);
-        C2D_TextGetDimensions(&t, VP_FONT_SCALE, VP_FONT_SCALE, &tw2, &th2);
+        if (p_text_layout("Format not supported", &t))
+            C2D_TextGetDimensions(&t, VP_FONT_SCALE, VP_FONT_SCALE, &tw2, &th2);
     }
 
     const float total_h = th1 + line_gap + th2 + gap_above_btn + btn_h;
@@ -488,26 +489,18 @@ static void p_draw_files_play_error_overlay(void)
     if (y_top < py + 2.0f)
         y_top = py + 2.0f;
 
-    C2D_TextBufClear(s_tbuf);
     {
         C2D_Text t;
-        const char *msg = "Unable to open file.";
-        if (s_font) C2D_TextFontParse(&t, s_font, s_tbuf, msg);
-        else        C2D_TextParse(&t, s_tbuf, msg);
-        C2D_TextOptimize(&t);
-        C2D_DrawText(&t, C2D_WithColor | C2D_AlignCenter, content_cx, y_top, 0.7f,
-                     VP_FONT_SCALE, VP_FONT_SCALE, col_white);
+        if (p_text_layout("Unable to open file.", &t))
+            C2D_DrawText(&t, C2D_WithColor | C2D_AlignCenter, content_cx, y_top, 0.7f,
+                         VP_FONT_SCALE, VP_FONT_SCALE, col_white);
     }
-    C2D_TextBufClear(s_tbuf);
     {
         const float y2 = y_top + th1 + line_gap;
         C2D_Text t;
-        const char *msg = "Format not supported";
-        if (s_font) C2D_TextFontParse(&t, s_font, s_tbuf, msg);
-        else        C2D_TextParse(&t, s_tbuf, msg);
-        C2D_TextOptimize(&t);
-        C2D_DrawText(&t, C2D_WithColor | C2D_AlignCenter, content_cx, y2, 0.7f,
-                     VP_FONT_SCALE, VP_FONT_SCALE, col_white);
+        if (p_text_layout("Format not supported", &t))
+            C2D_DrawText(&t, C2D_WithColor | C2D_AlignCenter, content_cx, y2, 0.7f,
+                         VP_FONT_SCALE, VP_FONT_SCALE, col_white);
     }
 
     /* 按钮矩形贴像素栅格，水平中心与内芯中心一致（避免纯 float 半像素漂移） */
@@ -518,19 +511,17 @@ static void p_draw_files_play_error_overlay(void)
     C2D_DrawRectSolid(bx,             by + btn_h - 1, 0.8f, btn_w, 1,     col_btn_bd);
     C2D_DrawRectSolid(bx,             by,             0.8f, 1,     btn_h, col_btn_bd);
     C2D_DrawRectSolid(bx + btn_w - 1, by,             0.8f, 1,     btn_h, col_btn_bd);
-    C2D_TextBufClear(s_tbuf);
     {
         C2D_Text t;
-        if (s_font) C2D_TextFontParse(&t, s_font, s_tbuf, "OK");
-        else        C2D_TextParse(&t, s_tbuf, "OK");
-        C2D_TextOptimize(&t);
-        float tw, th; C2D_TextGetDimensions(&t, VP_FONT_SCALE, VP_FONT_SCALE, &tw, &th);
-        (void)tw;
-        /* 水平：与按钮矩形同一中心线；垂直：与顶栏按钮一致 */
-        const float btn_cx = bx + btn_w * 0.5f;
-        float lty = by + (btn_h - th) * 0.5f + 1.0f;
-        C2D_DrawText(&t, C2D_WithColor | C2D_AlignCenter, btn_cx, lty, 0.9f,
-                     VP_FONT_SCALE, VP_FONT_SCALE, col_white);
+        if (p_text_layout("OK", &t)) {
+            float tw, th; C2D_TextGetDimensions(&t, VP_FONT_SCALE, VP_FONT_SCALE, &tw, &th);
+            (void)tw;
+            /* 水平：与按钮矩形同一中心线；垂直：与顶栏按钮一致 */
+            const float btn_cx = bx + btn_w * 0.5f;
+            float lty = by + (btn_h - th) * 0.5f + 1.0f;
+            C2D_DrawText(&t, C2D_WithColor | C2D_AlignCenter, btn_cx, lty, 0.9f,
+                         VP_FONT_SCALE, VP_FONT_SCALE, col_white);
+        }
     }
 
     s_files_play_err_ok.x      = (double)bx;
@@ -820,6 +811,8 @@ void Vid_panel_init(VidPanelCtx ctx)
     if (!s_font) s_font = C2D_FontLoadSystem(CFG_REGION_USA);
 
     s_tbuf = C2D_TextBufNew(VP_TEXT_BUF_CHARS);
+    /* Optional: on failure text is parsed every time as before. Bound to s_font: destroyed before it. */
+    s_tcache = Draw_text_cache_create(s_font, VP_TEXT_CACHE_GLYPHS);
 
     vid_panel_settings_init();
 
@@ -843,6 +836,7 @@ void Vid_panel_init(VidPanelCtx ctx)
 
 void Vid_panel_exit(void)
 {
+    Draw_text_cache_destroy(s_tcache); s_tcache = NULL;
     if (s_tbuf) { C2D_TextBufDelete(s_tbuf); s_tbuf = NULL; }
     if (s_font)  { C2D_FontFree(s_font);        s_font  = NULL; }
     s_touch_x0 = s_touch_y0 = -1;
@@ -889,9 +883,7 @@ void Vid_panel_draw_overlay(void)
 
     for (int i = 0; i < n; i++) {
         C2D_Text t;
-        if (s_font) C2D_TextFontParse(&t, s_font, s_tbuf, lines[i]);
-        else        C2D_TextParse(&t, s_tbuf, lines[i]);
-        C2D_TextOptimize(&t);
+        if (!p_text_layout(lines[i], &t)) continue;
         u32 col = (i == 1) ? VP_COL_TEXT : VP_COL_FOOTER_TEXT;
         C2D_DrawText(&t, C2D_WithColor | C2D_AlignCenter, cx, start_y + i * line_h,
                      VP_Z_OVERLAY_LAWVERE, VP_FONT_SCALE, VP_FONT_SCALE, col);
@@ -957,19 +949,16 @@ void Vid_panel_draw_player_chrome(void)
         snprintf(fps_buf, sizeof(fps_buf), "%02" PRIu32 "fps",
                  (uint32_t)Draw_query_fps());
         C2D_Text ft;
-        if (s_font)
-            C2D_TextFontParse(&ft, s_font, s_tbuf, fps_buf);
-        else
-            C2D_TextParse(&ft, s_tbuf, fps_buf);
-        C2D_TextOptimize(&ft);
-        float ftw, fth;
-        C2D_TextGetDimensions(&ft, DEF_DRAW_TEXT_C2D_SCALE, DEF_DRAW_TEXT_C2D_SCALE, &ftw, &fth);
-        float ftx = (float)(VP_SW_BTN_X + VP_SW_BTN_W) - (float)VP_CHROME_BTN_MARGIN_X - ftw
-                    + (float)VP_PLAYER_FPS_DX;
-        /* 与 V 编解码首行同 y；字号与 Draw(DEF_DRAW_TEXT_SCALE) 在 draw.c 内 ×1.2 后一致；x 仍为 setting 侧右对齐。 */
-        float fty = (float)VP_PLAYER_STATUS_ROW_V_Y;
-        C2D_DrawText(&ft, C2D_WithColor, ftx, fty, VP_Z_CHR_TEXT,
-                     DEF_DRAW_TEXT_C2D_SCALE, DEF_DRAW_TEXT_C2D_SCALE, VP_COL_FPS);
+        if (p_text_layout(fps_buf, &ft)) {
+            float ftw, fth;
+            C2D_TextGetDimensions(&ft, DEF_DRAW_TEXT_C2D_SCALE, DEF_DRAW_TEXT_C2D_SCALE, &ftw, &fth);
+            float ftx = (float)(VP_SW_BTN_X + VP_SW_BTN_W) - (float)VP_CHROME_BTN_MARGIN_X - ftw
+                        + (float)VP_PLAYER_FPS_DX;
+            /* 与 V 编解码首行同 y；字号与 Draw(DEF_DRAW_TEXT_SCALE) 在 draw.c 内 ×1.2 后一致；x 仍为 setting 侧右对齐。 */
+            float fty = (float)VP_PLAYER_STATUS_ROW_V_Y;
+            C2D_DrawText(&ft, C2D_WithColor, ftx, fty, VP_Z_CHR_TEXT,
+                         DEF_DRAW_TEXT_C2D_SCALE, DEF_DRAW_TEXT_C2D_SCALE, VP_COL_FPS);
+        }
     }
 
     /* Footer buttons */
@@ -1001,7 +990,7 @@ void Vid_panel_go_files(void)
     s_quick_menu_open = false;
     VidSeekEngine_cancel_kbd_preview();
     vid_player.panel  = VID_PANEL_FILES;
-    vid_player.auto_full_screen_count = 0;
+    Sem_reset_bottom_lcd_idle_timer();
     Draw_set_refresh_needed(true);
 }
 
@@ -1010,7 +999,7 @@ void Vid_panel_go_player(void)
     s_quick_menu_open = false;
     VidSeekEngine_cancel_kbd_preview();
     vid_player.panel = VID_PANEL_PLAYER;
-    vid_player.auto_full_screen_count = 0;
+    Sem_reset_bottom_lcd_idle_timer();
     Draw_set_refresh_needed(true);
 }
 
@@ -1032,7 +1021,7 @@ void Vid_panel_go_settings(void)
     s_slider_row           = -1;
     s_panel_before_setting = vid_player.panel;
     vid_player.panel       = VID_PANEL_SETTING;
-    vid_player.auto_full_screen_count = 0;
+    Sem_reset_bottom_lcd_idle_timer();
     Draw_set_refresh_needed(true);
 }
 
@@ -1071,7 +1060,7 @@ void Vid_panel_back(void)
         default:
             VidSeekEngine_cancel_kbd_preview();
             vid_player.panel = VID_PANEL_PLAYER;
-            vid_player.auto_full_screen_count = 0;
+            Sem_reset_bottom_lcd_idle_timer();
             Draw_set_refresh_needed(true);
             break;
     }

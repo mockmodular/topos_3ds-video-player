@@ -283,8 +283,7 @@ void Vid_hid(const Hid_info* key)
 
 		if(touch_wake || lr_wake)
 		{
-			config.is_bottom_lcd_on = true;
-			Sem_set_config(&config);
+			Sem_set_bottom_lcd(true);
 			Sem_get_config(&config);
 			Draw_set_refresh_needed(true);
 			if(touch_wake)
@@ -358,10 +357,10 @@ void Vid_hid(const Hid_info* key)
 			if(!lr_both && (DEF_HID_PHY_PR(key->d_up) || DEF_HID_PHY_PR(key->d_down)
 			|| DEF_HID_PHY_PR(key->d_left) || DEF_HID_PHY_PR(key->d_right)
 			|| DEF_HID_PHY_HE(key->d_left) || DEF_HID_PHY_HE(key->d_right)))
-				vid_player.auto_full_screen_count = 0;
+				Sem_reset_bottom_lcd_idle_timer();
 			else if((DEF_HID_PHY_HE(key->touch) || DEF_HID_PHY_PR(key->touch))
 			&& Vid_panel_player_touch_resets_auto_dim(key->touch_x, key->touch_y))
-				vid_player.auto_full_screen_count = 0;
+				Sem_reset_bottom_lcd_idle_timer();
 		}
 
 		{

@@ -14,7 +14,7 @@
 #include "vid_panel.h"
 
 //Defines.
-#define VIDEO_BUFFERS								(uint8_t)(4)
+#define VIDEO_BUFFERS								(uint8_t)(6)
 #define MAX_FILE_NAME_LENGTH						(uint16_t)(256)
 #define MAX_PATH_LENGTH								(uint16_t)(8192)
 
@@ -39,13 +39,14 @@
 #define RAM_TO_KEEP_BASE							(uint32_t)(1000 * 1000 * 6)
 /* BUFFERING 结束条件：解码器里已积存的 raw 帧数 ≥ 此值（与转码线程里「攒够再播」一致）；buffering 进度条也按该值归一化。 */
 #define VID_FIXED_RESTART_PLAYBACK_THRESHOLD		(uint16_t)(24)
-/** 正常播放：待 convert 的 decoded YUV 帧数超过该值时，软解每产出一帧后短睡，避免 raw 堆很高再被 convert 一口气吃光 → CPU 尖峰。BUFFERING 攒首屏不受影响（此时非 PLAYING）。 */
-#define VID_DECODE_RAW_HIGH_WATER_MARK				(uint16_t)(34)
-#define VID_DECODE_AFTER_FRAME_COOLDOWN_US			(uint64_t)(1500)
 
 //#define NUM_OF_THREADS_MIN							(uint8_t)(1)
 //#define NUM_OF_THREADS_MAX							(uint8_t)(8)
-#define NUM_OF_THREADS_O3DS							(uint8_t)(2)
+/* O3DS uses 3 slice-decoding threads, the same as N3DS fake-O3DS mode, which is the measured design
+ * (MPEG-2 800x240 SBS 24fps). MPEG-2 slice threading creates thread_count - 1 FFmpeg workers; the
+ * caller (Vid_decode_video_thread) is on C1, and the O3DS worker rotation starts at C1, so the layout is
+ * C1 = caller + 1 worker, C0 = 1 worker. With 2 threads, both decoding threads ended up on C1. */
+#define NUM_OF_THREADS_O3DS							(uint8_t)(3)
 #define NUM_OF_THREADS_N3DS							(uint8_t)(3)
 #define NUM_OF_THREADS_MIN							NUM_OF_THREADS_O3DS
 #define NUM_OF_THREADS_MAX							NUM_OF_THREADS_N3DS
@@ -93,6 +94,13 @@
 #define VID_PLAYER_TOP_FIT_W						TOP_SCREEN_WIDTH
 #define VID_PLAYER_TOP_FIT_H						TOP_SCREEN_HEIGHT
 #define ENTER_FULL_SCREEN_TRANSITION_PERIOD			(uint16_t)(180)
+
+/* Compressed packets (audio/video combined), not decoded frames. */
+#define VID_PACKET_LOW_WATER_MARK  64u
+#define VID_PACKET_HIGH_WATER_MARK 128u
+#if VID_PACKET_LOW_WATER_MARK >= VID_PACKET_HIGH_WATER_MARK
+#error Invalid packet refill watermarks
+#endif
 
 //Typedefs.
 typedef enum
@@ -319,7 +327,10 @@ typedef struct
 	double video_buffer_pts[VIDEO_BUFFERS][EYE_MAX];
 	Media_v_info video_info[EYE_MAX];
 	Large_image large_image[VIDEO_BUFFERS][EYE_MAX];
-	uint8_t* sbs_right_buf;
+	/* SBS eye textures are allocated for this session. This used to be a
+	 * never-read linear buffer of (codec_width/2)*codec_height*4 bytes kept only
+	 * as a non-NULL flag (~375 KB at 800x240, ~4 MB for 1920x1080 SBS). */
+	bool sbs_textures_ready;
 
 	//Audio.
 	uint8_t num_of_audio_tracks;
@@ -333,7 +344,6 @@ typedef struct
 	bool is_setting_volume;
 	bool is_setting_seek_duration;
 	bool must_resume_after_home_menu;
-	uint32_t auto_full_screen_count;
 
 	//Buttons (底屏进度条命中区；R/L 肩键菜单已移除)。
 	Draw_image_data seek_bar;
@@ -351,6 +361,7 @@ typedef struct
 
 	Thread convert_thread;
 	Queue_data convert_thread_command_queue;
+	LightEvent convert_wakeup_event; // Texture space or a control command is available.
 
 	Thread read_packet_thread;
 	Queue_data read_packet_thread_command_queue;

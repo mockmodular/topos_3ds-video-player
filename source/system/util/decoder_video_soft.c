@@ -705,7 +705,9 @@ uint32_t DecoderVideoSoft_decode(uint8_t packet_index, uint8_t session)
 	}
 
 	util_video_decoder_changeable_buffer_size[session][packet_index] = false;
-	if(util_video_decoder_available_raw_image[session][packet_index] + 1 >= util_video_decoder_max_raw_image[session][packet_index])
+	/* Compare with the active ring size: slots wrap at max_raw_image, so a
+	 * smaller ring would otherwise overwrite frames not yet consumed. */
+	if(util_video_decoder_available_raw_image[session][packet_index] >= util_video_decoder_max_raw_image[session][packet_index])
 	{
 		//DEF_LOG_STRING("Queues are full!!!!!");
 		goto try_again;

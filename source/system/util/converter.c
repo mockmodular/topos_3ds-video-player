@@ -257,6 +257,10 @@ static uint8_t cached_swr_out_ch = 0;
 static uint32_t cached_swr_out_sample_rate = 0;
 static Raw_sample cached_swr_in_fmt = RAW_SAMPLE_INVALID;
 static Raw_sample cached_swr_out_fmt = RAW_SAMPLE_INVALID;
+/* The audio thread uses this context while the decode thread may clear it
+ * (seek reopen / abort). Without the lock, swr_free() can run while the
+ * preempted audio thread is still inside swr_convert() on the same context. */
+static LightLock cached_swr_lock = 1;//Initially unlocked state.
 #endif //DEF_CONVERTER_SW_FFMPEG_AUDIO_API_ENABLE
 
 //Code.
@@ -347,7 +351,7 @@ uint32_t Util_converter_convert_color(Converter_color_parameters* parameters)
 #endif //DEF_CONVERTER_SW_FFMPEG_COLOR_API_ENABLE
 
 #if DEF_CONVERTER_SW_FFMPEG_AUDIO_API_ENABLE
-uint32_t Util_converter_convert_audio(Converter_audio_parameters* parameters)
+static uint32_t converter_convert_audio_locked(Converter_audio_parameters* parameters)
 {
 	uint8_t* src_data[AV_NUM_DATA_POINTERS] = { NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, };
 	uint8_t* dst_data[AV_NUM_DATA_POINTERS] = { NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, };
@@ -446,6 +450,16 @@ uint32_t Util_converter_convert_audio(Converter_audio_parameters* parameters)
 	free(parameters->converted);
 	parameters->converted = NULL;
 	return DEF_ERR_FFMPEG_RETURNED_NOT_SUCCESS;
+}
+
+uint32_t Util_converter_convert_audio(Converter_audio_parameters* parameters)
+{
+	uint32_t result = DEF_ERR_OTHER;
+
+	LightLock_Lock(&cached_swr_lock);
+	result = converter_convert_audio_locked(parameters);
+	LightLock_Unlock(&cached_swr_lock);
+	return result;
 }
 #endif //DEF_CONVERTER_SW_FFMPEG_AUDIO_API_ENABLE
 
@@ -704,6 +718,25 @@ uint32_t Util_converter_y2r_init(void)
 	return result;
 }
 
+static uint32_t converter_y2r_wait_for_frame(Handle event);
+static void converter_y2r_cancel_frame(void);
+
+/* Legacy single-call paths used to ignore the wait result and always report
+ * success. On a timeout the caller then freed or reused buffers that Y2R DMA
+ * could still be writing. Confirm completion, otherwise stop the transfer. */
+static uint32_t converter_y2r_finish_legacy(Handle event)
+{
+	uint32_t result = converter_y2r_wait_for_frame(event);
+
+	if(result != DEF_SUCCESS)
+	{
+		DEF_LOG_RESULT(converter_y2r_wait_for_frame, false, result);
+		converter_y2r_cancel_frame();
+	}
+	svcCloseHandle(event);
+	return result;
+}
+
 uint32_t Util_converter_y2r_yuv420p_to_rgb565le(const uint8_t* yuv420p, uint8_t** rgb565, uint16_t width, uint16_t height, bool texture_format)
 {
 	uint32_t result = DEF_ERR_OTHER;
@@ -780,8 +813,10 @@ uint32_t Util_converter_y2r_yuv420p_to_rgb565le(const uint8_t* yuv420p, uint8_t*
 		goto nintendo_api_failed;
 	}
 
-	svcWaitSynchronization(conversion_finish_event_handle, 200000000);//Wait up to 200ms.
-	svcCloseHandle(conversion_finish_event_handle);
+	result = converter_y2r_finish_legacy(conversion_finish_event_handle);
+	conversion_finish_event_handle = 0;
+	if(result != DEF_SUCCESS)
+		return result;
 
 	return DEF_SUCCESS;
 
@@ -874,8 +909,10 @@ uint32_t Util_converter_y2r_yuv420p_to_rgba8888(const uint8_t* yuv420p, uint8_t*
 		goto nintendo_api_failed;
 	}
 
-	svcWaitSynchronization(conversion_finish_event_handle, 200000000);//Wait up to 200ms.
-	svcCloseHandle(conversion_finish_event_handle);
+	result = converter_y2r_finish_legacy(conversion_finish_event_handle);
+	conversion_finish_event_handle = 0;
+	if(result != DEF_SUCCESS)
+		return result;
 
 	return DEF_SUCCESS;
 
@@ -943,8 +980,10 @@ uint32_t Util_converter_y2r_yuv420p_to_rgba8888_direct(const uint8_t* yuv420p, u
 	result = Y2RU_GetTransferEndEvent(&conversion_finish_event_handle);
 	if(result != DEF_SUCCESS) { DEF_LOG_RESULT(Y2RU_GetTransferEndEvent, false, result); goto nintendo_api_failed; }
 
-	svcWaitSynchronization(conversion_finish_event_handle, 200000000);
-	svcCloseHandle(conversion_finish_event_handle);
+	result = converter_y2r_finish_legacy(conversion_finish_event_handle);
+	conversion_finish_event_handle = 0;
+	if(result != DEF_SUCCESS)
+		return result;
 	return DEF_SUCCESS;
 
 	not_inited:
@@ -1014,9 +1053,10 @@ uint32_t Util_converter_y2r_yuv420p_sbs_to_rgba8888(const uint8_t* yuv420p, uint
 	result = Y2RU_GetTransferEndEvent(&conversion_finish_event_handle);
 	if(result != DEF_SUCCESS) { DEF_LOG_RESULT(Y2RU_GetTransferEndEvent, false, result); goto nintendo_api_failed; }
 
-	svcWaitSynchronization(conversion_finish_event_handle, 200000000);
-	svcCloseHandle(conversion_finish_event_handle);
+	result = converter_y2r_finish_legacy(conversion_finish_event_handle);
 	conversion_finish_event_handle = 0;
+	if(result != DEF_SUCCESS)
+		return result;
 
 	// === Pass 2: right eye (starts at column half_w, same gap) ===
 	result = Y2RU_SetConversionParams(&y2r_parameters);
@@ -1043,8 +1083,10 @@ uint32_t Util_converter_y2r_yuv420p_sbs_to_rgba8888(const uint8_t* yuv420p, uint
 	result = Y2RU_GetTransferEndEvent(&conversion_finish_event_handle);
 	if(result != DEF_SUCCESS) { DEF_LOG_RESULT(Y2RU_GetTransferEndEvent, false, result); goto nintendo_api_failed; }
 
-	svcWaitSynchronization(conversion_finish_event_handle, 200000000);
-	svcCloseHandle(conversion_finish_event_handle);
+	result = converter_y2r_finish_legacy(conversion_finish_event_handle);
+	conversion_finish_event_handle = 0;
+	if(result != DEF_SUCCESS)
+		return result;
 
 	return DEF_SUCCESS;
 
@@ -1227,6 +1269,7 @@ void Util_converter_ffmpeg_cache_clear(void)
 	#endif //DEF_CONVERTER_SW_FFMPEG_COLOR_API_ENABLE
 
 	#if DEF_CONVERTER_SW_FFMPEG_AUDIO_API_ENABLE
+	LightLock_Lock(&cached_swr_lock);
 	swr_free(&cached_swr_context);
 	cached_swr_in_ch = 0;
 	cached_swr_in_sample_rate = 0;
@@ -1234,6 +1277,7 @@ void Util_converter_ffmpeg_cache_clear(void)
 	cached_swr_out_sample_rate = 0;
 	cached_swr_in_fmt = RAW_SAMPLE_INVALID;
 	cached_swr_out_fmt = RAW_SAMPLE_INVALID;
+	LightLock_Unlock(&cached_swr_lock);
 	#endif //DEF_CONVERTER_SW_FFMPEG_AUDIO_API_ENABLE
 }
 

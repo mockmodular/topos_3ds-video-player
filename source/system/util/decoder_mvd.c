@@ -41,6 +41,35 @@ static AVFrame* util_mvd_video_decoder_raw_image[DEF_DECODER_MAX_SESSIONS][DEF_D
 
 static MVDSTD_Config util_decoder_mvd_config = { .input_type = MVD_INPUT_H264, .output_type = MVD_OUTPUT_ABGR32, 0, };
 
+/* DecoderMvd_decode() builds the MVD bitstream from avcC extradata: it copies
+ * exactly one SPS and one PPS using 8-bit lengths, and splits packets on
+ * 4-byte NAL lengths. Anything else (no extradata, Annex-B from MPEG-TS/.h264,
+ * several parameter sets) previously crashed on a NULL dereference or read
+ * past the extradata. Reject it here so the caller falls back to software. */
+static bool decoder_mvd_has_supported_avcc(const AVCodecContext* context)
+{
+	const uint8_t* extradata = NULL;
+	uint32_t extradata_size = 0;
+	uint32_t sps_size = 0;
+	uint32_t pps_header = 0;
+
+	if(!context || !context->extradata || context->extradata_size < 8)
+		return false;
+
+	extradata = context->extradata;
+	extradata_size = (uint32_t)context->extradata_size;
+	if(extradata[0] != 1 || (extradata[4] & 0x03) != 3 || (extradata[5] & 0x1F) != 1 || extradata[6] != 0)
+		return false;
+
+	sps_size = extradata[7];
+	pps_header = 8 + sps_size;
+	if(sps_size == 0 || pps_header + 3 > extradata_size
+	|| extradata[pps_header] != 1 || extradata[pps_header + 1] != 0 || extradata[pps_header + 2] == 0)
+		return false;
+
+	return (pps_header + 3 + extradata[pps_header + 2]) <= extradata_size;
+}
+
 uint32_t DecoderMvd_init(uint8_t session)
 {
 	bool service_registered = false;
@@ -70,6 +99,12 @@ uint32_t DecoderMvd_init(uint8_t session)
 	if(!service_registered)
 	{
 		DEF_LOG_STRING("MVD service unavailable; falling back to software decoding.");
+		return DEF_ERR_DISABLED;
+	}
+
+	if(!decoder_mvd_has_supported_avcc(DecoderVideoSoft_codec_context(session, 0)))
+	{
+		DEF_LOG_STRING("Unsupported H.264 extradata for MVD; falling back to software decoding.");
 		return DEF_ERR_DISABLED;
 	}
 
@@ -235,7 +270,8 @@ uint32_t DecoderMvd_decode(uint8_t session)
 	}
 
 	util_mvd_video_decoder_changeable_buffer_size = false;
-	if(util_mvd_video_decoder_available_raw_image[session] + 1 >= util_mvd_video_decoder_max_raw_image[session])
+	/* Slots wrap at max_raw_image; compare with it, not the compile-time cap. */
+	if(util_mvd_video_decoder_available_raw_image[session] >= util_mvd_video_decoder_max_raw_image[session])
 	{
 		//DEF_LOG_STRING("Queues are full!!!!!");
 		goto try_again;

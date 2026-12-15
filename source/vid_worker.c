@@ -21,14 +21,11 @@ extern void memcpy_asm(uint8_t*, uint8_t*, uint32_t);
 #include "system/util/str.h"
 #include "system/util/util.h"
 
-static void vid_decode_soft_throttle_if_raw_backlog(uint8_t packet_index)
-{
-	if((vid_player.sub_state & PLAYER_SUB_STATE_HW_DECODING) || vid_player.state != PLAYER_STATE_PLAYING)
-		return;
-
-	if(Util_decoder_video_get_available_raw_image_num(packet_index, DEF_VID_DECORDER_SESSION_ID) > VID_DECODE_RAW_HIGH_WATER_MARK)
-		Util_sleep(VID_DECODE_AFTER_FRAME_COOLDOWN_US);
-}
+/* Convert thread with no decoded frame: the video decode thread signals
+ * convert_wakeup_event for every new frame, so this timeout is only a fallback
+ * (state changes, audio-buffer checks). It replaces a blind 5 ms poll that
+ * added up to 5 ms of latency per frame and ~200 wakeups/s on core 0. */
+#define VID_CONVERT_STARVED_WAIT_NS		((s64)10 * 1000 * 1000)
 
 // RGBA8 Morton x-delta table (pixel_size=4, period 4 per 8 px).
 static const uint16_t s_mvd_ilx[4] = {16, 48, 16, 176};
@@ -528,6 +525,7 @@ void Vid_decode_video_thread(void* arg)
 								{
 									if(result == DEF_ERR_DECODER_TRY_AGAIN)//Got a frame.
 									{
+										LightEvent_Signal(&vid_player.convert_wakeup_event);
 										if(vid_player.video_info[packet_index].thread_type != MEDIA_THREAD_TYPE_FRAME
 										|| (vid_player.sub_state & PLAYER_SUB_STATE_HW_DECODING))
 										{
@@ -536,14 +534,12 @@ void Vid_decode_video_thread(void* arg)
 											Vid_update_decoding_delay(time, &skip, packet_index);
 										}
 
-										if(!(vid_player.sub_state & PLAYER_SUB_STATE_HW_DECODING))
-											vid_decode_soft_throttle_if_raw_backlog(packet_index);
 
 									}
 									else if(result == DEF_ERR_TRY_AGAIN)//Buffer is full.
 									{
 										if(vid_player.video_frametime[packet_index] == 0)
-											Util_sleep(10000);
+											Util_sleep(1000000 / 60);
 										else
 											Util_sleep(DEF_UTIL_MS_TO_US(vid_player.video_frametime[packet_index]));
 
@@ -561,6 +557,9 @@ void Vid_decode_video_thread(void* arg)
 
 							if(result == DEF_SUCCESS)
 							{
+								//A decoded frame is ready: wake the convert thread instead of letting it poll.
+								LightEvent_Signal(&vid_player.convert_wakeup_event);
+
 								if(vid_player.video_info[packet_index].thread_type != MEDIA_THREAD_TYPE_FRAME
 								|| (vid_player.sub_state & PLAYER_SUB_STATE_HW_DECODING))
 								{
@@ -569,8 +568,6 @@ void Vid_decode_video_thread(void* arg)
 									Vid_update_decoding_delay(time, &skip, packet_index);
 								}
 
-								if(!(vid_player.sub_state & PLAYER_SUB_STATE_HW_DECODING))
-									vid_decode_soft_throttle_if_raw_backlog(packet_index);
 							}
 							else if(result != DEF_ERR_NEED_MORE_INPUT)
 							{
@@ -621,6 +618,8 @@ void Vid_decode_video_thread(void* arg)
 					//Request the same to convert thread.
 					DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.convert_thread_command_queue, CONVERT_THREAD_CLEAR_CACHE_REQUEST,
 					NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_NONE), (result == DEF_SUCCESS), result);
+					if(result == DEF_SUCCESS)
+						LightEvent_Signal(&vid_player.convert_wakeup_event);
 
 					break;
 				}
@@ -691,7 +690,7 @@ void Vid_convert_thread(void* arg)
 		}
 
 		/* 播放中须保持 0：convert 队列平时为空，>0 会每圈多等 wait_us，反而拖慢每帧着色（曾用 1200µs 即属此类）。
-		 * 平滑 CPU 靠解码侧 VID_DECODE_RAW_* 背压 + 音画阈值，勿在此人为加队列等待。 */
+		 * raw 队列满时由解码侧背压，勿在此人为加队列等待。 */
 		if((vid_player.state == PLAYER_STATE_PLAYING || vid_player.state == PLAYER_STATE_SEEKING)
 		&& should_convert)
 			timeout_us = 0;
@@ -790,14 +789,14 @@ void Vid_convert_thread(void* arg)
 			{
 				DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.decode_thread_notification_queue, CONVERT_THREAD_OUT_OF_BUFFER_NOTIFICATION,
 				NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_DO_NOT_ADD_IF_EXIST), (result == DEF_SUCCESS), result);
-				Util_sleep(5000);
+				LightEvent_WaitTimeout(&vid_player.convert_wakeup_event, VID_CONVERT_STARVED_WAIT_NS);
 				continue;
 			}
 			else if(num_of_cached_raw_images == 0)
 			{
 				//We've run out of buffer, but frametime is unknown, this is most likely tagged mp3
 				//that has only one picture, so don't send out of buffer notification.
-				Util_sleep(5000);
+				LightEvent_WaitTimeout(&vid_player.convert_wakeup_event, VID_CONVERT_STARVED_WAIT_NS);
 				continue;
 			}
 			else
@@ -806,6 +805,9 @@ void Vid_convert_thread(void* arg)
 				uint8_t next_store_index = vid_player.next_store_index[packet_index];
 				uint8_t next_draw_index = vid_player.next_draw_index[packet_index];
 				uint8_t* yuv_video = NULL;
+
+				//Pairs with the release in Vid_main before next_draw_index is published.
+				__atomic_thread_fence(__ATOMIC_ACQUIRE);
 				uint8_t* video = NULL;
 				C3D_Tex* direct_left = NULL;
 				C3D_Tex* direct_right = NULL;
@@ -820,11 +822,13 @@ void Vid_convert_thread(void* arg)
 
 				if((buffer_health + 1) >= VIDEO_BUFFERS)
 				{
-					//Buffer is full.
-					if(vid_player.video_frametime[packet_index] == 0)
-						Util_sleep(10000);
-					else
-						Util_sleep(DEF_UTIL_MS_TO_US(vid_player.video_frametime[packet_index]));
+					/* ONESHOT retains early signals; do not clear before waiting.
+					 * Wait at most one video frame; unknown frametime falls back to 1/60 s.
+					 * Recheck commands and queue state after waking. */
+					s64 wait_ns = (vid_player.video_frametime[packet_index] > 0.0)
+						? (s64)(vid_player.video_frametime[packet_index] * 1000000.0)
+						: (1000000000LL / 60);
+					LightEvent_WaitTimeout(&vid_player.convert_wakeup_event, wait_ns);
 
 					continue;
 				}
@@ -838,7 +842,7 @@ void Vid_convert_thread(void* arg)
 					&& (vid_player.sub_state & PLAYER_SUB_STATE_HW_CONVERSION)
 					&& vid_player.use_hw_color_conversion == VID_HW_CONV_Y2R_X2)
 					{
-						bool sbs = vid_player.is_sbs_3d && vid_player.sbs_right_buf;
+						bool sbs = vid_player.is_sbs_3d && vid_player.sbs_textures_ready;
 						direct_left = vid_player.large_image[next_store_index][sbs ? EYE_LEFT : packet_index].images[0].c2d.tex;
 						direct_right = sbs ? vid_player.large_image[next_store_index][EYE_RIGHT].images[0].c2d.tex : NULL;
 						if(direct_left && direct_left->data && direct_left->height >= height
@@ -887,7 +891,7 @@ void Vid_convert_thread(void* arg)
 					{
 					if(vid_player.sub_state & PLAYER_SUB_STATE_HW_CONVERSION)//Use hardware color converter.
 					{
-					if(vid_player.is_sbs_3d && vid_player.sbs_right_buf)
+					if(vid_player.is_sbs_3d && vid_player.sbs_textures_ready)
 					{
 					if(vid_player.use_hw_color_conversion == VID_HW_CONV_Y2R_X2)
 					{
@@ -942,7 +946,7 @@ void Vid_convert_thread(void* arg)
 					if(vid_player.video_info[packet_index].is_av1_codec)
 					{
 						/* AV1 SBS dedicated path: pixel-exact split at visible_width/2. */
-						if(vid_player.sbs_right_buf)
+						if(vid_player.sbs_textures_ready)
 						{
 							uint32_t vis_half = vid_player.video_info[packet_index].width / 2u;
 							C3D_Tex* sbs_l = vid_player.large_image[image_index][EYE_LEFT].images[0].c2d.tex;
@@ -978,7 +982,7 @@ void Vid_convert_thread(void* arg)
 					}
 					else
 					{
-					if(vid_player.sbs_right_buf)
+					if(vid_player.sbs_textures_ready)
 					{
 					uint32_t half_w = width / 2;
 					bool is_y2r = ((vid_player.sub_state & PLAYER_SUB_STATE_HW_CONVERSION) != 0);
@@ -1162,6 +1166,10 @@ void Vid_convert_thread(void* arg)
 					else
 						next_store_index = 0;
 
+					/* Publish the slot only after its texture and PTS writes. The CPU
+					 * Morton paths store through uint32_t*, which the compiler may
+					 * otherwise reorder past this uint8_t index store. */
+					__atomic_thread_fence(__ATOMIC_RELEASE);
 					vid_player.next_store_index[packet_index] = next_store_index;
 					//Mirror store index for right eye in SBS 3D mode.
 					if(vid_player.is_sbs_3d)

@@ -30,6 +30,7 @@ void Vid_main(void)
 	uint32_t back_color = DEF_DRAW_WHITE;
 	uint64_t current_ts = osGetTime();
 	uint8_t image_index[EYE_MAX] = { 0, };
+	uint8_t released_draw_index[EYE_MAX] = { 0, };
 	double image_width[EYE_MAX] = { 0, };
 	double image_height[EYE_MAX] = { 0, };
 	double video_x_offset[SCREEN_POS_MAX] = { 0, };
@@ -37,11 +38,10 @@ void Vid_main(void)
 	Draw_image_data background = Draw_get_empty_image();
 	Watch_handle_bit watch_handle_bit = (DEF_WATCH_HANDLE_BIT_GLOBAL | DEF_WATCH_HANDLE_BIT_VIDEO_PLAYER);
 	Sem_config config = { 0, };
-	Sem_state state = { 0, };
 	Vid_eye screen_pos_to_eye[SCREEN_POS_MAX] = { EYE_LEFT, EYE_RIGHT, EYE_LEFT, };
 
+	Vid_control_full_screen();
 	Sem_get_config(&config);
-	Sem_get_state(&state);
 
 	if (config.is_night)
 		back_color = DEF_DRAW_BLACK;
@@ -49,6 +49,7 @@ void Vid_main(void)
 	//Assign previous frame index first.
 	for(uint32_t i = 0; i < EYE_MAX; i++)
 	{
+		released_draw_index[i] = vid_player.next_draw_index[i];
 		if(vid_player.next_draw_index[i] > 0)
 			image_index[i] = (vid_player.next_draw_index[i] - 1);
 		else
@@ -75,6 +76,10 @@ void Vid_main(void)
 				is_at_least_1_buffer_empty = (buffer_health[i] == 0);
 		}
 
+		/* next_store_index was loaded above: order the reads of the published
+		 * slots' texture/PTS after it. Pairs with the convert thread's release. */
+		__atomic_thread_fence(__ATOMIC_ACQUIRE);
+
 		for(uint8_t i = 0; i < vid_player.num_of_video_tracks; i++)
 		{
 			if(vid_player.next_frame_update_time[i] <= current_ts)
@@ -90,6 +95,7 @@ void Vid_main(void)
 						if(vid_player.num_of_audio_tracks > 0)
 						{
 							Util_sync_lock(&vid_player.delay_update_lock, UINT64_MAX);
+							Vid_refresh_audio_current_pos();
 							Vid_update_video_delay(i);
 							video_delay = vid_player.video_delay_ms[i][DELAY_SAMPLES - 1];
 							Util_sync_unlock(&vid_player.delay_update_lock);
@@ -105,15 +111,15 @@ void Vid_main(void)
 						image_index[i] = vid_player.next_draw_index[i];
 
 						if((vid_player.next_draw_index[i] + 1) < VIDEO_BUFFERS)
-							vid_player.next_draw_index[i]++;
+							released_draw_index[i]++;
 						else
-							vid_player.next_draw_index[i] = 0;
+							released_draw_index[i] = 0;
 
 						/* Mirror draw index for right eye: SBS 3D, or mono 2D single track. */
 						if((vid_player.is_sbs_3d || vid_player.num_of_video_tracks == 1) && i == EYE_LEFT)
 						{
 							image_index[EYE_RIGHT] = image_index[EYE_LEFT];
-							vid_player.next_draw_index[EYE_RIGHT] = vid_player.next_draw_index[EYE_LEFT];
+							released_draw_index[EYE_RIGHT] = released_draw_index[EYE_LEFT];
 						}
 
 						Draw_set_refresh_needed(true);
@@ -276,12 +282,28 @@ void Vid_main(void)
 	if(Util_err_query_show_flag())
 		watch_handle_bit |= DEF_WATCH_HANDLE_BIT_ERR;
 
-	Vid_control_full_screen();
 
 	if(Util_watch_is_changed(watch_handle_bit) || Draw_is_refresh_needed() || !config.is_eco)
 	{
 		Draw_set_refresh_needed(false);
 		Draw_frame_ready();
+
+		/* FrameBegin waits for the previous GPU draw before its old slots
+		 * become writable. Publish both eyes before waking conversion. */
+		bool released_texture = false;
+
+		//Pairs with the convert thread's acquire before it reuses a released slot.
+		__atomic_thread_fence(__ATOMIC_RELEASE);
+		for(uint8_t i = 0; i < EYE_MAX; i++)
+		{
+			if(released_draw_index[i] != vid_player.next_draw_index[i])
+			{
+				vid_player.next_draw_index[i] = released_draw_index[i];
+				released_texture = true;
+			}
+		}
+		if(released_texture)
+			LightEvent_Signal(&vid_player.convert_wakeup_event);
 
 		if(config.is_top_lcd_on)
 		{

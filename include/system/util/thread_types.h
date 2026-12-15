@@ -20,4 +20,7 @@
 #define DEF_THREAD_SYSTEM_PRIORITY_IDLE		(int32_t)(0x3F)	//Lowest priority for system thread, user thread must not use this priority.
 #define DEF_THREAD_SYSTEM_PRIORITY_REALTIME	(int32_t)(0x18)	//Highest priority for system thread, user thread must not use this priority.
 
+/* Per-task priorities; lower numbers run first. Keep audio/GPU events above APT. */
+#define DEF_THREAD_PRIORITY_APT_EVENT             (int32_t)(0x20) //32: system lifecycle notifications.
+
 #endif //!defined(DEF_THREAD_TYPES_H)

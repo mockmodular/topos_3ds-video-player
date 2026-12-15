@@ -455,8 +455,9 @@ void* __wrap_linearRealloc(void* mem, size_t size)
 	LightLock_Lock(&util_linear_alloc_mutex);
 	if(size == 0)
 	{
+		/* realloc(p, 0) frees p: returning p handed callers a dangling pointer. */
 		__real_linearFree(mem);
-		new_ptr = mem;
+		new_ptr = NULL;
 	}
 	else if(!mem)
 		new_ptr = __real_linearAlloc(size);

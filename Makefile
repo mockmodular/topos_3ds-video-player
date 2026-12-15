@@ -103,6 +103,8 @@ LDFLAGS		= -pipe -specs=3dsx.specs $(ARCH) -Wl,-Map,$(notdir $*.map) -z noexecst
 #Allocator related.
 LDFLAGS		+= -Wl,--wrap,malloc,--wrap,calloc,--wrap,realloc,--wrap,free,--wrap,_free_r,--wrap,memalign,--wrap,linearAlloc
 LDFLAGS		+= -Wl,--wrap,linearMemAlign,--wrap,linearRealloc,--wrap,linearGetSize,--wrap,linearFree,--wrap,linearSpaceFree
+# Set the bundled libctru APT event thread's priority without modifying the archive.
+LDFLAGS		+= -Wl,--wrap,threadCreate
 #CPU usage limit related.
 LDFLAGS		+= -Wl,--wrap,APT_GetAppCpuTimeLimit,--wrap,APT_SetAppCpuTimeLimit
 #pthread related.

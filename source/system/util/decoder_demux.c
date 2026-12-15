@@ -183,8 +183,10 @@ uint16_t DecoderDemux_get_available_packet_num(uint8_t session)
 
 	if(!dd_opened_file[session])
 		return 0;
-	else
-		return dd_available_cache_packet[session];
+	LightLock_Lock(&dd_cache_packet_mutex[session]);
+	uint16_t count = dd_available_cache_packet[session];
+	LightLock_Unlock(&dd_cache_packet_mutex[session]);
+	return count;
 }
 
 typedef struct

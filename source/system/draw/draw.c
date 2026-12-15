@@ -1,5 +1,6 @@
 //Includes.
 #include "system/draw/draw.h"
+#include "system/draw/text_cache.h"
 
 #include <inttypes.h>
 #include <math.h>
@@ -71,6 +72,10 @@ static Draw_image_data util_draw_eco_image[2] = { 0, };
 static Draw_image_data util_draw_bot_ui = { 0, };
 static Draw_image_data util_draw_empty_image = { 0, };
 static C2D_TextBuf util_draw_text_buf = NULL;
+//Layout cache for the system font; NULL means "not available", text is then laid out every time as before.
+static Draw_text_cache* util_draw_text_cache = NULL;
+//Glyph capacity of the layout cache (a full screen of UI text fits; when full it is cleared and refilled).
+#define DRAW_TEXT_CACHE_GLYPHS	(size_t)(2048)
 
 static uint32_t draw_abgr_to_c2d_color(uint32_t abgr8888)
 {
@@ -100,6 +105,12 @@ static void draw_measure_line(const char* line_start, size_t line_len, float sx,
 
 	if(line_len == 0)
 		return;
+
+	if(Draw_text_cache_get(util_draw_text_cache, line_start, line_len, &t))
+	{
+		C2D_TextGetDimensions(&t, sx, sy, out_w, out_h);
+		return;
+	}
 
 	{
 		char* copy = malloc(line_len + 1);
@@ -131,6 +142,15 @@ static void draw_line_c2d(const char* line_start, size_t line_len, float x, floa
 
 	if(line_len == 0)
 		return;
+
+	if(Draw_text_cache_get(util_draw_text_cache, line_start, line_len, &t))
+	{
+		if(abgr8888 == DEF_DRAW_NO_COLOR)
+			C2D_DrawText(&t, C2D_AlignLeft, x, y, z, sx, sy);
+		else
+			C2D_DrawText(&t, C2D_AlignLeft | C2D_WithColor, x, y, z, sx, sy, draw_abgr_to_c2d_color(abgr8888));
+		return;
+	}
 
 	copy = malloc(line_len + 1);
 	if(!copy)
@@ -197,6 +217,8 @@ uint32_t Draw_init(bool _3d)
 		DEF_LOG_RESULT(C2D_TextBufNew, false, result);
 		goto error_other;
 	}
+	//Optional: on failure text is just laid out every time (old behavior).
+	util_draw_text_cache = Draw_text_cache_create(NULL, DRAW_TEXT_CACHE_GLYPHS);
 
 	util_draw_screen[DRAW_SCREEN_TOP_LEFT] = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
 	util_draw_screen[DRAW_SCREEN_BOTTOM] = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
@@ -273,6 +295,8 @@ uint32_t Draw_init(bool _3d)
 	return DEF_ERR_ALREADY_INITIALIZED;
 
 	error_other:
+	Draw_text_cache_destroy(util_draw_text_cache);
+	util_draw_text_cache = NULL;
 	if(util_draw_text_buf)
 	{
 		C2D_TextBufDelete(util_draw_text_buf);
@@ -293,6 +317,8 @@ uint32_t Draw_reinit(bool _3d)
 	//Not sure why.
 	gspWaitForVBlank();
 	gspWaitForVBlank();
+	Draw_text_cache_destroy(util_draw_text_cache);
+	util_draw_text_cache = NULL;
 	if(util_draw_text_buf)
 	{
 		C2D_TextBufDelete(util_draw_text_buf);
@@ -323,6 +349,8 @@ uint32_t Draw_reinit(bool _3d)
 		DEF_LOG_RESULT(C2D_TextBufNew, false, DEF_ERR_OTHER);
 		goto error_other;
 	}
+	//Optional: on failure text is just laid out every time (old behavior).
+	util_draw_text_cache = Draw_text_cache_create(NULL, DRAW_TEXT_CACHE_GLYPHS);
 
 	util_draw_screen[DRAW_SCREEN_TOP_LEFT] = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
 	util_draw_screen[DRAW_SCREEN_BOTTOM] = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
@@ -342,6 +370,8 @@ uint32_t Draw_reinit(bool _3d)
 
 	error_other:
 	util_draw_init = false;
+	Draw_text_cache_destroy(util_draw_text_cache);
+	util_draw_text_cache = NULL;
 	if(util_draw_text_buf)
 	{
 		C2D_TextBufDelete(util_draw_text_buf);
@@ -362,6 +392,8 @@ void Draw_exit(void)
 	for (uint32_t i = 0; i < 128; i++)
 		Draw_free_texture(i);
 
+	Draw_text_cache_destroy(util_draw_text_cache);
+	util_draw_text_cache = NULL;
 	if(util_draw_text_buf)
 	{
 		C2D_TextBufDelete(util_draw_text_buf);

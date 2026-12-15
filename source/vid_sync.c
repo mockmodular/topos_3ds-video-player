@@ -1,6 +1,36 @@
 #include "vid_sync.h"
 
 #include "vid_state.h"
+#include "video_player.h"
+
+#include "system/util/speaker.h"
+
+/* Audio clock = PTS of the last packet handed to NDSP minus what is still
+ * queued there. The A/V sync step in Vid_main used to read a copy refreshed
+ * only by the decode thread's loop, which sleeps up to one video frame
+ * (~41.7 ms at 24 fps) while the raw queue is full or RAM is low. That is
+ * well beyond the 12 ms sync deadband, so the draw thread now refreshes it
+ * right before measuring. */
+void Vid_refresh_audio_current_pos(void)
+{
+	uint8_t track = vid_player.active_audio_track;
+	uint8_t playing_ch = 0;
+	uint32_t sample_rate = 0;
+	double buffered_ms = 0;
+
+	if(vid_player.num_of_audio_tracks == 0 || track >= DEF_DECODER_MAX_AUDIO_TRACKS)
+		return;
+
+	//3DS only supports up to 2ch.
+	playing_ch = (vid_player.audio_info[track].ch > 2 ? 2 : vid_player.audio_info[track].ch);
+	sample_rate = vid_player.audio_info[track].sample_rate;
+	if(playing_ch == 0 || sample_rate == 0)
+		return;
+
+	//Buffered ms = bytes / 2 (s16) / channels / sample_rate * 1000.
+	buffered_ms = DEF_UTIL_S_TO_MS_D(Util_speaker_get_available_buffer_size(DEF_VID_SPEAKER_SESSION_ID) / 2.0 / playing_ch / sample_rate);
+	vid_player.audio_current_pos = (vid_player.last_decoded_audio_pos - buffered_ms);
+}
 
 void Vid_init_desync_data(void)
 {
