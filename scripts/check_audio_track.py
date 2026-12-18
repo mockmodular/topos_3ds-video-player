@@ -47,7 +47,7 @@ PREAMBLE = r'''
 #define DEF_SEM_MODEL_O3DS 0
 #define VID_FIXED_RESTART_PLAYBACK_THRESHOLD 24
 static struct {
- bool auto_dim_5s,ui_mod,disable_audio,disable_video,use_hw_decoding,use_hw_decoding_pending;
+ bool seek_exact,auto_dim_5s,ui_mod,disable_audio,disable_video,use_hw_decoding,use_hw_decoding_pending;
  bool use_multi_threaded_decoding,sbs_swap_eyes;
  uint8_t fs_browser_root_mode,texture_filter_mode,video_scale_mode,seek_duration;
  uint8_t use_hw_color_conversion,use_hw_color_conversion_pending,num_of_threads;
@@ -87,6 +87,12 @@ int main(void) {
  for(int i=0;i<4;i++)assert(atoi(s_root_rows[1].opt_labels[i])==3-i);
  Vid_init_settings();assert(vid_player.audio_track==0 && get_track()==3);
  Vid_load_settings();assert(vid_player.audio_track==0); /* absent file */
+ assert(!vid_player.seek_exact);
+ vid_player.seek_exact=true; Vid_save_settings();
+ vid_player.seek_exact=false; Vid_load_settings(); assert(vid_player.seek_exact);
+ char* mode=strstr(disk,"<29>"); assert(mode); *mode=0;
+ Vid_load_settings(); assert(!vid_player.seek_exact); /* older settings omit seek mode */
+ puts("PASS: keyframe default, saved exact mode, legacy settings");
  for(int track=0;track<4;track++) {
   vid_player.active_audio_track=1;unsigned prior_writes=writes;
   set_track(3-track);assert(vid_player.audio_track==track && get_track()==3-track);
@@ -139,8 +145,12 @@ def main():
     # Verify the actual seek-reopen branch never reads the pending preference.
     seek = decode.split("case CONVERT_THREAD_FINISHED_CLEARING_CACHE:", 1)[1].split("//After clearing cache start seeking.", 1)[0]
     assert "vid_player.audio_track" not in seek
-    assignments = re.findall(r"vid_player\.active_audio_track\s*=(?!=)", decode)
-    assert len(assignments) == 1, "only a fresh playback open may choose the track"
+    # Opening a file can also select a fallback if the requested decoder fails.
+    start = decode.index("case DECODE_THREAD_PLAY_REQUEST:")
+    end = decode.index("//Set media duration.", start)
+    assignments = list(re.finditer(r"vid_player\.active_audio_track\s*=(?!=)", decode))
+    assert len(assignments) == 2 and all(start < m.start() < end for m in assignments), \
+        "only a fresh playback open may choose the track"
     code = PREAMBLE + "\n" + "\n".join(re.findall(r"^#define SETTINGS_ELEMENTS_.*", state, re.M)) + "\n"
     code += function("source/system/util/util.c", "Util_parse_file")
     for name in ("Vid_init_settings", "Vid_load_settings", "Vid_save_settings"):

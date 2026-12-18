@@ -204,9 +204,34 @@ void Util_decoder_mvd_skip_image(double* current_pos, uint8_t session)
 	DecoderMvd_skip_image(current_pos, session);
 }
 
+uint32_t Util_decoder_video_peek_image_pos(double* current_pos, uint8_t packet_index, uint8_t session)
+{
+	return DecoderVideoSoft_peek_image_pos(current_pos, packet_index, session);
+}
+
+uint32_t Util_decoder_mvd_peek_image_pos(double* current_pos, uint8_t session)
+{
+	return DecoderMvd_peek_image_pos(current_pos, session);
+}
+
+void Util_decoder_video_set_skip_before(double pos_ms, uint8_t packet_index, uint8_t session)
+{
+	DecoderVideoSoft_set_skip_before(pos_ms, packet_index, session);
+}
+
+void Util_decoder_audio_flush(uint8_t packet_index, uint8_t session)
+{
+	DecoderAudio_flush(packet_index, session);
+}
+
 uint32_t Util_decoder_seek(uint64_t seek_pos, Media_seek_flag flag, uint8_t session)
 {
 	return DecoderDemux_seek(seek_pos, flag, session);
+}
+
+uint32_t Util_decoder_find_keyframe(double* pos_ms, double limit_ms, bool is_last, bool accept_after, uint8_t session)
+{
+	return DecoderDemux_find_keyframe(pos_ms, limit_ms, is_last, accept_after, session);
 }
 
 void Util_decoder_request_io_abort(uint8_t session)

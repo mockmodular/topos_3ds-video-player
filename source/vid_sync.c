@@ -9,6 +9,7 @@
 #include "system/util/err_types.h"
 #include "system/util/queue.h"
 #include "system/util/log.h"
+#include "system/util/util.h"
 
 uint32_t Vid_queue_add_control(Queue_data* queue, uint32_t event_id, Queue_option option)
 {
@@ -38,7 +39,7 @@ uint32_t Vid_queue_add_control(Queue_data* queue, uint32_t event_id, Queue_optio
  * (~21-26 ms for AAC/MP2/MP3).
  * The draw thread refreshes this right before measuring: the decode thread's
  * own refresh can be up to one video frame old, beyond the 12 ms deadband. */
-void Vid_refresh_audio_current_pos(void)
+bool Vid_refresh_audio_current_pos(void)
 {
 	uint8_t track = vid_player.active_audio_track;
 	uint8_t playing_ch = 0;
@@ -46,17 +47,44 @@ void Vid_refresh_audio_current_pos(void)
 	double buffered_ms = 0;
 
 	if(vid_player.num_of_audio_tracks == 0 || track >= DEF_DECODER_MAX_AUDIO_TRACKS)
-		return;
+		return false;
 
 	//3DS only supports up to 2ch.
 	playing_ch = (vid_player.audio_info[track].ch > 2 ? 2 : vid_player.audio_info[track].ch);
 	sample_rate = vid_player.audio_info[track].sample_rate;
 	if(playing_ch == 0 || sample_rate == 0)
-		return;
+		return false;
 
 	//Buffered ms = bytes / 2 (s16) / channels / sample_rate * 1000.
 	buffered_ms = DEF_UTIL_S_TO_MS_D(Util_speaker_get_available_buffer_size(DEF_VID_SPEAKER_SESSION_ID) / 2.0 / playing_ch / sample_rate);
 	vid_player.audio_current_pos = (vid_player.last_decoded_audio_pos - buffered_ms);
+
+	return (buffered_ms > 0);
+}
+
+/* While playback is stopped (pause, seek, buffering) the audio clock stands still at the
+ * time that will be heard first. The next frame is due when the clock reaches its PTS
+ * (minus the display latency). After a seek that frame is already due, so it is shown
+ * at once together with the sound. Never more than one frame time. */
+double Vid_get_first_flip_delay(Vid_eye eye_index)
+{
+	double frametime = vid_player.video_frametime[eye_index];
+	double vpts = -1.0;
+	double delay = 0;
+	uint8_t next_draw_index = vid_player.next_draw_index[eye_index];
+
+	if(next_draw_index >= VIDEO_BUFFERS || next_draw_index == vid_player.next_store_index[eye_index])
+		return frametime;//No frame is ready yet.
+
+	//The slot was published before next_store_index (see the convert thread).
+	__atomic_thread_fence(__ATOMIC_ACQUIRE);
+	vpts = vid_player.video_buffer_pts[next_draw_index][eye_index];
+	if(vpts < 0.0 || !Vid_refresh_audio_current_pos())
+		return frametime;
+
+	delay = vpts - (vid_player.audio_current_pos + DEF_VID_DISPLAY_LATENCY_MS);
+
+	return Util_min_d(Util_max_d(delay, 0.0), frametime);
 }
 
 void Vid_init_desync_data(void)
@@ -70,11 +98,8 @@ void Vid_init_desync_data(void)
 			vid_player.video_delay_ms[i][k] = 0;
 	}
 
-	for(uint8_t b = 0; b < VIDEO_BUFFERS; b++)
-	{
-		for(uint32_t e = 0; e < EYE_MAX; e++)
-			vid_player.video_buffer_pts[b][e] = -1.0;
-	}
+	/* video_buffer_pts is not touched: this also runs while buffering, when the slots
+	 * hold frames that are about to be shown and need their PTS for A/V sync. */
 }
 
 /* A/V offset of the frame being flipped now, in ms (> 0: video late, < 0: video early).

@@ -53,7 +53,8 @@ uint32_t Util_cpu_usage_init(void)
 
 	for(uint8_t i = 0; i < 4; i++)
 	{
-		//This may fail depending on core availability.
+		if(!Util_is_core_available(i))
+			continue;
 		util_cpu_usage_thread_handle[i] = threadCreate(Util_cpu_usage_counter_thread, &util_cpu_usage_core_id[i], 2048, DEF_THREAD_SYSTEM_PRIORITY_IDLE, i, false);
 	}
 

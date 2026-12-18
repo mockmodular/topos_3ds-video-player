@@ -34,6 +34,9 @@ uint32_t DecoderDemux_parse_packet(Media_packet_type* type, uint8_t* packet_inde
 
 uint32_t DecoderDemux_seek(uint64_t seek_pos, Media_seek_flag flag, uint8_t session);
 
+/** Read on and get the position (ms) of a keyframe of the video track, see Util_decoder_find_keyframe(). */
+uint32_t DecoderDemux_find_keyframe(double* pos_ms, double limit_ms, bool is_last, bool accept_after, uint8_t session);
+
 /** Request FFmpeg demux I/O (seek/read) to return AVERROR_EXIT ASAP (playback abort / watchdog). */
 void DecoderDemux_request_io_abort(uint8_t session);
 void DecoderDemux_clear_io_abort(uint8_t session);

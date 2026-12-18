@@ -1,6 +1,7 @@
 #include "system/util/decoder_mvd.h"
 
 #include <inttypes.h>
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
@@ -36,6 +37,14 @@ static uint16_t util_mvd_video_decoder_raw_image_current_index[DEF_DECODER_MAX_S
 static uint16_t util_mvd_video_decoder_max_raw_image[DEF_DECODER_MAX_SESSIONS] = { 0, };
 static uint32_t util_mvd_video_decoder_packet_size = 0;
 static int64_t util_mvd_video_decoder_cached_pts[32] = { 0, };
+/* Frame timestamps. MVD returns frames in display order but without a timestamp, so
+ * each output frame takes the DTS of the next packet in decoding order (DTS increases
+ * steadily, like display times do). With B-frames the DTS is earlier than the display
+ * time by a constant reorder delay, which is added back here (0 without B-frames). */
+static bool util_mvd_video_decoder_ts_started = false;
+static int64_t util_mvd_video_decoder_first_pts = AV_NOPTS_VALUE;
+static int64_t util_mvd_video_decoder_reorder_delay = 0;
+static uint32_t util_mvd_video_decoder_no_dts_packets = 0;
 static LightLock util_mvd_video_decoder_raw_image_mutex[DEF_DECODER_MAX_SESSIONS] = { 0, };
 static AVFrame* util_mvd_video_decoder_raw_image[DEF_DECODER_MAX_SESSIONS][DEF_DECODER_MAX_RAW_IMAGE] = { 0, };
 
@@ -68,6 +77,42 @@ static bool decoder_mvd_has_supported_avcc(const AVCodecContext* context)
 		return false;
 
 	return (pps_header + 3 + extradata[pps_header + 2]) <= extradata_size;
+}
+
+/* Display timestamp (stream time base) for the next frame in output order, from the
+ * packet just sent to MVD. Call exactly once per packet, in decoding order. */
+static int64_t decoder_mvd_next_display_ts(const AVPacket* packet, const AVStream* stream)
+{
+	double frame_duration = 0;
+
+	if(stream->avg_frame_rate.num > 0 && stream->avg_frame_rate.den > 0 && stream->time_base.num > 0)
+		frame_duration = 1.0 / (av_q2d(stream->avg_frame_rate) * av_q2d(stream->time_base));
+	else
+		frame_duration = packet->duration;
+
+	if(!util_mvd_video_decoder_ts_started)
+	{
+		//The first packet after opening or seeking is a keyframe: the first frame to be displayed.
+		util_mvd_video_decoder_ts_started = true;
+		util_mvd_video_decoder_first_pts = packet->pts;
+		util_mvd_video_decoder_no_dts_packets = 0;
+		if(packet->pts != AV_NOPTS_VALUE && packet->dts != AV_NOPTS_VALUE)
+			util_mvd_video_decoder_reorder_delay = packet->pts - packet->dts;
+		else//MKV: the demuxer can't give a DTS for the first packets, only the number of reordered frames.
+			util_mvd_video_decoder_reorder_delay = llround(stream->codecpar->video_delay * frame_duration);
+
+		if(util_mvd_video_decoder_reorder_delay < 0 || packet->pts == AV_NOPTS_VALUE)
+			util_mvd_video_decoder_reorder_delay = 0;
+	}
+
+	if(packet->dts != AV_NOPTS_VALUE)
+		return packet->dts + util_mvd_video_decoder_reorder_delay;
+
+	//No DTS yet: count frames from the keyframe.
+	if(util_mvd_video_decoder_first_pts != AV_NOPTS_VALUE)
+		return util_mvd_video_decoder_first_pts + llround(util_mvd_video_decoder_no_dts_packets++ * frame_duration);
+
+	return AV_NOPTS_VALUE;
 }
 
 uint32_t DecoderMvd_init(uint8_t session)
@@ -116,6 +161,7 @@ uint32_t DecoderMvd_init(uint8_t session)
 
 	util_mvd_video_decoder_current_cached_pts_index = 0;
 	util_mvd_video_decoder_next_cached_pts_index = 0;
+	util_mvd_video_decoder_ts_started = false;
 
 	util_mvd_video_decoder_raw_image_current_index[session] = 0;
 	util_mvd_video_decoder_raw_image_ready_index[session] = 0;
@@ -388,7 +434,8 @@ uint32_t DecoderMvd_decode(uint8_t session)
 		result = mvdstdProcessVideoFrame(util_mvd_video_decoder_packet, offset, 0, NULL);
 
 		//Save pts
-		util_mvd_video_decoder_cached_pts[util_mvd_video_decoder_next_cached_pts_index] = DecoderVideoSoft_packet(session, 0)->dts;
+		util_mvd_video_decoder_cached_pts[util_mvd_video_decoder_next_cached_pts_index] = decoder_mvd_next_display_ts(DecoderVideoSoft_packet(session, 0),
+			DecoderDemux_format_context(session)->streams[DecoderDemux_video_stream_num(session, 0)]);
 		if(util_mvd_video_decoder_next_cached_pts_index + 1 < 32)
 			util_mvd_video_decoder_next_cached_pts_index++;
 		else
@@ -654,6 +701,25 @@ uint32_t DecoderMvd_get_image(uint8_t** raw_data, double* current_pos, uint32_t 
 
 	out_of_memory:
 	return DEF_ERR_OUT_OF_MEMORY;
+}
+
+uint32_t DecoderMvd_peek_image_pos(double* current_pos, uint8_t session)
+{
+	const AVFrame* frame = NULL;
+
+	if(!current_pos || session >= DEF_DECODER_MAX_SESSIONS)
+		return DEF_ERR_INVALID_ARG;
+	if(!DecoderDemux_is_opened(session) || !DecoderVideoSoft_is_track_initialized(session, 0) || !util_mvd_video_decoder_init)
+		return DEF_ERR_NOT_INITIALIZED;
+	if(util_mvd_video_decoder_available_raw_image[session] == 0)
+		return DEF_ERR_TRY_AGAIN;
+
+	frame = util_mvd_video_decoder_raw_image[session][util_mvd_video_decoder_raw_image_ready_index[session]];
+	if(!frame || frame->pts == AV_NOPTS_VALUE)
+		return DEF_ERR_OTHER;
+
+	*current_pos = (double)frame->pts * av_q2d(DecoderDemux_format_context(session)->streams[DecoderDemux_video_stream_num(session, 0)]->time_base) * 1000;
+	return DEF_SUCCESS;
 }
 
 void DecoderMvd_skip_image(double* current_pos, uint8_t session)

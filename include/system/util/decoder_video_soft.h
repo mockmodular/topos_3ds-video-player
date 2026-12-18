@@ -27,6 +27,8 @@ uint32_t DecoderVideoSoft_get_image(uint8_t** raw_data, double* current_pos, uin
 /* Move a hardware-readable YUV420P frame into an empty AVFrame. DEF_ERR_DISABLED
  * leaves the queue untouched so the caller can use get_image() instead. */
 uint32_t DecoderVideoSoft_get_image_ref(struct AVFrame* frame, double* current_pos, uint32_t width, uint32_t height, uint8_t packet_index, uint8_t session);
+void DecoderVideoSoft_set_skip_before(double pos_ms, uint8_t packet_index, uint8_t session);
+uint32_t DecoderVideoSoft_peek_image_pos(double* current_pos, uint8_t packet_index, uint8_t session);
 void DecoderVideoSoft_skip_image(double* current_pos, uint8_t packet_index, uint8_t session);
 void DecoderVideoSoft_exit(uint8_t session);
 

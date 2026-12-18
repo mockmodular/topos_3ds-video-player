@@ -214,10 +214,12 @@ void Vid_init_media_data(void)
 	vid_player.seek_pos = 0;
 	vid_player.seek_queued_pos_ms = 0;
 	vid_player.seek_demux_target_ms = 0;
-	vid_player.seek_start_pos_after_jump = VID_SEEK_JUMP_ANCHOR_UNSET;
+	vid_player.seek_demux_pos_ms = 0;
+	vid_player.seek_retry_count = 0;
+	vid_player.seek_last_dropped_pos_ms = -1;
+	vid_player.seek_first_frame_pending = false;
 	vid_player.seek_request_deferred = false;
 	vid_player.seek_exec_epoch_start_ms = 0;
-	vid_player.seek_stall_rescue_packets = 0;
 }
 
 void Vid_init_video_data(void)
@@ -396,8 +398,9 @@ void Vid_exit_thread(void* arg)
 	vid_player.inited = false;
 	vid_player.thread_suspend = false;
 
-	DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.decode_thread_command_queue, DECODE_THREAD_SHUTDOWN_REQUEST,
-	NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_SEND_TO_FRONT), (result == DEF_SUCCESS), result);
+	//Must not be lost: every thread waits for it before exiting.
+	DEF_LOG_RESULT_SMART(result, Vid_queue_add_control(&vid_player.decode_thread_command_queue, DECODE_THREAD_SHUTDOWN_REQUEST,
+	QUEUE_OPTION_SEND_TO_FRONT), (result == DEF_SUCCESS), result);
 
 	//Exit full-screen to avoid bottom LCD blackout.
 	Vid_exit_full_screen();

@@ -95,9 +95,12 @@ void Vid_main(void)
 						if(vid_player.num_of_audio_tracks > 0)
 						{
 							Util_sync_lock(&vid_player.delay_update_lock, UINT64_MAX);
-							Vid_refresh_audio_current_pos();
-							Vid_update_video_delay(i);
-							video_delay = vid_player.video_delay_ms[i][DELAY_SAMPLES - 1];
+							//No queued audio (e.g. the audio track is shorter): the clock stands still, don't follow it.
+							if(Vid_refresh_audio_current_pos())
+							{
+								Vid_update_video_delay(i);
+								video_delay = vid_player.video_delay_ms[i][DELAY_SAMPLES - 1];
+							}
 							Util_sync_unlock(&vid_player.delay_update_lock);
 						}
 						else
@@ -125,6 +128,7 @@ void Vid_main(void)
 						}
 
 						Draw_set_refresh_needed(true);
+						vid_player.seek_first_frame_pending = false;
 						vid_player.vps_cache[i]++;
 						vid_player.last_video_frame_updated_ts[i] = current_ts;
 
@@ -191,7 +195,34 @@ void Vid_main(void)
 	else
 	{
 		for(uint32_t i = 0; i < EYE_MAX; i++)
-			vid_player.next_frame_update_time[i] = (current_ts + vid_player.video_frametime[i]);
+		{
+			if(i < vid_player.num_of_video_tracks && vid_player.state != PLAYER_STATE_IDLE && vid_player.state != PLAYER_STATE_PREPARE_PLAYING)
+				vid_player.next_frame_update_time[i] = (current_ts + Vid_get_first_flip_delay(i));
+			else
+				vid_player.next_frame_update_time[i] = (current_ts + vid_player.video_frametime[i]);
+		}
+
+		/* Seek while paused: show the frame at the new position once and stay paused. It was going to
+		 * be the first frame after resuming; now the one after it is. */
+		if(vid_player.state == PLAYER_STATE_PAUSE && vid_player.seek_first_frame_pending
+		&& vid_player.num_of_video_tracks == 1 && vid_player.next_draw_index[EYE_LEFT] != vid_player.next_store_index[EYE_LEFT])
+		{
+			//Pairs with the convert thread's release (slot contents before next_store_index).
+			__atomic_thread_fence(__ATOMIC_ACQUIRE);
+
+			vid_player.seek_first_frame_pending = false;
+			for(uint32_t i = 0; i < EYE_MAX; i++)//One track: both eyes use the same slot.
+			{
+				image_index[i] = vid_player.next_draw_index[EYE_LEFT];
+				released_draw_index[i] = ((image_index[i] + 1) < VIDEO_BUFFERS) ? (image_index[i] + 1) : 0;
+			}
+			//The delay computed above was for the frame shown just now.
+			vid_player.next_frame_update_time[EYE_LEFT] = (current_ts + vid_player.video_frametime[EYE_LEFT]);
+			Draw_set_refresh_needed(true);
+		}
+
+		if(vid_player.num_of_video_tracks == 1)
+			vid_player.next_frame_update_time[EYE_RIGHT] = vid_player.next_frame_update_time[EYE_LEFT];
 	}
 
 	//Update vps (video playback framerate).

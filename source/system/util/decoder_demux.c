@@ -433,6 +433,82 @@ uint32_t DecoderDemux_parse_packet(Media_packet_type* type, uint8_t* packet_inde
 	return route_result;
 }
 
+uint32_t DecoderDemux_find_keyframe(double* pos_ms, double limit_ms, bool is_last, bool accept_after, uint8_t session)
+{
+	int32_t ffmpeg_result = 0;
+	int32_t stream_index = 0;
+	bool is_found = false;
+	bool is_done = false;
+	AVFormatContext* fmt = NULL;
+	AVPacket* packet = NULL;
+	AVIOInterruptCB saved_interrupt = { 0, };
+	DecoderDemuxIntrCtx intr_ctx = { 0, };
+
+	if(!pos_ms || session >= DEF_DECODER_MAX_SESSIONS)
+		return DEF_ERR_INVALID_ARG;
+
+	fmt = dd_format_context[session];
+	if(!dd_opened_file[session] || !fmt)
+		return DEF_ERR_NOT_INITIALIZED;
+
+	stream_index = DecoderDemux_video_stream_num(session, 0);
+	if(stream_index < 0 || (uint32_t)stream_index >= fmt->nb_streams)
+		return DEF_ERR_INVALID_ARG;
+
+	packet = av_packet_alloc();
+	if(!packet)
+		return DEF_ERR_OUT_OF_MEMORY;
+
+	intr_ctx.deadline_ms = osGetTime() + DEF_DEMUX_SEEK_INTERRUPT_MS;
+	intr_ctx.session = session;
+	saved_interrupt = fmt->interrupt_callback;
+	fmt->interrupt_callback.callback = DecoderDemux_io_interrupt;
+	fmt->interrupt_callback.opaque = &intr_ctx;
+
+	while(!is_done)
+	{
+		ffmpeg_result = av_read_frame(fmt, packet);
+		if(ffmpeg_result != 0)
+			break;
+
+		if(packet->stream_index == stream_index)
+		{
+			bool is_key = ((packet->flags & AV_PKT_FLAG_KEY) != 0);
+			//DTS only increases, so once it is after the limit every later keyframe is too.
+			int64_t ts = ((is_key && packet->pts != AV_NOPTS_VALUE) || packet->dts == AV_NOPTS_VALUE) ? packet->pts : packet->dts;
+
+			if(ts != AV_NOPTS_VALUE)
+			{
+				double pos = (double)ts * av_q2d(fmt->streams[stream_index]->time_base) * 1000;
+
+				if(pos > limit_ms)
+				{
+					if(is_found || !accept_after)
+						is_done = true;
+					else if(is_key)
+					{
+						*pos_ms = pos;
+						is_found = true;
+						is_done = true;
+					}
+				}
+				else if(is_key)
+				{
+					*pos_ms = pos;
+					is_found = true;
+					is_done = !is_last;
+				}
+			}
+		}
+		av_packet_unref(packet);
+	}
+
+	fmt->interrupt_callback = saved_interrupt;
+	av_packet_free(&packet);
+
+	return is_found ? DEF_SUCCESS : DEF_ERR_FFMPEG_RETURNED_NOT_SUCCESS;
+}
+
 uint32_t DecoderDemux_seek(uint64_t seek_pos, Media_seek_flag flag, uint8_t session)
 {
 	int32_t ffmpeg_result = 0;

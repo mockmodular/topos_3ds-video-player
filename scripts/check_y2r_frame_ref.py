@@ -6,6 +6,7 @@ This checks ownership and DMA setup, not physical Y2R hardware or timing.
 """
 import argparse
 import pathlib
+import re
 import subprocess
 import tempfile
 
@@ -14,7 +15,11 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 def function(path, name):
     source = (ROOT / path).read_text(encoding="utf-8")
-    position = source.index(name + "(")
+    # A prototype or a call may precede the definition.
+    definition = re.search(r"(?m)^\w[^\n;{}]*\b" + re.escape(name) + r"\([^;{}]*\)\s*\{", source)
+    if not definition:
+        raise ValueError(f"Missing definition of {name} in {path}")
+    position = definition.start()
     start = source.rfind("\n", 0, position) + 1
     opening = source.index("{", position)
     depth = 1

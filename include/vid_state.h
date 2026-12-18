@@ -35,12 +35,26 @@
 
 #define AUDIO_OUT_OF_BUFFER_THRESHOLD_MS			(uint32_t)(500)
 
-#define SEEK_IGNORE_PACKETS							(uint8_t)(5)
-#define SEEK_BACKWARD_TIMEOUT						(uint8_t)(20)
-/* SEEKING 阶段：在 wait_count 已耗尽且非 backward-wait 时，每成功 parse 一包递减；到 0 仍达不到 seek_demux_target_ms 则强制结束该波 seek。须 >0。 */
-#define SEEK_STALL_RESCUE_PACKETS					(uint16_t)(20000)
-/* seek_start_pos_after_jump: unset until demux time is anchored (decode seek state); valid anchors are >= 0 ms */
-#define VID_SEEK_JUMP_ANCHOR_UNSET					(-1.0)
+/* Seek. Playback restarts exactly at the target T = seek_demux_target_ms. With seek_exact this is
+ * the time the user chose; otherwise it is moved to the keyframe before it (video files only):
+ *  - the demuxer jumps to a keyframe at or before T and decoding starts there;
+ *  - video: frames that end before T are decoded but thrown away; the first frame
+ *    shown is the one on screen at T (convert thread);
+ *  - audio: everything before T is cut off, to the sample (decode + audio threads).
+ * Both start at the same media time, so there is no A/V offset after a seek. */
+/* Timestamps can be rounded to 1 ms (MKV). */
+#define VID_SEEK_POS_TOLERANCE_MS					(1.0)
+/* Some containers (TS/MPG always, MP4/AVI with B-frames sometimes) jump to a point whose first
+ * decodable frame is already after T. Then jump again, this much earlier. */
+#define VID_SEEK_MAX_RETRIES						(uint8_t)(3)
+#define VID_SEEK_RETRY_BACKOFF_MS(retry)			((retry) <= 1 ? 1000.0 : ((retry) == 2 ? 4000.0 : 12000.0))
+/* Frames without a timestamp to skip at the start of a seek before giving up on precision. */
+#define VID_SEEK_MAX_UNKNOWN_FRAMES					(uint8_t)(24)
+/* Audio-only files: start decoding a little earlier so that the codec state (MP3 bit
+ * reservoir, AAC overlap) is complete at T. The extra audio is cut off. */
+#define VID_SEEK_AUDIO_PREROLL_MS					(100.0)
+/* Audio still ending before T after the video already reached it: give up cutting after this many chunks. */
+#define VID_SEEK_MAX_LATE_AUDIO_CHUNKS				(uint16_t)(1000)
 
 #define RAM_TO_KEEP_BASE							(uint32_t)(1000 * 1000 * 6)
 /* BUFFERING 结束条件：解码器里已积存的 raw 帧数 ≥ 此值（与转码线程里「攒够再播」一致）；buffering 进度条也按该值归一化。 */
@@ -74,7 +88,8 @@
 #define SETTINGS_ELEMENTS_V14						(uint8_t)(27)
 #define SETTINGS_ELEMENTS_V15						(uint8_t)(28)
 #define SETTINGS_ELEMENTS_V16						(uint8_t)(29)
-#define SETTINGS_ELEMENTS_NEWEST					(uint8_t)(SETTINGS_ELEMENTS_V16)
+#define SETTINGS_ELEMENTS_V17						(uint8_t)(30)
+#define SETTINGS_ELEMENTS_NEWEST					(uint8_t)(SETTINGS_ELEMENTS_V17)
 
 /* File browser top level: TF root vs sdmc:/movies（若不存在则尝试旧名 sdmc:/movie）。 */
 #define VID_FS_BROWSER_ROOT_MOVIE					(uint8_t)(0)
@@ -171,6 +186,11 @@ typedef enum
 	AUDIO_DECODE_THREAD_FINISHED_SEEKING_NOTIFICATION,
 	AUDIO_DECODE_THREAD_FINISHED_ABORTING_NOTIFICATION,
 
+	/* Precise seek: the frame to be shown at the target is ready in a texture slot. */
+	CONVERT_THREAD_SEEK_TARGET_REACHED_NOTIFICATION,
+	/* Precise seek: decoding started after the target, jump again to an earlier point. */
+	CONVERT_THREAD_SEEK_TARGET_MISSED_NOTIFICATION,
+
 	MAX_NOTIFICATION = UINT32_MAX,
 } Vid_notification;
 
@@ -191,13 +211,12 @@ typedef enum
 	PLAYER_SUB_STATE_HW_DECODING			= (1 << 0),
 	PLAYER_SUB_STATE_HW_CONVERSION			= (1 << 1),
 	PLAYER_SUB_STATE_RESUME_LATER			= (1 << 3),
-	PLAYER_SUB_STATE_SEEK_BACKWARD_WAIT		= (1 << 4),
 	/** 视频 seek 波已结束，正处于「为恢复播放而 BUFFERING」；叠新 seek 时可跳过余下缓冲直接开下一波 demux。 */
 	PLAYER_SUB_STATE_POST_SEEK_BUFFERING		= (1 << 5),
 } Vid_player_sub_state;
 
-/* 自然播放到末尾（PLAY_NEXT）时保留：seek 重开会话依赖这些位决定是否 MVD/Y2R。
- * 仅清除 RESUME_LATER / SEEK_BACKWARD_WAIT 等临时状态。 */
+/* Keep the MVD and Y2R flags at natural EOF so seeking can reopen the same pipeline.
+ * Clear transient flags such as RESUME_LATER. */
 #define PLAYER_SUB_STATE_PERSIST_AFTER_NATURAL_EOF_MASK \
 	(PLAYER_SUB_STATE_HW_DECODING | PLAYER_SUB_STATE_HW_CONVERSION)
 
@@ -245,6 +264,7 @@ typedef struct
 	uint8_t* audio;
 	uint32_t audio_samples;
 	double pos;
+	double start_pos;	/* Drop the samples before this time (ms); negative = keep all. */
 	uint8_t packet_index;
 } Vid_audio_decoded_data;
 
@@ -264,6 +284,7 @@ typedef struct
 	uint8_t texture_filter_mode;	/* VID_TEX_FILTER_BILINEAR / NEAREST / AUTO */
 	uint8_t video_scale_mode;		/* VID_SCALE_PIXEL_PERFECT / VID_SCALE_FIT */
 	uint8_t seek_duration;
+	bool seek_exact;			/* true = start exactly at the chosen time; false (default) = at the keyframe before it. */
 	uint16_t volume;			/* NDSP output volume, 0–100; queued PCM remains unscaled. */
 	uint8_t audio_track;		/* Preferred audio index, 0–3; applied on the next explicit file open. */
 
@@ -310,13 +331,19 @@ typedef struct
 	/* 一次 seek 波：入队时冻结的目标(ms)；demux/完成判定用 seek_demux_target_ms，避免 seek 进行中 UI 改写 seek_pos。 */
 	double seek_queued_pos_ms;
 	double seek_demux_target_ms;
-	double seek_start_pos_after_jump;
+	/* Where the demuxer jumps to (ms): the target, or earlier (audio preroll, retry). */
+	double seek_demux_pos_ms;
+	uint8_t seek_retry_count;
+	/* Convert thread: position of the last frame dropped in this seek (ms), negative = none. */
+	double seek_last_dropped_pos_ms;
+	/* A seek has finished and its first frame is not on screen yet. The draw thread shows it
+	 * even if playback is paused, so that the picture matches the new position. */
+	bool seek_first_frame_pending;
 	bool seek_request_deferred;
 	/* true=尚不允许 seek。入队打开前置 true；初始化完成后，H.264 硬解等首帧进入显示管线时置 false，其他视频和音频立即置 false。 */
 	bool playback_not_started;
 	/* 当前这波 seek 在解码线程「开始执行」的时刻(osGetTime ms)；合并的 deferred 须晚于该时刻 +100ms 才入队。0 表示未起算。 */
 	uint64_t seek_exec_epoch_start_ms;
-	uint16_t seek_stall_rescue_packets;
 
 	/* 文件列表连续打开：合并为一条 PLAY，仅保留最后一次 malloc 的 Vid_file（解码线程取走）。 */
 	Vid_file *play_request_pending;
@@ -358,6 +385,11 @@ typedef struct
 	uint8_t active_audio_track;	/* Fixed for this playback session, including decoder reopen on seek. */
 	double audio_current_pos;
 	double last_decoded_audio_pos;	/* END time (ms) of the audio queued to NDSP so far. */
+	/* Decode thread: set before a SEEK / ABORT request. The audio thread then stops waiting for
+	 * speaker space and drops its data; it clears the flag when it handles the request. */
+	volatile bool audio_flush_requested;
+	/* Decoded audio chunks handed to the audio thread and not yet in the speaker queue (atomic). */
+	uint32_t audio_chunks_in_flight;
 	Media_a_info audio_info[DEF_DECODER_MAX_AUDIO_TRACKS];
 
 	//UI.

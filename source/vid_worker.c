@@ -499,6 +499,12 @@ void Vid_decode_video_thread(void* arg)
 						 * so a failed prepare still went on to decode. */
 						uint32_t ready_result = Util_decoder_ready_video_packet(packet_index, DEF_VID_DECORDER_SESSION_ID);
 
+						/* Failed (DEF_ERR_TRY_AGAIN is not a failure, see below): drop the packet BEFORE the
+						 * notification. After it the decode thread may already have put the next packet
+						 * in the same place, and that one would be dropped instead. */
+						if(ready_result != DEF_SUCCESS && ready_result != DEF_ERR_TRY_AGAIN)
+							Util_decoder_skip_video_packet(packet_index, DEF_VID_DECORDER_SESSION_ID);
+
 						//Notify we've done copying packet to video decoder buffer
 						//so that decode thread can read the next packet.
 						//(The decode thread waits for this whether or not the prepare worked,
@@ -506,7 +512,7 @@ void Vid_decode_video_thread(void* arg)
 						Vid_queue_add_control(&vid_player.decode_thread_notification_queue, DECODE_VIDEO_THREAD_FINISHED_COPYING_PACKET_NOTIFICATION, QUEUE_OPTION_NONE);
 
 						/* DEF_ERR_TRY_AGAIN: a previous packet is still in the decoder (or nothing is
-						 * cached); decoding below handles both. Any other failure: drop the packet. */
+						 * cached); decoding below handles both. Any other failure: nothing to decode. */
 						if(ready_result != DEF_SUCCESS && ready_result != DEF_ERR_TRY_AGAIN)
 							result = ready_result;
 						else
@@ -583,10 +589,7 @@ void Vid_decode_video_thread(void* arg)
 							}
 						}
 						else
-						{
-							Util_decoder_skip_video_packet(packet_index, DEF_VID_DECORDER_SESSION_ID);
 							DEF_LOG_RESULT(Util_decoder_ready_video_packet, false, ready_result);
-						}
 
 						if(result == DEF_ERR_OUT_OF_MEMORY || result == DEF_ERR_OUT_OF_LINEAR_MEMORY)
 						{
@@ -601,8 +604,10 @@ void Vid_decode_video_thread(void* arg)
 
 				case DECODE_VIDEO_THREAD_DRAIN_REQUEST:
 				{
-					/* End of stream (software decoding only): pull the frames the codec still
-					 * holds back for B-frame reordering (MPEG-2: 1, H.264: up to 2). */
+					/* End of stream: every decode request was queued before this one, so reaching it means
+					 * the last packet has been decoded (software and hardware decoding).
+					 * Software decoding: also pull the frames the codec still holds back for
+					 * B-frame reordering (MPEG-2: 1, H.264: up to 2). */
 					if(vid_player.state != PLAYER_STATE_IDLE && vid_player.state != PLAYER_STATE_PREPARE_PLAYING
 					&& !(vid_player.sub_state & PLAYER_SUB_STATE_HW_DECODING))
 					{
@@ -689,8 +694,9 @@ void Vid_decode_video_thread(void* arg)
 					}
 
 					//Request the same to convert thread.
-					DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.convert_thread_command_queue, CONVERT_THREAD_CLEAR_CACHE_REQUEST,
-					NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_NONE), (result == DEF_SUCCESS), result);
+					//(The seek waits for the reply to this, so it must not be lost.)
+					DEF_LOG_RESULT_SMART(result, Vid_queue_add_control(&vid_player.convert_thread_command_queue, CONVERT_THREAD_CLEAR_CACHE_REQUEST,
+					QUEUE_OPTION_NONE), (result == DEF_SUCCESS), result);
 					if(result == DEF_SUCCESS)
 						LightEvent_Signal(&vid_player.convert_wakeup_event);
 
@@ -701,14 +707,7 @@ void Vid_decode_video_thread(void* arg)
 				{
 					skip = 0;
 
-					//Clear cache.
-					if(vid_player.sub_state & PLAYER_SUB_STATE_HW_DECODING)
-						Util_decoder_mvd_clear_raw_image(DEF_VID_DECORDER_SESSION_ID);
-					else
-					{
-						for(uint8_t i = 0; i < vid_player.num_of_video_tracks; i++)
-							Util_decoder_video_clear_raw_image(i, DEF_VID_DECORDER_SESSION_ID);
-					}
+					//The decoded frames are freed by the convert thread, which may still be using them.
 
 					//Flush the command queue (free queued packet info as well).
 					while(true)
@@ -738,6 +737,95 @@ void Vid_decode_video_thread(void* arg)
 	threadExit(0);
 }
 
+/* Precise seek, convert thread side (one seek = from one CLEAR_CACHE request to the next). */
+typedef struct
+{
+	bool target_reached;		//The frame on screen at the target was found; it and all later ones are shown.
+	bool reached_unreported;	//It is not in a texture slot yet, so the decode thread was not told.
+	bool missed;				//Decoding started after the target; waiting for the decode thread to jump again.
+	bool has_last_pos;			//last_pos is valid.
+	bool has_dropped;			//At least one frame was dropped.
+	uint8_t num_of_unknown;		//Frames without a timestamp before the first one with a timestamp.
+	double last_pos;			//Position of the previous frame (ms).
+} Vid_convert_seek;
+
+/* While SEEKING: look at the next decoded frame and drop it if it ends before the target.
+ * Returns true if the frame is to be shown, false if there is nothing to show yet. */
+static bool vid_convert_seek_filter(Vid_convert_seek* seek, uint8_t packet_index)
+{
+	bool is_hw = ((vid_player.sub_state & PLAYER_SUB_STATE_HW_DECODING) != 0);
+	bool drop = false;
+	uint32_t result = DEF_ERR_OTHER;
+	double pos = 0;
+	double target = vid_player.seek_demux_target_ms;
+	double frametime = vid_player.video_frametime[packet_index];
+
+	if(seek->target_reached)
+		return true;
+
+	if(seek->missed)
+	{
+		LightEvent_WaitTimeout(&vid_player.convert_wakeup_event, VID_CONVERT_STARVED_WAIT_NS);
+		return false;
+	}
+
+	if(is_hw)
+		result = Util_decoder_mvd_peek_image_pos(&pos, DEF_VID_DECORDER_SESSION_ID);
+	else
+		result = Util_decoder_video_peek_image_pos(&pos, packet_index, DEF_VID_DECORDER_SESSION_ID);
+
+	//No timestamp: it directly follows the previous frame.
+	if(result != DEF_SUCCESS && seek->has_last_pos)
+	{
+		pos = seek->last_pos + frametime;
+		result = DEF_SUCCESS;
+	}
+
+	if(result == DEF_SUCCESS)
+	{
+		seek->has_last_pos = true;
+		seek->last_pos = pos;
+		drop = ((pos + frametime) <= (target + VID_SEEK_POS_TOLERANCE_MS));
+
+		//The very first frame is already after the target: we have to start decoding earlier.
+		if(!drop && !seek->has_dropped && pos > (target + VID_SEEK_POS_TOLERANCE_MS)
+		&& vid_player.seek_demux_pos_ms > 0 && vid_player.seek_retry_count < VID_SEEK_MAX_RETRIES)
+		{
+			seek->missed = true;
+			Vid_queue_add_control(&vid_player.decode_thread_notification_queue, CONVERT_THREAD_SEEK_TARGET_MISSED_NOTIFICATION, QUEUE_OPTION_NONE);
+			return false;
+		}
+	}
+	else
+	{
+		//Nothing to judge it by: wait a little for a timestamp, then play from here.
+		seek->num_of_unknown++;
+		drop = (seek->num_of_unknown <= VID_SEEK_MAX_UNKNOWN_FRAMES);
+	}
+
+	if(drop)
+	{
+		double unused = 0;
+
+		seek->has_dropped = true;
+		//Written before the frame leaves the raw queue: the decode thread reads it once that is empty.
+		if(result == DEF_SUCCESS && pos >= 0)
+			vid_player.seek_last_dropped_pos_ms = pos;
+		__atomic_thread_fence(__ATOMIC_SEQ_CST);
+
+		if(is_hw)
+			Util_decoder_mvd_skip_image(&unused, DEF_VID_DECORDER_SESSION_ID);
+		else
+			Util_decoder_video_skip_image(&unused, packet_index, DEF_VID_DECORDER_SESSION_ID);
+
+		return false;
+	}
+
+	seek->target_reached = true;
+	seek->reached_unreported = true;
+	return true;
+}
+
 void Vid_convert_thread(void* arg)
 {
 	(void)arg;
@@ -746,6 +834,7 @@ void Vid_convert_thread(void* arg)
 	uint8_t packet_index = 0;
 	uint32_t result = DEF_ERR_OTHER;
 	double total_delay = 0;
+	Vid_convert_seek seek = { 0, };
 	TickCounter conversion_time_counter = { 0, };
 	/* Reuse the container; decoded pixels remain owned by FFmpeg references. */
 	AVFrame* direct_frame = av_frame_alloc();
@@ -806,9 +895,12 @@ void Vid_convert_thread(void* arg)
 							Util_decoder_video_clear_raw_image(i, DEF_VID_DECORDER_SESSION_ID);
 					}
 
+					//A new seek starts after this: nothing of it has been seen yet.
+					memset(&seek, 0x0, sizeof(seek));
+
 					//Notify we've done clearing cache.
-					DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.decode_thread_notification_queue, CONVERT_THREAD_FINISHED_CLEARING_CACHE,
-					NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_NONE), (result == DEF_SUCCESS), result);
+					DEF_LOG_RESULT_SMART(result, Vid_queue_add_control(&vid_player.decode_thread_notification_queue, CONVERT_THREAD_FINISHED_CLEARING_CACHE,
+					QUEUE_OPTION_NONE), (result == DEF_SUCCESS), result);
 
 					break;
 				}
@@ -825,6 +917,15 @@ void Vid_convert_thread(void* arg)
 						result = Util_queue_get(&vid_player.convert_thread_command_queue, (uint32_t*)&event, NULL, 0);
 						if(result != DEF_SUCCESS)
 							break;
+					}
+
+					//Clear cache (the video decode thread has stopped already).
+					if(vid_player.sub_state & PLAYER_SUB_STATE_HW_DECODING)
+						Util_decoder_mvd_clear_raw_image(DEF_VID_DECORDER_SESSION_ID);
+					else
+					{
+						for(uint8_t i = 0; i < vid_player.num_of_video_tracks; i++)
+							Util_decoder_video_clear_raw_image(i, DEF_VID_DECORDER_SESSION_ID);
 					}
 
 					//Notify we've done aborting.
@@ -857,10 +958,10 @@ void Vid_convert_thread(void* arg)
 			audio_buffer_ms = (uint32_t)DEF_UTIL_S_TO_MS_D(audio_buffers_size / 2.0 / playing_ch / vid_player.audio_info[vid_player.active_audio_track].sample_rate);
 		}
 
-		/* 已禁用音画丢帧与 SEEKING 下 skip 排空：PLAYING/SEEKING 均走完整 get_image→纹理路径。 */
+		/* Drop pre-target frames only during a seek. Upload retained frames through the normal texture path. */
 		if(vid_player.state == PLAYER_STATE_PLAYING || vid_player.state == PLAYER_STATE_SEEKING)
 		{
-			if(vid_player.num_of_audio_tracks > 0 && !vid_player.is_eof && num_of_cached_raw_images == 0 && vid_player.video_frametime[packet_index] != 0 && audio_buffer_ms <= AUDIO_OUT_OF_BUFFER_THRESHOLD_MS)
+			if(vid_player.state == PLAYER_STATE_PLAYING && vid_player.num_of_audio_tracks > 0 && !vid_player.is_eof && num_of_cached_raw_images == 0 && vid_player.video_frametime[packet_index] != 0 && audio_buffer_ms <= AUDIO_OUT_OF_BUFFER_THRESHOLD_MS)
 			{
 				DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.decode_thread_notification_queue, CONVERT_THREAD_OUT_OF_BUFFER_NOTIFICATION,
 				NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_DO_NOT_ADD_IF_EXIST), (result == DEF_SUCCESS), result);
@@ -869,9 +970,15 @@ void Vid_convert_thread(void* arg)
 			}
 			else if(num_of_cached_raw_images == 0)
 			{
-				//We've run out of buffer, but frametime is unknown (a still image),
+				//We've run out of buffer, but frametime is unknown (a still image) or we are seeking,
 				//so don't send out of buffer notification.
 				LightEvent_WaitTimeout(&vid_player.convert_wakeup_event, VID_CONVERT_STARVED_WAIT_NS);
+				continue;
+			}
+			else if(vid_player.state == PLAYER_STATE_SEEKING && vid_player.video_frametime[packet_index] != 0
+			&& !vid_convert_seek_filter(&seek, packet_index))
+			{
+				//Seeking: the frame on screen at the target has not come yet.
 				continue;
 			}
 			else
@@ -1255,6 +1362,13 @@ void Vid_convert_thread(void* arg)
 					//Mirror store index for right eye in SBS 3D mode.
 					if(vid_player.is_sbs_3d)
 						vid_player.next_store_index[EYE_RIGHT] = next_store_index;
+
+					//Seeking: the first frame to show is ready.
+					if(seek.reached_unreported)
+					{
+						seek.reached_unreported = false;
+						Vid_queue_add_control(&vid_player.decode_thread_notification_queue, CONVERT_THREAD_SEEK_TARGET_REACHED_NOTIFICATION, QUEUE_OPTION_NONE);
+					}
 
 					if(vid_player.num_of_audio_tracks == 0)
 					{

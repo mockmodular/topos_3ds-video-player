@@ -15,7 +15,7 @@
 
 /* ── Sub-page row tables ────────────────────────────────────────────────
  * ROOT   : volume, track, custom, video, advanced, ui mod (UI labels and options all lowercase)
- * CUSTOM : seek step, browse root (/movies / sd root), auto dim (5s), eco
+ * CUSTOM : seek step, seek mode (exact / keyframe), browse root (/movies / sd root), auto dim (5s), eco
  * VIDEO  : 3d or 2d / tex filter / scale / 3d eyes swap
  * ADVANCED: HW decode(auto) / HW color / fake model / multi decode / no audio / no video (MVD upload = Unroll4 fixed)
  * ────────────────────────────────────────────────────────────────────── */
@@ -86,6 +86,11 @@ static const VpSettingRowDesc s_custom_rows[] = {
         VP_SETTING_ROW_SLIDER, VP_SETTING_ID_SW_SEEK_DURATION,
         "seek step (s)",
         0, {""}, 1, 99
+    },
+    {
+        VP_SETTING_ROW_CHOICE, VP_SETTING_ID_SEEK_MODE,
+        "seek mode",
+        2, {"exact", "keyframe"}, 0, 0
     },
     {
         VP_SETTING_ROW_CHOICE, VP_SETTING_ID_FS_BROWSER_ROOT,
@@ -259,6 +264,8 @@ static int get_value(VpSettingId id)
             return 3 - (vid_player.audio_track <= 3 ? vid_player.audio_track : 0);
         case VP_SETTING_ID_SW_SEEK_DURATION:
             return (int)vid_player.seek_duration;
+        case VP_SETTING_ID_SEEK_MODE:
+            return vid_player.seek_exact ? 0 : 1;
         case VP_SETTING_ID_FS_BROWSER_ROOT:
             return (vid_player.fs_browser_root_mode == VID_FS_BROWSER_ROOT_MOVIE) ? 0 : 1;
         case VP_SETTING_ID_UI_MOD:
@@ -353,6 +360,10 @@ static void set_value(VpSettingId id, int v)
                 Vid_save_settings();
             break;
         }
+        case VP_SETTING_ID_SEEK_MODE:
+            vid_player.seek_exact = (v == 0); /* Used from the next seek on. */
+            Vid_save_settings();
+            break;
         case VP_SETTING_ID_FS_BROWSER_ROOT: {
             int m = v;
             if (m < 0) m = 0;

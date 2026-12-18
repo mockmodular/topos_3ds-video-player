@@ -42,6 +42,7 @@ typedef enum {
     VP_SETTING_ID_FS_BROWSER_ROOT     = 42, /* Custom: browse root — movies folder vs SD root */
     VP_SETTING_ID_UI_MOD              = 43, /* Root: full bottom info vs minimal */
     VP_SETTING_ID_AUDIO_TRACK         = 44, /* Root: 3, 2, 1, 0; applied on next file open. */
+    VP_SETTING_ID_SEEK_MODE           = 45, /* Custom: exact time vs the keyframe before it */
 } VpSettingId;
 
 #define VP_SETTING_MAX_OPTS  4

@@ -512,14 +512,17 @@ uint32_t __wrap_linearSpaceFree(void)
 
 uint32_t Util_init(void)
 {
+	bool is_new_3ds = false;
+	uint8_t core_limit = 2;
+
 	if(util_init)
 		goto already_inited;
 
 	for(uint8_t i = 0; i < 4; i++)
 		util_is_core_available[i] = false;
 
-	/* 始终探测 0..3：老机上线程创建失败则对应核为 false（不依 CFG 决定探测个数）。 */
-	for(uint8_t i = 0; i < 4; i++)
+	core_limit = (R_SUCCEEDED(APT_CheckNew3DS(&is_new_3ds)) && is_new_3ds) ? 4 : 2;
+	for(uint8_t i = 0; i < core_limit; i++)
 	{
 		Thread thread = threadCreate(Util_check_core_thread, NULL, DEF_THREAD_STACKSIZE, DEF_THREAD_PRIORITY_NORMAL, i, false);
 

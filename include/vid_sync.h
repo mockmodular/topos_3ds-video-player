@@ -4,8 +4,12 @@
 #include "vid_state.h"
 
 void Vid_init_desync_data(void);
-/** Recompute audio_current_pos from the speaker queue now (cheap, lock-free). */
-void Vid_refresh_audio_current_pos(void);
+/** Recompute audio_current_pos from the speaker queue now (cheap, lock-free).
+ *  Returns false if there is no audio in the speaker queue: the clock stands still
+ *  (no audio track, or the audio ended before the video) and must not steer the video. */
+bool Vid_refresh_audio_current_pos(void);
+/** How long (ms) to wait before flipping to the next frame when playback (re)starts now. */
+double Vid_get_first_flip_delay(Vid_eye eye_index);
 void Vid_update_video_delay(Vid_eye eye_index);
 /** Queue a control message (abort request / abort reply) that must not be lost.
  *  A full queue is retried (each try already waits QUEUE_OP_TIMEOUT_US) instead of

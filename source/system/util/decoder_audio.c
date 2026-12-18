@@ -326,6 +326,21 @@ void DecoderAudio_skip_packet(uint8_t packet_index, uint8_t session)
 	util_audio_decoder_cache_packet_ready[session][packet_index] = false;
 }
 
+void DecoderAudio_flush(uint8_t packet_index, uint8_t session)
+{
+	if(session >= DEF_DECODER_MAX_SESSIONS || packet_index >= DEF_DECODER_MAX_AUDIO_TRACKS)
+		return;
+
+	if(!DecoderDemux_is_opened(session) || !util_audio_decoder_init[session][packet_index])
+		return;
+
+	util_audio_decoder_cache_packet_ready[session][packet_index] = false;
+	util_audio_decoder_packet_ready[session][packet_index] = false;
+	av_packet_free(&util_audio_decoder_cache_packet[session][packet_index]);
+	av_packet_free(&util_audio_decoder_packet[session][packet_index]);
+	avcodec_flush_buffers(util_audio_decoder_context[session][packet_index]);
+}
+
 uint32_t DecoderAudio_decode(uint32_t* samples, uint8_t** raw_data, double* current_pos, uint8_t packet_index, uint8_t session)
 {
 	int32_t ffmpeg_result = 0;

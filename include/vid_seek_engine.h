@@ -19,9 +19,11 @@
  *      满 100ms 才把「当前 seek_pos」（始终为最新，中间旧请求丢弃）再入队一次 DECODE_THREAD_SEEK_REQUEST。
  *    - 管道忙：仅 PREPARE_SEEKING / SEEKING；BUFFERING 不视为忙（可立即 submit seek）。
  *
- * 3) 解码线程（不在此文件）
- *    - PREPARE_SEEKING → issue demux；SEEKING 消耗包；收尾后视频进 BUFFERING（可带 POST_SEEK_BUFFERING）；
- *      POST_SEEK_BUFFERING 上叠 seek 时解码线程截断缓冲并立即下一波 demux。
+ * 3) Decode thread
+ *    - PREPARE_SEEKING drains the audio path, seeks the demuxer and clears video queues.
+ *      SEEKING decodes from a keyframe and discards samples and frames before the target.
+ *      Video then enters BUFFERING until enough data is ready to resume playback.
+ *    - A newer request can interrupt SEEKING or BUFFERING once cleanup is complete.
  */
 
 /* Read-only snapshot for进度条/时间字（毫秒）。VidSeekEngine_get_view() 中 display_pos_ms 优先级：

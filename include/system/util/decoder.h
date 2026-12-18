@@ -333,6 +333,35 @@ void Util_decoder_video_skip_image(double* current_pos, uint8_t packet_index, ui
 void Util_decoder_mvd_skip_image(double* current_pos, uint8_t session);
 
 /**
+ * @brief Get the position of the next image without taking it.
+ * @param current_pos (out) Video pos (in ms), written only on success.
+ * @param packet_index (in) Packet index.
+ * @param session (in) Session number.
+ * @return DEF_SUCCESS, DEF_ERR_TRY_AGAIN (no image) or DEF_ERR_OTHER (image without a timestamp).
+ * @note Call it from the thread that takes the images.
+*/
+uint32_t Util_decoder_video_peek_image_pos(double* current_pos, uint8_t packet_index, uint8_t session);
+uint32_t Util_decoder_mvd_peek_image_pos(double* current_pos, uint8_t session);
+
+/**
+ * @brief Tell the software decoder that frames ending at or before pos_ms will not be shown,
+ * so it can leave out those no other frame depends on. Reset (off) by Util_decoder_video_init().
+ * @param pos_ms (in) Position (in ms), negative to turn off.
+ * @param packet_index (in) Packet index.
+ * @param session (in) Session number.
+ * @note Call it while no frame is being decoded.
+*/
+void Util_decoder_video_set_skip_before(double pos_ms, uint8_t packet_index, uint8_t session);
+
+/**
+ * @brief Forget decoder state and pending packets of an audio track (call after Util_decoder_seek()).
+ * @param packet_index (in) Packet index.
+ * @param session (in) Session number.
+ * @note Call it from the thread that decodes audio.
+*/
+void Util_decoder_audio_flush(uint8_t packet_index, uint8_t session);
+
+/**
  * @brief Seek file.
  * @param seek_pos (in) Target pos (in ms).
  * @param flag (in) Seek flag.
@@ -340,6 +369,18 @@ void Util_decoder_mvd_skip_image(double* current_pos, uint8_t session);
  * @warning Thread dangerous (untested).
 */
 uint32_t Util_decoder_seek(uint64_t seek_pos, Media_seek_flag flag, uint8_t session);
+
+/**
+ * @brief Read on from the current position and get the position of a keyframe of the video track.
+ * @param pos_ms (out) Position of the keyframe (in ms), written only on success.
+ * @param limit_ms (in) Look for a keyframe at or before this position (in ms), reading stops there.
+ * @param is_last (in) false = the first one found, true = the last one before the limit.
+ * @param accept_after (in) If there is none before the limit, take the first one after it.
+ * @param session (in) Session number.
+ * @note The packets that were read are gone: call Util_decoder_seek() again afterwards.
+ * @warning Thread dangerous (no other thread may read packets).
+*/
+uint32_t Util_decoder_find_keyframe(double* pos_ms, double limit_ms, bool is_last, bool accept_after, uint8_t session);
 
 /**
  * @brief Ask blocking demux seek/read to unblock (interrupt_callback). Pair with READ_PACKET_THREAD_ABORT_REQUEST when exiting playback.
@@ -391,7 +432,12 @@ void Util_decoder_close_file(uint8_t session);
 #define Util_decoder_mvd_get_image(...) DEF_ERR_DISABLED
 #define Util_decoder_video_skip_image(...)
 #define Util_decoder_mvd_skip_image(...)
+#define Util_decoder_video_peek_image_pos(...) DEF_ERR_DISABLED
+#define Util_decoder_mvd_peek_image_pos(...) DEF_ERR_DISABLED
+#define Util_decoder_video_set_skip_before(...)
+#define Util_decoder_audio_flush(...)
 #define Util_decoder_seek(...) DEF_ERR_DISABLED
+#define Util_decoder_find_keyframe(...) DEF_ERR_DISABLED
 #define Util_decoder_request_io_abort(...)
 #define Util_decoder_clear_io_abort(...)
 #define Util_decoder_io_abort_requested(...) false

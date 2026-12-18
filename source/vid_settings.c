@@ -44,6 +44,7 @@ void Vid_init_settings(void)
 	vid_player.texture_filter_mode = VID_TEX_FILTER_AUTO;
 	vid_player.video_scale_mode = VID_SCALE_FIT;
 	vid_player.seek_duration = 10;
+	vid_player.seek_exact = false;
 	/* Output volume; missing <7> in old settings also falls back to unity gain. */
 	Vid_set_volume(100);
 	vid_player.audio_track = 0;
@@ -127,6 +128,7 @@ uint32_t Vid_load_settings(void)
 		{
 		const uint8_t settings_element_list[] =
 		{
+			SETTINGS_ELEMENTS_V17,
 			SETTINGS_ELEMENTS_V16,
 			SETTINGS_ELEMENTS_V15,
 			SETTINGS_ELEMENTS_V14,
@@ -224,6 +226,9 @@ uint32_t Vid_load_settings(void)
 		if(track <= 3)
 			vid_player.audio_track = (uint8_t)track;
 	}
+	vid_player.seek_exact = false;
+	if(settings_valid_until >= SETTINGS_ELEMENTS_V17)
+		vid_player.seek_exact = (strtoul(DEF_STR_NEVER_NULL(&out_data[29]), NULL, 10) == 1);
 	vid_player.use_hw_decoding = ((settings_valid_until > 3) ? (strtoul(DEF_STR_NEVER_NULL(&out_data[3]), NULL, 10) != 0) : true);
 	vid_player.use_hw_color_conversion = ((settings_valid_until > 4) ? (uint8_t)strtoul(DEF_STR_NEVER_NULL(&out_data[4]), NULL, 10) : VID_HW_CONV_Y2R_X2);
 	vid_player.use_hw_decoding_pending = vid_player.use_hw_decoding;
@@ -334,6 +339,7 @@ uint32_t Vid_save_settings(void)
 	Util_str_format_append(&data, "<26>%" PRIu8 "</26>", fake_ui_save);
 	Util_str_format_append(&data, "<27>%" PRIu8 "</27>", (uint8_t)vid_player.sbs_swap_eyes);
 	Util_str_format_append(&data, "<28>%" PRIu8 "</28>", vid_player.audio_track);
+	Util_str_format_append(&data, "<29>%" PRIu8 "</29>", (uint8_t)vid_player.seek_exact);
 
 	{
 		Topos_md_bundle b = { 0, };
@@ -359,6 +365,7 @@ void Vid_log_settings(void)
 	DEF_LOG_UINT(vid_player.volume);
 	DEF_LOG_UINT(vid_player.audio_track);
 	DEF_LOG_UINT(vid_player.seek_duration);
+	DEF_LOG_BOOL(vid_player.seek_exact);
 	DEF_LOG_UINT(vid_player.fs_browser_root_mode);
 	DEF_LOG_BOOL(vid_player.ui_mod);
 	DEF_LOG_BOOL(vid_player.sbs_swap_eyes);

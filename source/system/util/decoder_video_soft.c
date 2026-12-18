@@ -31,6 +31,8 @@ static bool util_video_decoder_cache_packet_ready[DEF_DECODER_MAX_SESSIONS][DEF_
 static bool util_video_decoder_packet_ready[DEF_DECODER_MAX_SESSIONS][DEF_DECODER_MAX_VIDEO_TRACKS] = { 0, };
 /* True once the end-of-stream (NULL) packet was sent; the codec then only returns delayed frames. */
 static bool util_video_decoder_draining[DEF_DECODER_MAX_SESSIONS][DEF_DECODER_MAX_VIDEO_TRACKS] = { 0, };
+/* Seeking: frames that end at or before this time (ms) will not be shown (< 0: off). */
+static double util_video_decoder_skip_before_ms[DEF_DECODER_MAX_SESSIONS][DEF_DECODER_MAX_VIDEO_TRACKS] = { 0, };
 static uint16_t util_video_decoder_available_raw_image[DEF_DECODER_MAX_SESSIONS][DEF_DECODER_MAX_VIDEO_TRACKS] = { 0, };
 static uint16_t util_video_decoder_raw_image_ready_index[DEF_DECODER_MAX_SESSIONS][DEF_DECODER_MAX_VIDEO_TRACKS] = { 0, };
 static uint16_t util_video_decoder_raw_image_current_index[DEF_DECODER_MAX_SESSIONS][DEF_DECODER_MAX_VIDEO_TRACKS] = { 0, };
@@ -465,6 +467,7 @@ uint32_t DecoderVideoSoft_init(uint8_t low_resolution, uint8_t num_of_video_trac
 		util_video_decoder_max_raw_image[session][i] = DEF_DECODER_MAX_RAW_IMAGE;
 		util_video_decoder_changeable_buffer_size[session][i] = true;
 		util_video_decoder_draining[session][i] = false;
+		util_video_decoder_skip_before_ms[session][i] = -1;
 		util_video_decoder_init[session][i] = true;
 	}
 
@@ -689,6 +692,35 @@ uint32_t DecoderVideoSoft_get_raw_image_buffer_size(uint8_t packet_index, uint8_
 	return util_video_decoder_max_raw_image[session][packet_index];
 }
 
+void DecoderVideoSoft_set_skip_before(double pos_ms, uint8_t packet_index, uint8_t session)
+{
+	if(session >= DEF_DECODER_MAX_SESSIONS || packet_index >= DEF_DECODER_MAX_VIDEO_TRACKS)
+		return;
+
+	util_video_decoder_skip_before_ms[session][packet_index] = pos_ms;
+}
+
+/* Seeking: a frame that ends before the target is never shown. If no other frame
+ * refers to it either (most B-frames), the codec does not need to decode it at all.
+ * Decided per packet from its own PTS, so every frame that is shown, and every frame
+ * such a frame depends on, is still decoded normally. */
+static enum AVDiscard decoder_video_soft_get_discard(uint8_t packet_index, uint8_t session)
+{
+	const AVPacket* packet = util_video_decoder_packet[session][packet_index];
+	const AVStream* stream = DecoderDemux_format_context(session)->streams[DecoderDemux_video_stream_num(session, packet_index)];
+	double target = util_video_decoder_skip_before_ms[session][packet_index];
+	double framerate = 0;
+
+	if(target < 0 || packet->pts == AV_NOPTS_VALUE || stream->avg_frame_rate.num <= 0 || stream->avg_frame_rate.den <= 0)
+		return AVDISCARD_DEFAULT;
+
+	framerate = av_q2d(stream->avg_frame_rate);
+	if((packet->pts * av_q2d(stream->time_base) * 1000.0) + (1000.0 / framerate) <= target)
+		return AVDISCARD_NONREF;
+
+	return AVDISCARD_DEFAULT;
+}
+
 uint32_t DecoderVideoSoft_decode(uint8_t packet_index, uint8_t session)
 {
 	int32_t send_ffmpeg_result = 0;
@@ -733,6 +765,7 @@ uint32_t DecoderVideoSoft_decode(uint8_t packet_index, uint8_t session)
 		goto ffmpeg_api_failed;
 	}
 
+	util_video_decoder_context[session][packet_index]->skip_frame = decoder_video_soft_get_discard(packet_index, session);
 	send_ffmpeg_result = avcodec_send_packet(util_video_decoder_context[session][packet_index], util_video_decoder_packet[session][packet_index]);
 	//Some decoders (such as av1 and vp9) may return EAGAIN if so, ignore it and call avcodec_receive_frame().
 	if(send_ffmpeg_result != 0 && send_ffmpeg_result != AVERROR(EAGAIN))
@@ -1134,6 +1167,28 @@ uint32_t DecoderVideoSoft_get_image(uint8_t** raw_data, double* current_pos, uin
 
 	out_of_memory:
 	return DEF_ERR_OUT_OF_MEMORY;
+}
+
+uint32_t DecoderVideoSoft_peek_image_pos(double* current_pos, uint8_t packet_index, uint8_t session)
+{
+	const AVFrame* frame = NULL;
+	int64_t ts = AV_NOPTS_VALUE;
+
+	if(!current_pos || packet_index >= DEF_DECODER_MAX_VIDEO_TRACKS || session >= DEF_DECODER_MAX_SESSIONS)
+		return DEF_ERR_INVALID_ARG;
+	if(!DecoderDemux_is_opened(session) || !util_video_decoder_init[session][packet_index])
+		return DEF_ERR_NOT_INITIALIZED;
+	if(util_video_decoder_available_raw_image[session][packet_index] == 0)
+		return DEF_ERR_TRY_AGAIN;
+
+	frame = util_video_decoder_raw_image[session][packet_index][util_video_decoder_raw_image_ready_index[session][packet_index]];
+	if(frame)
+		ts = (frame->pts == AV_NOPTS_VALUE) ? frame->pkt_dts : frame->pts;
+	if(ts == AV_NOPTS_VALUE)
+		return DEF_ERR_OTHER;
+
+	*current_pos = (double)ts * av_q2d(DecoderDemux_format_context(session)->streams[DecoderDemux_video_stream_num(session, packet_index)]->time_base) * 1000;
+	return DEF_SUCCESS;
 }
 
 void DecoderVideoSoft_skip_image(double* current_pos, uint8_t packet_index, uint8_t session)

@@ -20,7 +20,8 @@ static bool seek_engine_can_submit(void)
 	return !(vid_player.state == PLAYER_STATE_IDLE || vid_player.state == PLAYER_STATE_PREPARE_PLAYING);
 }
 
-/* 与 vid_decode DECODE_THREAD_SEEK_REQUEST 一致：仅 PREPARE_SEEKING/SEEKING 叠 seek 时 defer；BUFFERING 不 busy。 */
+/* Coalesce requests during PREPARE_SEEKING and SEEKING for 100 ms. Cleanup must finish
+ * before another seek can start. BUFFERING accepts a new request immediately. */
 static bool seek_engine_seek_busy(void)
 {
 	return vid_player.state == PLAYER_STATE_PREPARE_SEEKING
@@ -54,7 +55,7 @@ static void seek_engine_submit(void)
 	else if(vid_player.seek_pos < 0.0)
 		vid_player.seek_pos = 0.0;
 
-	/* 同一时间只跑一波 seek（含 BUFFERING）；忙则 deferred，解码线程在「本波开始」+100ms 只入队最新 seek_pos。 */
+	/* The decode thread retries only the latest target after the coalescing interval. */
 	if(seek_engine_seek_busy())
 	{
 		vid_player.seek_request_deferred = true;
