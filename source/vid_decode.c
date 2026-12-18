@@ -825,6 +825,9 @@ void Vid_decode_thread(void* arg)
 					|| vid_player.state == PLAYER_STATE_PLAYING)
 						break;
 
+					//Recheck EOF on resume so an exhausted session pauses again.
+					natural_eof_session_held = false;
+
 					if(vid_player.state == PLAYER_STATE_PAUSE)
 					{
 						Util_speaker_resume(DEF_VID_SPEAKER_SESSION_ID);
