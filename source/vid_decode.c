@@ -61,7 +61,7 @@ static void vid_decode_seek_clear_state(void)
 {
 	s_seek_progress_ts = 0;
 	s_seek_audio_cut_pending = false;
-	vid_player.seek_first_frame_pending = false;
+	__atomic_store_n(&vid_player.seek_first_frame_pending, false, __ATOMIC_RELEASE);
 }
 
 
@@ -135,9 +135,10 @@ static void vid_decode_seek_wave_complete(void)
 	s_seek_progress_ts = 0;
 	if(Vid_has_video(vid_player.num_of_video_tracks, vid_player.video_frametime))
 	{
-		vid_player.seek_first_frame_pending = true;
-		vid_player.state = PLAYER_STATE_BUFFERING;
+		__atomic_store_n(&vid_player.seek_first_frame_pending, true, __ATOMIC_RELEASE);
 		vid_player.sub_state = (Vid_player_sub_state)(vid_player.sub_state | PLAYER_SUB_STATE_POST_SEEK_BUFFERING);
+		vid_player.state = PLAYER_STATE_BUFFERING;
+		LightEvent_Signal(&vid_player.convert_wakeup_event);
 		/* 不在此处 try_deferred：视频 seek 后须先完成本轮 BUFFERING，再发下一波 demux，否则会与读包/转码重叠。 */
 	}
 	else
@@ -327,26 +328,30 @@ static bool vid_decode_has_pending_video(void)
 			raw[i] = Util_decoder_video_get_available_raw_image_num(i, DEF_VID_DECORDER_SESSION_ID);
 	}
 
-	__atomic_thread_fence(__ATOMIC_SEQ_CST);
-	if(vid_player.convert_frame_in_flight)
+	if(__atomic_load_n(&vid_player.convert_frame_in_flight, __ATOMIC_ACQUIRE))
 		return true;
-	__atomic_thread_fence(__ATOMIC_SEQ_CST);
 
 	/* Decoded (raw) + converted but not yet shown (texture slots). The demuxer
 	 * opens one video track only; the minimum over tracks is kept so this stays
 	 * correct if that ever changes (a frame is shown only when every track has one). */
 	for(uint8_t i = 0; i < num_of_tracks; i++)
 	{
-		uint8_t store = vid_player.next_store_index[i];
-		uint8_t draw = vid_player.next_draw_index[i];
-		uint8_t slots = (draw <= store) ? (uint8_t)(store - draw) : (uint8_t)((VIDEO_BUFFERS - draw) + store);
-		uint32_t pending = (uint32_t)raw[i] + slots;
+		uint32_t pending = (uint32_t)raw[i] + Vid_texture_depth(i);
 
 		if(pending < min_pending)
 			min_pending = pending;
 	}
 
 	return (min_pending > 0);
+}
+
+static bool vid_decode_wait_for_capacity(uint16_t raw, uint32_t reserve)
+{
+	// During preroll the converter retains the last candidate until a second
+	// frame or EOF arrives. Waiting for that one slot would deadlock a seek.
+	if(!raw || (raw == 1 && vid_player.state == PLAYER_STATE_SEEKING))
+		return false;
+	return raw >= DEF_DECODER_MAX_RAW_IMAGE || Util_check_free_linear_space() < reserve;
 }
 
 /* Consumer/control-thread only: queue events wake the reader, and the active
@@ -378,6 +383,7 @@ void Vid_decode_thread(void* arg)
 	uint32_t result = 0;
 	uint32_t audio_bar_pos = 0;
 	bool abort_on_error = false;
+	bool wait_for_raw_space = false;
 	while (vid_player.thread_run)
 	{
 		uint64_t timeout_us = DEF_THREAD_ACTIVE_SLEEP_TIME;
@@ -391,11 +397,11 @@ void Vid_decode_thread(void* arg)
 				Util_sleep(DEF_THREAD_INACTIVE_SLEEP_TIME);
 		}
 
-		//If player state is not idle, don't wait for commands
-		//as we want to decode audio/videos as quick as possible.
+		// The controller is the sole command consumer. A raw release also signals
+		// its receive event, so a wake without a command just rechecks capacity.
 		if(vid_player.state != PLAYER_STATE_IDLE)
-			timeout_us = 0;
-
+			timeout_us = wait_for_raw_space ? VID_RAW_SPACE_TIMEOUT_US : 0;
+		wait_for_raw_space = false;
 
 		// Run the normal teardown directly on failure, even with a full command queue.
 		if(abort_on_error)
@@ -770,6 +776,10 @@ void Vid_decode_thread(void* arg)
 						if(!(vid_player.sub_state & PLAYER_SUB_STATE_HW_DECODING))
 							VidSeekEngine_mark_playback_started();
 
+						// Filter only after fallback selection; keep metadata for the menu.
+						DecoderDemux_select_audio(DEF_VID_DECORDER_SESSION_ID,
+							vid_player.num_of_audio_tracks ? vid_player.active_audio_track : UINT8_MAX);
+
 						//Initial fill uses the same event path as consumption.
 						vid_request_packet_refill(&is_read_packet_thread_active, is_eof);
 
@@ -858,6 +868,7 @@ void Vid_decode_thread(void* arg)
 					{
 						Util_speaker_resume(DEF_VID_SPEAKER_SESSION_ID);
 						vid_player.state = PLAYER_STATE_PLAYING;
+						LightEvent_Signal(&vid_player.convert_wakeup_event);
 					}
 					else
 					{
@@ -1144,6 +1155,11 @@ void Vid_decode_thread(void* arg)
 					break;
 				}
 
+				case DECODE_VIDEO_THREAD_OUTPUT_FAILED_NOTIFICATION:
+					if(vid_player.state != PLAYER_STATE_IDLE && vid_player.state != PLAYER_STATE_PREPARE_SEEKING)
+						goto playback_error;
+					break;
+
 				case READ_PACKET_THREAD_FAILED_NOTIFICATION:
 					is_read_packet_thread_active = false;
 					if(vid_player.state != PLAYER_STATE_IDLE)
@@ -1215,6 +1231,10 @@ void Vid_decode_thread(void* arg)
 					if(vid_player.state != PLAYER_STATE_BUFFERING)
 						break;
 
+					// Reset once per buffering cycle, before the first resumed flip.
+					Util_sync_lock(&vid_player.delay_update_lock, UINT64_MAX);
+					Vid_init_desync_data();
+					Util_sync_unlock(&vid_player.delay_update_lock);
 					vid_player.sub_state = (Vid_player_sub_state)(vid_player.sub_state & ~PLAYER_SUB_STATE_POST_SEEK_BUFFERING);
 
 					if(vid_player.sub_state & PLAYER_SUB_STATE_RESUME_LATER)
@@ -1236,6 +1256,7 @@ void Vid_decode_thread(void* arg)
 						vid_player.state = PLAYER_STATE_PAUSE;
 					}
 
+					LightEvent_Signal(&vid_player.convert_wakeup_event);
 					/* e.g. follow-up seek 入队失败时 seek_request_deferred 仍为 true：缓冲结束后再试一次 */
 					vid_decode_finish_seek_wave_try_deferred();
 
@@ -1244,26 +1265,16 @@ void Vid_decode_thread(void* arg)
 
 				case CONVERT_THREAD_OUT_OF_BUFFER_NOTIFICATION:
 				{
-					//Do nothing if player state is not playing nor pause.
-					if(vid_player.state != PLAYER_STATE_PLAYING && vid_player.state != PLAYER_STATE_PAUSE)
+					// A frame or audio can arrive between the converter's check and
+					// receipt. Never stop a paused session or an EOF tail.
+					if(vid_player.state != PLAYER_STATE_PLAYING || is_eof
+					|| vid_decode_has_pending_video() || !Vid_audio_low())
 						break;
 
-					//Do nothing if we completely reached EOF.
-					if(is_eof && Util_decoder_get_available_packet_num(DEF_VID_DECORDER_SESSION_ID) == 0)
-						break;
-
-					if(vid_player.state == PLAYER_STATE_PLAYING)
-					{
-						//Pause the playback.
-						Util_speaker_pause(DEF_VID_SPEAKER_SESSION_ID);
-						//Add resume later bit.
-						vid_player.sub_state = (Vid_player_sub_state)(vid_player.sub_state | PLAYER_SUB_STATE_RESUME_LATER);
-					}
-					else//Remove resume later bit.
-						vid_player.sub_state = (Vid_player_sub_state)(vid_player.sub_state & ~PLAYER_SUB_STATE_RESUME_LATER);
-
+					Util_speaker_pause(DEF_VID_SPEAKER_SESSION_ID);
+					vid_player.sub_state = (Vid_player_sub_state)(vid_player.sub_state | PLAYER_SUB_STATE_RESUME_LATER);
 					vid_player.state = PLAYER_STATE_BUFFERING;
-
+					LightEvent_Signal(&vid_player.convert_wakeup_event);
 					break;
 				}
 
@@ -1295,6 +1306,10 @@ void Vid_decode_thread(void* arg)
 								(Util_decoder_audio_init(num_audio, DEF_VID_DECORDER_SESSION_ID) != DEF_SUCCESS ||
 								 !Util_decoder_audio_is_track_initialized(vid_player.active_audio_track, DEF_VID_DECORDER_SESSION_ID)))
 								reopen_ok = false;
+
+							if(reopen_ok)
+								DecoderDemux_select_audio(DEF_VID_DECORDER_SESSION_ID,
+									vid_player.num_of_audio_tracks ? vid_player.active_audio_track : UINT8_MAX);
 
 							if(num_video > 0)
 							{
@@ -1343,19 +1358,10 @@ void Vid_decode_thread(void* arg)
 					if(!reopen_ok)
 						goto playback_error;
 
-				/* Empty the ring of converted frames. The picture on screen (the slot before
-				 * next_draw_index) stays until playback restarts at the target.
-				 * The convert and video decode threads are idle here; only the draw
-				 * thread may read next_draw_index at the same time. */
-				{
-					Util_sync_lock(&vid_player.delay_update_lock, UINT64_MAX);
-					for(uint32_t i = 0; i < EYE_MAX; i++)
-						vid_player.next_store_index[i] = vid_player.next_draw_index[i];
-					for(uint8_t b = 0; b < VIDEO_BUFFERS; b++)
-						for(uint32_t e = 0; e < EYE_MAX; e++)
-							vid_player.video_buffer_pts[b][e] = -1.0;
-					Util_sync_unlock(&vid_player.delay_update_lock);
-				}
+				// Preserve the visible picture. Reject a delayed pre-seek draw commit.
+				Util_sync_lock(&vid_player.delay_update_lock, UINT64_MAX);
+				Vid_reset_texture_queue(true);
+				Util_sync_unlock(&vid_player.delay_update_lock);
 
 				//After clearing cache start seeking.
 				vid_decode_enter_seeking();
@@ -1549,52 +1555,20 @@ void Vid_decode_thread(void* arg)
 				continue;
 			}
 
-		if(is_waiting_video_decoder || (num_of_video_buffers >= DEF_DECODER_MAX_RAW_IMAGE)
-		|| Util_check_free_linear_space() < required_free_ram)
+			if(is_waiting_video_decoder)
+				continue; // Already waited for the video handoff notification above.
+
+			if(vid_decode_wait_for_capacity(num_of_video_buffers, required_free_ram))
 			{
-				//If one of them is true, wait and try again later.
-				//1. Video decoder thread has not completed copying the packet yet.
-				//2. Video buffer is full.
-				//3. No enough free RAM.
-
-				if(is_waiting_video_decoder)
-				{
-					//Already waited on the notification queue above.
-					continue;
-				}
-			else if(num_of_video_buffers > 0)
-				{
-					//We don't have enough free RAM but have cached raw pictures,
-					//so wait frametime ms for them to get playbacked and freed.
-					//If framerate is unknown, sleep 1/60 second.
-					uint64_t sleep = 10000;
-
-					for(uint8_t i = 0; i < vid_player.num_of_video_tracks; i++)
-						sleep = Util_max(sleep, ((vid_player.video_info[i].framerate > 0) ? (1000000 / vid_player.video_info[i].framerate) : (1000000 / 60)));
-
-				//Seeking: frames are dropped as fast as they are decoded, not once per frame time.
-				if(vid_player.state == PLAYER_STATE_SEEKING)
-					sleep = 2000;
-
 				if(vid_player.state == PLAYER_STATE_BUFFERING)
 				{
-					//Notify we've done buffering (can't buffer anymore).
-					DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.decode_thread_notification_queue, DECODE_THREAD_FINISHED_BUFFERING_NOTIFICATION,
-					NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_NONE), (result == DEF_SUCCESS), result);
-					/* raw buffer 满但仍在 BUFFERING：等一帧时间后重试，避免全速空转打满 CPU0。 */
-					Util_sleep(sleep);
-					continue;
-				}
-
-				Util_sleep(sleep);
-				continue;
+					// Low memory or full ring: resume now so consumption can restart.
+					Util_queue_add(&vid_player.decode_thread_notification_queue, DECODE_THREAD_FINISHED_BUFFERING_NOTIFICATION,
+						NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_DO_NOT_ADD_IF_EXIST);
 				}
 				else
-				{
-					//If we don't have enough RAM and there are no cached raw pictures,
-					//it is unlikely to increase amount of free RAM by waiting since
-					//no video buffer get freed, so we have to try to decode it anyway.
-				}
+					wait_for_raw_space = true;
+				continue;
 			}
 
 			result = Util_decoder_parse_packet(&type, &packet_index, &key_frame, DEF_VID_DECORDER_SESSION_ID);

@@ -284,7 +284,7 @@ void Vid_update_decoding_statistics_every_100ms(void)
 				: Util_decoder_video_get_available_raw_image_num(0, DEF_VID_DECORDER_SESSION_ID);
 			uint16_t raw_r = Util_decoder_video_get_available_raw_image_num(1, DEF_VID_DECORDER_SESSION_ID);
 
-			available_buffer = Util_max(raw_l, raw_r);
+			available_buffer = (uint16_t)(Util_max(raw_l, raw_r) + Vid_texture_depth(EYE_LEFT));
 
 			if(available_buffer >= VID_FIXED_RESTART_PLAYBACK_THRESHOLD)
 				vid_player.buffer_progress = 100;//Done.
@@ -454,6 +454,26 @@ void dav1d_worker_task_end(const void* frame_handle)
 	frame_worker_thread_end(frame_handle);
 }
 
+// Only one consumer per command queue. Both raw capacity and commands
+// wake the same wait, without consuming/reordering queued decode requests.
+// ONESHOT retains an early signal. Always recheck the ring after waking.
+static bool vid_video_wait_for_space(void)
+{
+	Queue_data* queue = &vid_player.decode_video_thread_command_queue;
+	if(!Util_queue_check_event_exist(queue, DECODE_VIDEO_THREAD_CLEAR_CACHE_REQUEST)
+	&& !Util_queue_check_event_exist(queue, DECODE_VIDEO_THREAD_ABORT_REQUEST))
+		LightEvent_WaitTimeout(&queue->receive_wait_event, VID_RAW_SPACE_TIMEOUT_US * 1000);
+
+	return vid_player.thread_run && !Util_queue_check_event_exist(queue, DECODE_VIDEO_THREAD_CLEAR_CACHE_REQUEST)
+		&& !Util_queue_check_event_exist(queue, DECODE_VIDEO_THREAD_ABORT_REQUEST);
+}
+
+static void vid_raw_released(void)
+{
+	LightEvent_Signal(&vid_player.decode_video_thread_command_queue.receive_wait_event);
+	LightEvent_Signal(&vid_player.decode_thread_command_queue.receive_wait_event);
+}
+
 void Vid_decode_video_thread(void* arg)
 {
 	(void)arg;
@@ -550,14 +570,7 @@ void Vid_decode_video_thread(void* arg)
 									}
 									else if(result == DEF_ERR_TRY_AGAIN)//Buffer is full.
 									{
-										if(vid_player.video_frametime[packet_index] == 0)
-											Util_sleep(1000000 / 60);
-										else
-											Util_sleep(DEF_UTIL_MS_TO_US(vid_player.video_frametime[packet_index]));
-
-										//If we get clear cache or abort request while waiting, break the loop.
-										if(Util_queue_check_event_exist(&vid_player.decode_video_thread_command_queue, DECODE_VIDEO_THREAD_CLEAR_CACHE_REQUEST)
-										|| Util_queue_check_event_exist(&vid_player.decode_video_thread_command_queue, DECODE_VIDEO_THREAD_ABORT_REQUEST))
+										if(!vid_video_wait_for_space())
 											break;
 									}
 
@@ -592,7 +605,10 @@ void Vid_decode_video_thread(void* arg)
 						else
 							DEF_LOG_RESULT(Util_decoder_ready_video_packet, false, ready_result);
 
-						if(result == DEF_ERR_OUT_OF_MEMORY || result == DEF_ERR_OUT_OF_LINEAR_MEMORY)
+						if(result == DEF_ERR_MVD_OUTPUT_FAILED)
+							Vid_queue_add_control(&vid_player.decode_thread_notification_queue,
+								DECODE_VIDEO_THREAD_OUTPUT_FAILED_NOTIFICATION, QUEUE_OPTION_DO_NOT_ADD_IF_EXIST);
+						else if(result == DEF_ERR_OUT_OF_MEMORY || result == DEF_ERR_OUT_OF_LINEAR_MEMORY)
 						{
 							//Request to increase amount of RAM to keep.
 							DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.decode_thread_command_queue, DECODE_THREAD_INCREASE_KEEP_RAM_REQUEST,
@@ -642,11 +658,7 @@ void Vid_decode_video_thread(void* arg)
 										break;
 									}
 
-									Util_sleep((vid_player.video_frametime[i] > 0)
-										? DEF_UTIL_MS_TO_US(vid_player.video_frametime[i]) : (1000000 / 60));
-
-									if(Util_queue_check_event_exist(&vid_player.decode_video_thread_command_queue, DECODE_VIDEO_THREAD_CLEAR_CACHE_REQUEST)
-									|| Util_queue_check_event_exist(&vid_player.decode_video_thread_command_queue, DECODE_VIDEO_THREAD_ABORT_REQUEST))
+									if(!vid_video_wait_for_space())
 									{
 										interrupted = true;
 										break;
@@ -838,6 +850,7 @@ static bool vid_convert_seek_filter(Vid_convert_seek* seek, uint8_t packet_index
 			Util_decoder_mvd_skip_image(&unused, DEF_VID_DECORDER_SESSION_ID);
 		else
 			Util_decoder_video_skip_image(&unused, packet_index, DEF_VID_DECORDER_SESSION_ID);
+		vid_raw_released();
 
 		return false;
 	}
@@ -866,7 +879,6 @@ void Vid_convert_thread(void* arg)
 	while (vid_player.thread_run)
 	{
 		uint16_t num_of_cached_raw_images = 0;
-		uint32_t audio_buffer_ms = 0;
 		uint64_t timeout_us = DEF_THREAD_ACTIVE_SLEEP_TIME;
 		Vid_command event = NONE_REQUEST;
 
@@ -876,10 +888,8 @@ void Vid_convert_thread(void* arg)
 				Util_sleep(DEF_THREAD_INACTIVE_SLEEP_TIME);
 		}
 
-		/* 播放中须保持 0：convert 队列平时为空，>0 会每圈多等 wait_us，反而拖慢每帧着色（曾用 1200µs 即属此类）。
-		 * raw 队列满时由解码侧背压，勿在此人为加队列等待。 */
-		if((vid_player.state == PLAYER_STATE_PLAYING || vid_player.state == PLAYER_STATE_SEEKING)
-		&& should_convert)
+		// Once started, wait on the converter event for data, control or state changes.
+		if(should_convert)
 			timeout_us = 0;
 
 		result = Util_queue_get(&vid_player.convert_thread_command_queue, (uint32_t*)&event, NULL, timeout_us);
@@ -965,9 +975,14 @@ void Vid_convert_thread(void* arg)
 		}
 
 		//Do nothing if player state is idle, prepare playing, prepare seeking or should_convert flag is not set.
-		if(vid_player.state == PLAYER_STATE_IDLE || vid_player.state == PLAYER_STATE_PREPARE_PLAYING
-		|| vid_player.state == PLAYER_STATE_PREPARE_SEEKING || !should_convert)
+		if(!should_convert)
 			continue;
+		if(vid_player.state == PLAYER_STATE_IDLE || vid_player.state == PLAYER_STATE_PREPARE_PLAYING
+		|| vid_player.state == PLAYER_STATE_PREPARE_SEEKING || vid_player.state == PLAYER_STATE_PAUSE)
+		{
+			LightEvent_WaitTimeout(&vid_player.convert_wakeup_event, DEF_THREAD_ACTIVE_SLEEP_TIME * 1000);
+			continue;
+		}
 
 		//Check if we have cached raw images.
 		if(vid_player.sub_state & PLAYER_SUB_STATE_HW_DECODING)
@@ -975,28 +990,17 @@ void Vid_convert_thread(void* arg)
 		else
 			num_of_cached_raw_images = Util_decoder_video_get_available_raw_image_num(packet_index, DEF_VID_DECORDER_SESSION_ID);
 
-		if(vid_player.num_of_audio_tracks > 0 && vid_player.audio_info[vid_player.active_audio_track].sample_rate > 0)
-		{
-			uint8_t playing_ch = (vid_player.audio_info[vid_player.active_audio_track].ch > 2 ? 2 : vid_player.audio_info[vid_player.active_audio_track].ch);
-			uint32_t audio_buffers_size = Util_speaker_get_available_buffer_size(DEF_VID_SPEAKER_SESSION_ID);
-
-			audio_buffer_ms = (uint32_t)DEF_UTIL_S_TO_MS_D(audio_buffers_size / 2.0 / playing_ch / vid_player.audio_info[vid_player.active_audio_track].sample_rate);
-		}
-
-		/* Drop pre-target frames only during a seek. Upload retained frames through the normal texture path. */
 		if(vid_player.state == PLAYER_STATE_PLAYING || vid_player.state == PLAYER_STATE_SEEKING)
 		{
-			if(vid_player.state == PLAYER_STATE_PLAYING && vid_player.num_of_audio_tracks > 0 && !vid_player.is_eof && num_of_cached_raw_images == 0 && vid_player.video_frametime[packet_index] != 0 && audio_buffer_ms <= AUDIO_OUT_OF_BUFFER_THRESHOLD_MS)
+			if(num_of_cached_raw_images == 0)
 			{
-				DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.decode_thread_notification_queue, CONVERT_THREAD_OUT_OF_BUFFER_NOTIFICATION,
-				NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_DO_NOT_ADD_IF_EXIST), (result == DEF_SUCCESS), result);
-				LightEvent_WaitTimeout(&vid_player.convert_wakeup_event, VID_CONVERT_STARVED_WAIT_NS);
-				continue;
-			}
-			else if(num_of_cached_raw_images == 0)
-			{
-				//We've run out of buffer, but frametime is unknown (a still image) or we are seeking,
-				//so don't send out of buffer notification.
+				if(vid_player.state == PLAYER_STATE_PLAYING && !vid_player.is_eof
+				&& vid_player.video_frametime[packet_index] > 0 && !Vid_texture_depth(packet_index)
+				&& Vid_audio_low())
+				{
+					Util_queue_add(&vid_player.decode_thread_notification_queue, CONVERT_THREAD_OUT_OF_BUFFER_NOTIFICATION,
+						NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_DO_NOT_ADD_IF_EXIST);
+				}
 				LightEvent_WaitTimeout(&vid_player.convert_wakeup_event, VID_CONVERT_STARVED_WAIT_NS);
 				continue;
 			}
@@ -1008,24 +1012,15 @@ void Vid_convert_thread(void* arg)
 			}
 			else
 			{
-				uint8_t buffer_health = 0;
-				uint8_t next_store_index = vid_player.next_store_index[packet_index];
-				uint8_t next_draw_index = vid_player.next_draw_index[packet_index];
+				uint8_t buffer_health = Vid_texture_depth(packet_index);
+				uint8_t next_store_index = __atomic_load_n(&vid_player.next_store_index[packet_index], __ATOMIC_RELAXED);
 				uint8_t* yuv_video = NULL;
-
-				//Pairs with the release in Vid_main before next_draw_index is published.
-				__atomic_thread_fence(__ATOMIC_ACQUIRE);
 				uint8_t* video = NULL;
 				C3D_Tex* direct_left = NULL;
 				C3D_Tex* direct_right = NULL;
 				uint32_t width = vid_player.video_info[packet_index].codec_width;
 				uint32_t height = vid_player.video_info[packet_index].codec_height;
 				double pos = 0;
-
-				if(next_draw_index <= next_store_index)
-					buffer_health = (next_store_index - next_draw_index);
-				else
-					buffer_health = ((VIDEO_BUFFERS - next_draw_index) + next_store_index);
 
 				if((buffer_health + 1) >= VIDEO_BUFFERS)
 				{
@@ -1043,8 +1038,7 @@ void Vid_convert_thread(void* arg)
 				/* Mark the frame in flight before taking it, so the end-of-playback
 				 * check never sees it as neither raw nor texture. Cleared below
 				 * after the slot is published (release fence) or the frame dropped. */
-				vid_player.convert_frame_in_flight = true;
-				__atomic_thread_fence(__ATOMIC_SEQ_CST);
+				__atomic_store_n(&vid_player.convert_frame_in_flight, true, __ATOMIC_SEQ_CST);
 
 				if(vid_player.sub_state & PLAYER_SUB_STATE_HW_DECODING)//Hardware decoder only supports 1 track at a time.
 					result = Util_decoder_mvd_get_image(&video, &pos, width, height, DEF_VID_DECORDER_SESSION_ID);
@@ -1069,6 +1063,8 @@ void Vid_convert_thread(void* arg)
 
 				if(result == DEF_SUCCESS)
 				{
+					// The raw slot is vacant even if the pixels are still owned by conversion.
+					LightEvent_Signal(&vid_player.decode_video_thread_command_queue.receive_wait_event);
 					// Never feed AV_NOPTS_VALUE or NaN into the UI or A/V clock.
 					if(!isfinite(pos))
 					{
@@ -1157,7 +1153,7 @@ void Vid_convert_thread(void* arg)
 					//Set texture data.
 					if(result == DEF_SUCCESS)
 					{
-						uint8_t image_index = vid_player.next_store_index[packet_index];
+						uint8_t image_index = next_store_index;
 
 						//We don't need to copy padding area for Y direction.
 						height = vid_player.video_info[packet_index].height;
@@ -1390,11 +1386,10 @@ void Vid_convert_thread(void* arg)
 					/* Publish the slot only after its texture and PTS writes. The CPU
 					 * Morton paths store through uint32_t*, which the compiler may
 					 * otherwise reorder past this uint8_t index store. */
-					__atomic_thread_fence(__ATOMIC_RELEASE);
-					vid_player.next_store_index[packet_index] = next_store_index;
+					__atomic_store_n(&vid_player.next_store_index[packet_index], next_store_index, __ATOMIC_RELEASE);
 					//Mirror store index for right eye in SBS 3D mode.
 					if(vid_player.is_sbs_3d)
-						vid_player.next_store_index[EYE_RIGHT] = next_store_index;
+						__atomic_store_n(&vid_player.next_store_index[EYE_RIGHT], next_store_index, __ATOMIC_RELEASE);
 
 					//Seeking: the first frame to show is ready.
 					if(seek.reached_unreported)
@@ -1412,7 +1407,10 @@ void Vid_convert_thread(void* arg)
 				}
 				else
 				{
-					if(result == DEF_ERR_OUT_OF_MEMORY || result == DEF_ERR_OUT_OF_LINEAR_MEMORY)
+					if(result == DEF_ERR_MVD_OUTPUT_FAILED)
+						Vid_queue_add_control(&vid_player.decode_thread_notification_queue,
+							DECODE_VIDEO_THREAD_OUTPUT_FAILED_NOTIFICATION, QUEUE_OPTION_DO_NOT_ADD_IF_EXIST);
+					else if(result == DEF_ERR_OUT_OF_MEMORY || result == DEF_ERR_OUT_OF_LINEAR_MEMORY)
 					{
 						//Request to increase amount of RAM to keep.
 						DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.decode_thread_command_queue, DECODE_THREAD_INCREASE_KEEP_RAM_REQUEST,
@@ -1423,11 +1421,12 @@ void Vid_convert_thread(void* arg)
 				}
 
 				/* Slot (if any) is already published above. */
-				__atomic_thread_fence(__ATOMIC_SEQ_CST);
-				vid_player.convert_frame_in_flight = false;
+				__atomic_store_n(&vid_player.convert_frame_in_flight, false, __ATOMIC_RELEASE);
 
 				free(yuv_video);
 				free(video);
+				// Recheck the linear-memory reserve after returning the pixels.
+				LightEvent_Signal(&vid_player.decode_thread_command_queue.receive_wait_event);
 				yuv_video = NULL;
 				video = NULL;
 
@@ -1439,20 +1438,17 @@ void Vid_convert_thread(void* arg)
 		}
 		else if(vid_player.state == PLAYER_STATE_BUFFERING)
 		{
-			Util_sync_lock(&vid_player.delay_update_lock, UINT64_MAX);
-			Vid_init_desync_data();
-			Util_sync_unlock(&vid_player.delay_update_lock);
-
-			if(num_of_cached_raw_images >= VID_FIXED_RESTART_PLAYBACK_THRESHOLD
-			|| (Util_speaker_get_available_buffer_num(DEF_VID_SPEAKER_SESSION_ID) + 1) >= DEF_SPEAKER_MAX_BUFFERS)
+			// The controller already handles a full speaker, EOF and low memory.
+			if(num_of_cached_raw_images + Vid_texture_depth(packet_index) >= VID_FIXED_RESTART_PLAYBACK_THRESHOLD)
 			{
 				//Notify we've finished buffering.
 				DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.decode_thread_notification_queue, CONVERT_THREAD_FINISHED_BUFFERING_NOTIFICATION,
-				NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_NONE), (result == DEF_SUCCESS), result);
+				NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_DO_NOT_ADD_IF_EXIST), (result == DEF_SUCCESS), result);
 			}
+			LightEvent_WaitTimeout(&vid_player.convert_wakeup_event, DEF_THREAD_ACTIVE_SLEEP_TIME * 1000);
 		}
 		else
-			Util_sleep(1000);
+			LightEvent_WaitTimeout(&vid_player.convert_wakeup_event, DEF_THREAD_ACTIVE_SLEEP_TIME * 1000);
 	}
 
 	av_frame_free(&direct_frame);

@@ -3,6 +3,16 @@
 
 #include "vid_state.h"
 
+// Call reset after the converter has stopped publishing old frames.
+void Vid_reset_texture_queue(bool keep_screen);
+bool Vid_commit_texture_draw(uint32_t generation, const uint8_t* released, uint8_t* image);
+
+// Each index has one writer during playback. Read each once across ring wrap.
+uint8_t Vid_texture_depth(uint8_t eye);
+
+// Timeout only covers missed signals and changes to available memory.
+#define VID_RAW_SPACE_TIMEOUT_US 20000ULL
+bool Vid_audio_low(void);
 void Vid_init_desync_data(void);
 /** Recompute audio_current_pos from the speaker queue now (cheap, lock-free).
  *  Returns false if there is no audio in the speaker queue: the clock stands still

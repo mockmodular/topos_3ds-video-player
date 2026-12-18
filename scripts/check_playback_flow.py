@@ -1,0 +1,165 @@
+"""Host checks for the production queue, speaker and buffering decisions."""
+import subprocess
+import tempfile
+from pathlib import Path
+from check_y2r_frame_ref import function
+
+code = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+
+enum { DEF_SUCCESS=0, DEF_ERR_INVALID_ARG, DEF_ERR_NOT_INITIALIZED, DEF_ERR_OUT_OF_LINEAR_MEMORY,
+ DEF_ERR_TRY_AGAIN, DEF_SPEAKER_MAX_BUFFERS=512, NUM_OF_CH=1, NDSP_WBUF_FREE=0, NDSP_WBUF_DONE=3 };
+static int locks, frees;
+struct _reent;
+#define IS_LINEAR_RAM(ptr) false
+#define linearFree free
+#define LightLock_Lock(p) (++locks)
+#define LightLock_Unlock(p) ((void)0)
+#define __real_free(p) free(p)
+#define __real__free_r(r,p) ((void)(r),++frees,free(p))
+static void reclaim(void *p){assert(p);frees++;free(p);}
+static bool util_speaker_init=true;
+static int util_speaker_music_ch[]={2};
+static struct {int status;uint8_t *data_vaddr;unsigned nsamples;} util_ndsp_buffer[1][512];
+#define ndspChnWaveBufAdd(ch,b) ((b)->status=1)
+#define linearAlloc malloc
+
+enum { DEF_DECODER_MAX_SESSIONS=1, DEF_DECODER_MAX_AUDIO_TRACKS=2, AVMEDIA_TYPE_AUDIO=1,
+ AVDISCARD_DEFAULT=0, AVDISCARD_ALL=48 };
+typedef struct {int codec_type;} Params;
+typedef struct {Params *codecpar;int discard;} AVStream;
+typedef struct {unsigned nb_streams;AVStream *streams[260];} AVFormatContext;
+static AVFormatContext fmt, *dd_format_context[]={&fmt};
+static uint8_t dd_audio_stream_num[1][2]={{1,3}};
+#define DecoderDemux_is_opened(s) ((s)==0)
+
+enum { EYE_MAX=2, VIDEO_BUFFERS=4, PLAYER_SUB_STATE_HW_DECODING=1,
+ AUDIO_OUT_OF_BUFFER_THRESHOLD_MS=500, PLAYER_STATE_SEEKING=2, DEF_DECODER_MAX_RAW_IMAGE=64,
+ DECODE_VIDEO_THREAD_CLEAR_CACHE_REQUEST=1, DECODE_VIDEO_THREAD_ABORT_REQUEST=2 };
+#define VID_RAW_SPACE_TIMEOUT_US 20000ULL
+typedef struct {int receive_wait_event;} Queue_data;
+static struct {
+ unsigned num_of_audio_tracks,active_audio_track,num_of_video_tracks,sub_state,state;
+ struct {unsigned ch,sample_rate;} audio_info[2];
+ uint8_t next_draw_index[2],next_store_index[2];
+ uint32_t texture_generation;
+ bool seek_first_frame_pending;
+ double video_buffer_pts[4][2];
+ bool convert_frame_in_flight,thread_run;
+ Queue_data decode_thread_command_queue,decode_video_thread_command_queue;
+} vid_player;
+static unsigned speaker_bytes,sw_count,hw,space,urgent,waits;
+#define Util_speaker_get_available_buffer_size(s) speaker_bytes
+#define Util_decoder_video_get_available_raw_image_num(i,s) sw_count
+#define Util_decoder_mvd_get_available_raw_image_num(s) hw
+#define Util_check_free_linear_space() space
+#define Util_queue_check_event_exist(q,c) (urgent==(c))
+#define LightEvent_Signal(p) (++*(p))
+static void LightEvent_WaitTimeout(int *p,uint64_t ns){
+ assert(ns==20000000 && *p);(*p)--;waits++;
+}
+'''
+for src, names in [
+    ("system/util/util", ["__wrap_free", "__wrap__free_r"]),
+    ("system/util/speaker", ["Util_speaker_add_buffer"]),
+    ("system/util/decoder_demux", ["DecoderDemux_audio_stream_num", "DecoderDemux_select_audio"]),
+    ("vid_sync", ["Vid_reset_texture_queue", "Vid_commit_texture_draw", "Vid_texture_depth", "Vid_audio_low"]),
+    ("vid_decode", ["vid_decode_has_pending_video", "vid_decode_wait_for_capacity"]),
+    ("vid_worker", ["vid_raw_released", "vid_video_wait_for_space"]),
+]:
+    if src.endswith("/speaker"):
+        code += "#define free reclaim\n"
+    for name in names:
+        code += function("source/" + src + ".c", name)
+
+code += r'''
+int main(void){
+ __wrap_free(NULL);__wrap__free_r(NULL,NULL);assert(!locks && !frees);
+ __wrap_free(malloc(4));assert(locks==1);
+ uint8_t pcm[]={1,2,3,4};
+ for(int i=0;i<512;i++)assert(!Util_speaker_add_buffer(0,pcm,4));
+ assert(!frees && Util_speaker_add_buffer(0,pcm,4)==DEF_ERR_TRY_AGAIN);
+ util_ndsp_buffer[0][7].status=util_ndsp_buffer[0][411].status=NDSP_WBUF_DONE;
+ assert(!Util_speaker_add_buffer(0,pcm,4) && frees==2);
+ assert(!util_ndsp_buffer[0][411].data_vaddr && util_ndsp_buffer[0][7].nsamples==1);
+ for(int i=0;i<512;i++)if(util_ndsp_buffer[0][i].data_vaddr)reclaim(util_ndsp_buffer[0][i].data_vaddr);
+ assert(frees==513);
+ puts("PASS: null frees, 512 speaker slots, full queue and completed buffer reuse");
+
+ AVStream streams[260];Params audio={1},other={0};fmt.nb_streams=260;
+ for(int i=0;i<260;i++){
+  streams[i]=(AVStream){(i==0 || i==2)?&other:&audio,17};fmt.streams[i]=&streams[i];
+ }
+ for(int pass=0;pass<3;pass++){
+  DecoderDemux_select_audio(0,pass==2?UINT8_MAX:pass);
+  for(int i=0;i<260;i++){
+   int want=(i==0 || i==2)?17:((pass<2 && i==1+2*pass)?AVDISCARD_DEFAULT:AVDISCARD_ALL);
+   assert(streams[i].discard==want);
+  }
+ }
+ puts("PASS: audio track filtering, reselection and mute preserve non-audio streams");
+
+ // A delayed GPU draw must not turn an empty ring into three queued frames,
+ // even when a new seek uses the same slot numbers in both eyes.
+ for(unsigned i=0;i<4;i++){
+  uint8_t next=(i+1)%4, released[2]={next,next}, image[2]={i,i};
+  for(int eye=0;eye<2;eye++){
+   vid_player.next_draw_index[eye]=i;
+   vid_player.next_store_index[eye]=next;
+   vid_player.video_buffer_pts[i][eye]=345;
+  }
+  unsigned old=vid_player.texture_generation;
+  Vid_reset_texture_queue(true);
+  vid_player.seek_first_frame_pending=true;
+  assert(!Vid_commit_texture_draw(old,released,image));
+  for(int eye=0;eye<2;eye++){
+   assert(!Vid_texture_depth(eye) && image[eye]==(i+3)%4 && vid_player.video_buffer_pts[i][eye]==-1);
+   vid_player.next_store_index[eye]=next;
+  }
+  assert(!Vid_commit_texture_draw(old,released,image));
+  assert(vid_player.seek_first_frame_pending && Vid_texture_depth(0)==1);
+  assert(Vid_commit_texture_draw(vid_player.texture_generation,released,image));
+  assert(!vid_player.seek_first_frame_pending && !Vid_texture_depth(0) && !Vid_texture_depth(1));
+  old=vid_player.texture_generation;
+  Vid_reset_texture_queue(false);
+  assert(!Vid_commit_texture_draw(old,released,image) && !Vid_texture_depth(0) && image[0]==3);
+ }
+ puts("PASS: delayed draw after seek/close, both eyes, wraparound and paused preview");
+ vid_player.num_of_video_tracks=1;
+ for(int i=0;i<4;i++)for(int j=0;j<4;j++){
+  vid_player.next_draw_index[0]=i;vid_player.next_store_index[0]=(i+j)%4;
+  assert(Vid_texture_depth(0)==j && vid_decode_has_pending_video()==(j!=0));
+ }
+ vid_player.next_draw_index[0]=vid_player.next_store_index[0]=0;
+ sw_count=1;assert(vid_decode_has_pending_video());vid_player.sub_state=1;
+ assert(!vid_decode_has_pending_video());hw=1;assert(vid_decode_has_pending_video());
+ hw=0;vid_player.convert_frame_in_flight=true;assert(vid_decode_has_pending_video());
+ assert(!Vid_audio_low());vid_player.num_of_audio_tracks=1;
+ vid_player.audio_info[0].sample_rate=48000;vid_player.audio_info[0].ch=6;
+ speaker_bytes=96000;assert(Vid_audio_low());speaker_bytes++;assert(!Vid_audio_low());
+ vid_player.audio_info[0].ch=1;speaker_bytes=48000;assert(Vid_audio_low());speaker_bytes++;assert(!Vid_audio_low());
+ puts("PASS: wraparound, raw/in-flight/texture visibility and 500 ms audio threshold");
+
+ assert(!vid_decode_wait_for_capacity(0,100) && vid_decode_wait_for_capacity(1,100));
+ vid_player.state=PLAYER_STATE_SEEKING;
+ assert(!vid_decode_wait_for_capacity(1,100) && vid_decode_wait_for_capacity(2,100));
+ space=100;assert(!vid_decode_wait_for_capacity(63,100) && vid_decode_wait_for_capacity(64,100));
+ vid_player.thread_run=true;vid_raw_released();
+ assert(vid_player.decode_thread_command_queue.receive_wait_event);
+ assert(vid_video_wait_for_space() && waits==1);
+ urgent=DECODE_VIDEO_THREAD_CLEAR_CACHE_REQUEST;assert(!vid_video_wait_for_space());
+ urgent=DECODE_VIDEO_THREAD_ABORT_REQUEST;assert(!vid_video_wait_for_space() && waits==1);
+ puts("PASS: low-memory seek progress, full queue wake, clear and abort priority");
+}
+'''
+with tempfile.TemporaryDirectory(prefix="topos-flow-") as td:
+    f = Path(td) / "flow.c"
+    exe = f.with_suffix(".exe")
+    f.write_text(code, encoding="utf8")
+    subprocess.run(["gcc", "-O2", "-std=c11", "-Wall", "-Wextra", "-Werror", str(f), "-o", str(exe)], check=True)
+    subprocess.run([str(exe)], check=True, timeout=10)

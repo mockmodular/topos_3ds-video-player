@@ -21,6 +21,9 @@ struct AVFormatContext* DecoderDemux_format_context(uint8_t session);
 uint8_t DecoderDemux_audio_stream_num(uint8_t session, uint8_t audio_index);
 uint8_t DecoderDemux_video_stream_num(uint8_t session, uint8_t video_index);
 
+/** After selecting the playable track, before starting the reader. UINT8_MAX disables audio. */
+void DecoderDemux_select_audio(uint8_t session, uint8_t track);
+
 void DecoderDemux_clear_cache_packet(uint8_t session);
 uint16_t DecoderDemux_get_available_packet_num(uint8_t session);
 uint32_t DecoderDemux_read_packet(uint8_t session);

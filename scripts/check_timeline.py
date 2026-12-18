@@ -31,7 +31,8 @@ static struct {
 static bool s_seek_audio_cut_pending;
 static uint16_t s_seek_late_audio_chunks;
 static double head;
-static unsigned queued_frames, drops, waits, missed;
+static unsigned queued_frames, drops, waits, missed, released;
+static void vid_raw_released(void){released++;}
 #define Util_decoder_video_peek_image_pos(p,i,s) (isfinite(head)?(*(p)=head,0):1)
 #define Util_decoder_mvd_peek_image_pos(p,s) Util_decoder_video_peek_image_pos(p,0,s)
 #define Util_decoder_mvd_get_available_raw_image_num(s) queued_frames
@@ -75,7 +76,7 @@ int main(void) {
         vid_player.seek_demux_target_ms=12000;
         vid_player.video_frametime[0]=40;
         vid_player.video_drain_state=0;
-        drops=waits=0;
+        drops=waits=released=0;
         head=9920;
         assert(!vid_convert_seek_filter(&sk,0,1) && waits==1 && drops==0);
         // Another decoded frame arrived between counting frames and observing drain.
@@ -83,7 +84,7 @@ int main(void) {
         assert(!vid_convert_seek_filter(&sk,0,1) && drops==1);
         head=9960; queued_frames=1;
         assert(vid_convert_seek_filter(&sk,0,1) && sk.reached_unreported);
-        assert(drops==1 && vid_player.seek_demux_target_ms==12000);
+        assert(drops==1 && released==1 && vid_player.seek_demux_target_ms==12000);
         s_seek_audio_cut_pending=true;
         double cut;
         assert(!vid_decode_seek_filter_audio(11940,1152,48000,&cut));

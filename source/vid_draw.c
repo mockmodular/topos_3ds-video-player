@@ -46,14 +46,14 @@ void Vid_main(void)
 	if (config.is_night)
 		back_color = DEF_DRAW_BLACK;
 
+	// Validate this snapshot again after waiting for the previous GPU draw.
+	uint32_t generation = __atomic_load_n(&vid_player.texture_generation, __ATOMIC_ACQUIRE);
 	//Assign previous frame index first.
 	for(uint32_t i = 0; i < EYE_MAX; i++)
 	{
-		released_draw_index[i] = vid_player.next_draw_index[i];
-		if(vid_player.next_draw_index[i] > 0)
-			image_index[i] = (vid_player.next_draw_index[i] - 1);
-		else
-			image_index[i] = (VIDEO_BUFFERS - 1);
+		uint8_t draw = __atomic_load_n(&vid_player.next_draw_index[i], __ATOMIC_RELAXED);
+		released_draw_index[i] = draw;
+		image_index[i] = draw ? (uint8_t)(draw - 1) : (VIDEO_BUFFERS - 1);
 	}
 
 	if(vid_player.state == PLAYER_STATE_PLAYING && vid_player.num_of_video_tracks > 0)
@@ -65,20 +65,13 @@ void Vid_main(void)
 		//Check for buffer health.
 		for(uint8_t i = 0; i < vid_player.num_of_video_tracks; i++)
 		{
-			if(vid_player.next_draw_index[i] <= vid_player.next_store_index[i])
-				buffer_health[i] = (vid_player.next_store_index[i] - vid_player.next_draw_index[i]);
-			else
-				buffer_health[i] = ((VIDEO_BUFFERS - vid_player.next_draw_index[i]) + vid_player.next_store_index[i]);
+			buffer_health[i] = Vid_texture_depth(i);
 
 			if(!is_at_least_1_buffer_full)
 				is_at_least_1_buffer_full = (buffer_health[i] >= (VIDEO_BUFFERS - 1));
 			if(!is_at_least_1_buffer_empty)
 				is_at_least_1_buffer_empty = (buffer_health[i] == 0);
 		}
-
-		/* next_store_index was loaded above: order the reads of the published
-		 * slots' texture/PTS after it. Pairs with the convert thread's release. */
-		__atomic_thread_fence(__ATOMIC_ACQUIRE);
 
 		for(uint8_t i = 0; i < vid_player.num_of_video_tracks; i++)
 		{
@@ -113,9 +106,9 @@ void Vid_main(void)
 						 * 的音频时钟，见 Vid_update_video_delay；同步时为 0。 */
 
 						// Update buffer index.
-						image_index[i] = vid_player.next_draw_index[i];
+						image_index[i] = released_draw_index[i];
 
-						if((vid_player.next_draw_index[i] + 1) < VIDEO_BUFFERS)
+						if((released_draw_index[i] + 1) < VIDEO_BUFFERS)
 							released_draw_index[i]++;
 						else
 							released_draw_index[i] = 0;
@@ -128,7 +121,6 @@ void Vid_main(void)
 						}
 
 						Draw_set_refresh_needed(true);
-						vid_player.seek_first_frame_pending = false;
 						vid_player.vps_cache[i]++;
 						vid_player.last_video_frame_updated_ts[i] = current_ts;
 
@@ -204,16 +196,12 @@ void Vid_main(void)
 
 		/* Seek while paused: show the frame at the new position once and stay paused. It was going to
 		 * be the first frame after resuming; now the one after it is. */
-		if(vid_player.state == PLAYER_STATE_PAUSE && vid_player.seek_first_frame_pending
-		&& vid_player.num_of_video_tracks == 1 && vid_player.next_draw_index[EYE_LEFT] != vid_player.next_store_index[EYE_LEFT])
+		if(vid_player.state == PLAYER_STATE_PAUSE && __atomic_load_n(&vid_player.seek_first_frame_pending, __ATOMIC_ACQUIRE)
+		&& vid_player.num_of_video_tracks == 1 && Vid_texture_depth(EYE_LEFT) > 0)
 		{
-			//Pairs with the convert thread's release (slot contents before next_store_index).
-			__atomic_thread_fence(__ATOMIC_ACQUIRE);
-
-			vid_player.seek_first_frame_pending = false;
 			for(uint32_t i = 0; i < EYE_MAX; i++)//One track: both eyes use the same slot.
 			{
-				image_index[i] = vid_player.next_draw_index[EYE_LEFT];
+				image_index[i] = __atomic_load_n(&vid_player.next_draw_index[EYE_LEFT], __ATOMIC_RELAXED);
 				released_draw_index[i] = ((image_index[i] + 1) < VIDEO_BUFFERS) ? (image_index[i] + 1) : 0;
 			}
 			//The delay computed above was for the frame shown just now.
@@ -323,19 +311,7 @@ void Vid_main(void)
 
 		/* FrameBegin waits for the previous GPU draw before its old slots
 		 * become writable. Publish both eyes before waking conversion. */
-		bool released_texture = false;
-
-		//Pairs with the convert thread's acquire before it reuses a released slot.
-		__atomic_thread_fence(__ATOMIC_RELEASE);
-		for(uint8_t i = 0; i < EYE_MAX; i++)
-		{
-			if(released_draw_index[i] != vid_player.next_draw_index[i])
-			{
-				vid_player.next_draw_index[i] = released_draw_index[i];
-				released_texture = true;
-			}
-		}
-		if(released_texture)
+		if(Vid_commit_texture_draw(generation, released_draw_index, image_index))
 			LightEvent_Signal(&vid_player.convert_wakeup_event);
 
 		if(config.is_top_lcd_on)

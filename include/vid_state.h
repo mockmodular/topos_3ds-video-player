@@ -59,7 +59,7 @@
 #define VID_SEEK_MAX_LATE_AUDIO_CHUNKS				(uint16_t)(1000)
 
 #define RAM_TO_KEEP_BASE							(uint32_t)(1000 * 1000 * 6)
-/* BUFFERING 结束条件：解码器里已积存的 raw 帧数 ≥ 此值（与转码线程里「攒够再播」一致）；buffering 进度条也按该值归一化。 */
+/* BUFFERING 结束条件：原始帧和待显示纹理的总数 ≥ 此值（与转码线程里「攒够再播」一致）；buffering 进度条也按该值归一化。 */
 #define VID_FIXED_RESTART_PLAYBACK_THRESHOLD		(uint16_t)(24)
 
 //#define NUM_OF_THREADS_MIN							(uint8_t)(1)
@@ -182,6 +182,7 @@ typedef enum
 
 	DECODE_VIDEO_THREAD_FINISHED_COPYING_PACKET_NOTIFICATION,
 	DECODE_VIDEO_THREAD_FINISHED_ABORTING_NOTIFICATION,
+	DECODE_VIDEO_THREAD_OUTPUT_FAILED_NOTIFICATION,
 
 	CONVERT_THREAD_OUT_OF_BUFFER_NOTIFICATION,
 	CONVERT_THREAD_FINISHED_BUFFERING_NOTIFICATION,
@@ -359,6 +360,9 @@ typedef struct
 	uint8_t num_of_video_tracks;
 	double next_vfps_update;
 	double buffer_progress;
+	// Reset and draw publication must agree on the same playback/seek cycle.
+	LightLock texture_index_lock;
+	uint32_t texture_generation;
 	uint8_t next_store_index[EYE_MAX];
 	uint8_t next_draw_index[EYE_MAX];
 	/* Convert thread: true from just before it takes a decoded frame until that

@@ -96,6 +96,10 @@ CFLAGS			+=	-DDEF_NO_LOG=1
 CFLAGS			+=	-Wno-unused-but-set-variable -Wno-unused-variable
 endif
 
+# Set MVD_COPY=1 with a separate BUILD directory for on-device A/B testing.
+MVD_COPY ?= 0
+CFLAGS += -DTOPOS_MVD_COPY=$(MVD_COPY)
+
 ASFLAGS		:= $(ARCH)
 LDFLAGS		= -pipe -specs=3dsx.specs $(ARCH) -Wl,-Map,$(notdir $*.map) -z noexecstack
 

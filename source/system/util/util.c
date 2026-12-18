@@ -378,6 +378,8 @@ void* __wrap_realloc(void* ptr, size_t size)
 
 void __wrap_free(void* ptr)
 {
+	if(!ptr)
+		return;
 	if(IS_LINEAR_RAM(ptr))
 		linearFree(ptr);
 	else
@@ -390,6 +392,8 @@ void __wrap_free(void* ptr)
 
 void __wrap__free_r(struct _reent* r, void* ptr)
 {
+	if(!ptr)
+		return;
 	if(IS_LINEAR_RAM(ptr))
 		linearFree(ptr);
 	else

@@ -34,11 +34,11 @@ static bool util_video_decoder_packet_ready[DEF_DECODER_MAX_SESSIONS][DEF_DECODE
 static bool util_video_decoder_draining[DEF_DECODER_MAX_SESSIONS][DEF_DECODER_MAX_VIDEO_TRACKS] = { 0, };
 /* Seeking: frames that end at or before this time (ms) will not be shown (< 0: off). */
 static double util_video_decoder_skip_before_ms[DEF_DECODER_MAX_SESSIONS][DEF_DECODER_MAX_VIDEO_TRACKS] = { 0, };
+// Single producer and consumer. Publish slot contents and reclamation via the count.
 static uint16_t util_video_decoder_available_raw_image[DEF_DECODER_MAX_SESSIONS][DEF_DECODER_MAX_VIDEO_TRACKS] = { 0, };
 static uint16_t util_video_decoder_raw_image_ready_index[DEF_DECODER_MAX_SESSIONS][DEF_DECODER_MAX_VIDEO_TRACKS] = { 0, };
 static uint16_t util_video_decoder_raw_image_current_index[DEF_DECODER_MAX_SESSIONS][DEF_DECODER_MAX_VIDEO_TRACKS] = { 0, };
 static uint16_t util_video_decoder_max_raw_image[DEF_DECODER_MAX_SESSIONS][DEF_DECODER_MAX_VIDEO_TRACKS] = { 0, };
-static LightLock util_video_decoder_raw_image_mutex[DEF_DECODER_MAX_SESSIONS][DEF_DECODER_MAX_VIDEO_TRACKS] = { 0, };
 static AVPacket* util_video_decoder_packet[DEF_DECODER_MAX_SESSIONS][DEF_DECODER_MAX_VIDEO_TRACKS] = { 0, };
 static AVPacket* util_video_decoder_cache_packet[DEF_DECODER_MAX_SESSIONS][DEF_DECODER_MAX_VIDEO_TRACKS] = { 0, };
 static AVFrame* util_video_decoder_raw_image[DEF_DECODER_MAX_SESSIONS][DEF_DECODER_MAX_VIDEO_TRACKS][DEF_DECODER_MAX_RAW_IMAGE] = { 0, };
@@ -387,7 +387,7 @@ uint32_t DecoderVideoSoft_init(uint8_t low_resolution, uint8_t num_of_video_trac
 	{
 		util_video_decoder_raw_image_current_index[session][i] = 0;
 		util_video_decoder_raw_image_ready_index[session][i] = 0;
-		util_video_decoder_available_raw_image[session][i] = 0;
+		__atomic_store_n(&util_video_decoder_available_raw_image[session][i], 0, __ATOMIC_RELEASE);
 		util_video_decoder_max_raw_image[session][i] = 0;
 	}
 
@@ -463,7 +463,6 @@ uint32_t DecoderVideoSoft_init(uint8_t low_resolution, uint8_t num_of_video_trac
 			goto ffmpeg_api_failed;
 		}
 
-		LightLock_Init(&util_video_decoder_raw_image_mutex[session][i]);
 
 		util_video_decoder_max_raw_image[session][i] = DEF_DECODER_MAX_RAW_IMAGE;
 		util_video_decoder_changeable_buffer_size[session][i] = true;
@@ -761,7 +760,7 @@ uint32_t DecoderVideoSoft_decode(uint8_t packet_index, uint8_t session)
 	util_video_decoder_changeable_buffer_size[session][packet_index] = false;
 	/* Compare with the active ring size: slots wrap at max_raw_image, so a
 	 * smaller ring would otherwise overwrite frames not yet consumed. */
-	if(util_video_decoder_available_raw_image[session][packet_index] >= util_video_decoder_max_raw_image[session][packet_index])
+	if(__atomic_load_n(&util_video_decoder_available_raw_image[session][packet_index], __ATOMIC_ACQUIRE) >= util_video_decoder_max_raw_image[session][packet_index])
 	{
 		//DEF_LOG_STRING("Queues are full!!!!!");
 		goto try_again;
@@ -812,9 +811,7 @@ uint32_t DecoderVideoSoft_decode(uint8_t packet_index, uint8_t session)
 	else
 		util_video_decoder_raw_image_current_index[session][packet_index] = 0;
 
-	LightLock_Lock(&util_video_decoder_raw_image_mutex[session][packet_index]);
-	util_video_decoder_available_raw_image[session][packet_index]++;
-	LightLock_Unlock(&util_video_decoder_raw_image_mutex[session][packet_index]);
+	__atomic_add_fetch(&util_video_decoder_available_raw_image[session][packet_index], 1, __ATOMIC_RELEASE);
 
 	if(send_ffmpeg_result == AVERROR(EAGAIN))
 		goto try_again_with_output;
@@ -886,7 +883,7 @@ uint32_t DecoderVideoSoft_drain(uint8_t packet_index, uint8_t session)
 		return result;
 	}
 
-	if(util_video_decoder_available_raw_image[session][packet_index] >= util_video_decoder_max_raw_image[session][packet_index])
+	if(__atomic_load_n(&util_video_decoder_available_raw_image[session][packet_index], __ATOMIC_ACQUIRE) >= util_video_decoder_max_raw_image[session][packet_index])
 		return DEF_ERR_TRY_AGAIN;
 
 	if(!util_video_decoder_draining[session][packet_index])
@@ -926,9 +923,7 @@ uint32_t DecoderVideoSoft_drain(uint8_t packet_index, uint8_t session)
 	else
 		util_video_decoder_raw_image_current_index[session][packet_index] = 0;
 
-	LightLock_Lock(&util_video_decoder_raw_image_mutex[session][packet_index]);
-	util_video_decoder_available_raw_image[session][packet_index]++;
-	LightLock_Unlock(&util_video_decoder_raw_image_mutex[session][packet_index]);
+	__atomic_add_fetch(&util_video_decoder_available_raw_image[session][packet_index], 1, __ATOMIC_RELEASE);
 
 	return DEF_SUCCESS;
 }
@@ -944,7 +939,7 @@ void DecoderVideoSoft_clear_raw_image(uint8_t packet_index, uint8_t session)
 	for(uint16_t k = 0; k < util_video_decoder_max_raw_image[session][packet_index]; k++)
 		av_frame_free(&util_video_decoder_raw_image[session][packet_index][k]);
 
-	util_video_decoder_available_raw_image[session][packet_index] = 0;
+	__atomic_store_n(&util_video_decoder_available_raw_image[session][packet_index], 0, __ATOMIC_RELEASE);
 	util_video_decoder_raw_image_ready_index[session][packet_index] = 0;
 	util_video_decoder_raw_image_current_index[session][packet_index] = 0;
 }
@@ -957,7 +952,7 @@ uint16_t DecoderVideoSoft_get_available_raw_image_num(uint8_t packet_index, uint
 	if(!DecoderDemux_is_opened(session) || !util_video_decoder_init[session][packet_index])
 		return 0;
 	else
-		return util_video_decoder_available_raw_image[session][packet_index];
+		return __atomic_load_n(&util_video_decoder_available_raw_image[session][packet_index], __ATOMIC_ACQUIRE);
 }
 
 uint32_t DecoderVideoSoft_get_image_ref(AVFrame* frame, double* current_pos, uint32_t width, uint32_t height, uint8_t packet_index, uint8_t session)
@@ -970,7 +965,7 @@ uint32_t DecoderVideoSoft_get_image_ref(AVFrame* frame, double* current_pos, uin
 		return DEF_ERR_INVALID_ARG;
 	if(!DecoderDemux_is_opened(session) || !util_video_decoder_init[session][packet_index])
 		return DEF_ERR_NOT_INITIALIZED;
-	if(!util_video_decoder_available_raw_image[session][packet_index])
+	if(!__atomic_load_n(&util_video_decoder_available_raw_image[session][packet_index], __ATOMIC_ACQUIRE))
 		return DEF_ERR_TRY_AGAIN;
 
 	buffer_num = util_video_decoder_raw_image_ready_index[session][packet_index];
@@ -1007,9 +1002,7 @@ uint32_t DecoderVideoSoft_get_image_ref(AVFrame* frame, double* current_pos, uin
 	av_frame_free(&util_video_decoder_raw_image[session][packet_index][buffer_num]);
 	util_video_decoder_raw_image_ready_index[session][packet_index] =
 		(buffer_num + 1 < util_video_decoder_max_raw_image[session][packet_index]) ? buffer_num + 1 : 0;
-	LightLock_Lock(&util_video_decoder_raw_image_mutex[session][packet_index]);
-	util_video_decoder_available_raw_image[session][packet_index]--;
-	LightLock_Unlock(&util_video_decoder_raw_image_mutex[session][packet_index]);
+	__atomic_sub_fetch(&util_video_decoder_available_raw_image[session][packet_index], 1, __ATOMIC_RELEASE);
 	return DEF_SUCCESS;
 }
 
@@ -1038,7 +1031,7 @@ uint32_t DecoderVideoSoft_get_image(uint8_t** raw_data, double* current_pos, uin
 	if(!DecoderDemux_is_opened(session) || !util_video_decoder_init[session][packet_index])
 		goto not_inited;
 
-	if(util_video_decoder_available_raw_image[session][packet_index] == 0)
+	if(__atomic_load_n(&util_video_decoder_available_raw_image[session][packet_index], __ATOMIC_ACQUIRE) == 0)
 	{
 		//DEF_LOG_STRING("No packets are available!!!!!");
 		goto try_again;
@@ -1137,9 +1130,7 @@ uint32_t DecoderVideoSoft_get_image(uint8_t** raw_data, double* current_pos, uin
 	else
 		util_video_decoder_raw_image_ready_index[session][packet_index] = 0;
 
-	LightLock_Lock(&util_video_decoder_raw_image_mutex[session][packet_index]);
-	util_video_decoder_available_raw_image[session][packet_index]--;
-	LightLock_Unlock(&util_video_decoder_raw_image_mutex[session][packet_index]);
+	__atomic_sub_fetch(&util_video_decoder_available_raw_image[session][packet_index], 1, __ATOMIC_RELEASE);
 	return DEF_SUCCESS;
 
 	invalid_arg:
@@ -1163,7 +1154,7 @@ uint32_t DecoderVideoSoft_peek_image_pos(double* current_pos, uint8_t packet_ind
 		return DEF_ERR_INVALID_ARG;
 	if(!DecoderDemux_is_opened(session) || !util_video_decoder_init[session][packet_index])
 		return DEF_ERR_NOT_INITIALIZED;
-	if(util_video_decoder_available_raw_image[session][packet_index] == 0)
+	if(__atomic_load_n(&util_video_decoder_available_raw_image[session][packet_index], __ATOMIC_ACQUIRE) == 0)
 		return DEF_ERR_TRY_AGAIN;
 
 	frame = util_video_decoder_raw_image[session][packet_index][util_video_decoder_raw_image_ready_index[session][packet_index]];
@@ -1183,7 +1174,7 @@ void DecoderVideoSoft_skip_image(double* current_pos, uint8_t packet_index, uint
 	if(!DecoderDemux_is_opened(session) || !util_video_decoder_init[session][packet_index])
 		return;
 
-	if(util_video_decoder_available_raw_image[session][packet_index] == 0)
+	if(__atomic_load_n(&util_video_decoder_available_raw_image[session][packet_index], __ATOMIC_ACQUIRE) == 0)
 		return;
 
 	*current_pos = 0;
@@ -1198,9 +1189,7 @@ void DecoderVideoSoft_skip_image(double* current_pos, uint8_t packet_index, uint
 	else
 		util_video_decoder_raw_image_ready_index[session][packet_index] = 0;
 
-	LightLock_Lock(&util_video_decoder_raw_image_mutex[session][packet_index]);
-	util_video_decoder_available_raw_image[session][packet_index]--;
-	LightLock_Unlock(&util_video_decoder_raw_image_mutex[session][packet_index]);
+	__atomic_sub_fetch(&util_video_decoder_available_raw_image[session][packet_index], 1, __ATOMIC_RELEASE);
 }
 
 void DecoderVideoSoft_exit(uint8_t session)
@@ -1216,7 +1205,7 @@ void DecoderVideoSoft_exit(uint8_t session)
 			avcodec_free_context(&util_video_decoder_context[session][i]);
 			av_packet_free(&util_video_decoder_packet[session][i]);
 			av_packet_free(&util_video_decoder_cache_packet[session][i]);
-			util_video_decoder_available_raw_image[session][i] = 0;
+			__atomic_store_n(&util_video_decoder_available_raw_image[session][i], 0, __ATOMIC_RELEASE);
 			util_video_decoder_raw_image_ready_index[session][i] = 0;
 			util_video_decoder_raw_image_current_index[session][i] = 0;
 			for(uint16_t k = 0; k < util_video_decoder_max_raw_image[session][i]; k++)

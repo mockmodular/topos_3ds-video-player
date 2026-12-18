@@ -150,9 +150,12 @@ uint32_t Util_speaker_add_buffer(uint8_t play_ch, const uint8_t* buffer, uint32_
 	{
 		if(util_ndsp_buffer[play_ch][i].status == NDSP_WBUF_FREE || util_ndsp_buffer[play_ch][i].status == NDSP_WBUF_DONE)
 		{
-			//Free unused data if exist.
-			free(util_ndsp_buffer[play_ch][i].data_vaddr);
-			util_ndsp_buffer[play_ch][i].data_vaddr = NULL;
+			// Reclaim all completed buffers, but leave empty slots untouched.
+			if(util_ndsp_buffer[play_ch][i].data_vaddr)
+			{
+				free(util_ndsp_buffer[play_ch][i].data_vaddr);
+				util_ndsp_buffer[play_ch][i].data_vaddr = NULL;
+			}
 
 			if(free_queue == UINT32_MAX)
 				free_queue = i;

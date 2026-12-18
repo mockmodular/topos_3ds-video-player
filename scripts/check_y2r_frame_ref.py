@@ -102,14 +102,11 @@ int av_image_fill_arrays(uint8_t* data[4], int stride[4], const uint8_t* src, en
 static bool util_video_decoder_init[2][2];
 static uint16_t util_video_decoder_available_raw_image[2][2], util_video_decoder_raw_image_ready_index[2][2];
 static uint16_t util_video_decoder_max_raw_image[2][2];
-static int util_video_decoder_raw_image_mutex[2][2];
 static AVFrame* util_video_decoder_raw_image[2][2][128];
 static AVStream stream; static AVStream* streams[]={&stream}; static AVFormatContext format;
 static bool DecoderDemux_is_opened(uint8_t s) { (void)s; return true; }
 static AVFormatContext* DecoderDemux_format_context(uint8_t s) { (void)s; return &format; }
 static unsigned DecoderDemux_video_stream_num(uint8_t s,uint8_t t) { (void)s;(void)t;return 0; }
-static void LightLock_Lock(int* lock) { (void)lock; }
-static void LightLock_Unlock(int* lock) { (void)lock; }
 static bool util_y2r_init=true, busy;
 static int calls, fail_at, starts, closed, events, flushes, stops, stop_failures, mode, polls;
 static int eye_width, image_height, input_width, input_height;

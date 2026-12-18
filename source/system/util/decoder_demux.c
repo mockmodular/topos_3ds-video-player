@@ -193,6 +193,22 @@ uint8_t DecoderDemux_video_stream_num(uint8_t session, uint8_t video_index)
 	return dd_video_stream_num[session][video_index];
 }
 
+void DecoderDemux_select_audio(uint8_t session, uint8_t track)
+{
+	if(!DecoderDemux_is_opened(session))
+		return;
+
+	AVFormatContext* fmt = dd_format_context[session];
+	uint8_t selected = DecoderDemux_audio_stream_num(session, track);
+	for(unsigned i = 0; i < fmt->nb_streams; i++)
+	{
+		AVStream* stream = fmt->streams[i];
+		if(stream->codecpar->codec_type == AVMEDIA_TYPE_AUDIO)
+			stream->discard = (selected != UINT8_MAX && i == selected) ? AVDISCARD_DEFAULT : AVDISCARD_ALL;
+	}
+	// DecoderDemux_read_packet also drops discarded packets already queued by probing.
+}
+
 void DecoderDemux_clear_cache_packet(uint8_t session)
 {
 	if(session >= DEF_DECODER_MAX_SESSIONS)

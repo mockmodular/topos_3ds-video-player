@@ -301,7 +301,7 @@ uint32_t Util_decoder_video_get_image_ref(struct AVFrame* frame, double* current
 /**
  * @brief Get raw image.
  * Call it after calling Util_decoder_mvd_decode().
- * @param raw_data (out) Pointer for raw image (RGB565LE), the pointer will be allocated inside of function.
+ * @param raw_data (out) Empty destination. Takes ownership of the ABGR32 pixels on success. Release with free().
  * @param current_pos (out) Current video pos (in ms).
  * @param width (in) Image width.
  * @param height (in) Image height.

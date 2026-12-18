@@ -217,7 +217,7 @@ void Vid_init_media_data(void)
 	vid_player.seek_demux_pos_ms = 0;
 	vid_player.seek_retry_count = 0;
 	vid_player.seek_video_progress = 0;
-	vid_player.seek_first_frame_pending = false;
+	__atomic_store_n(&vid_player.seek_first_frame_pending, false, __ATOMIC_RELEASE);
 	vid_player.seek_request_deferred = false;
 	vid_player.seek_exec_epoch_start_ms = 0;
 }
@@ -230,11 +230,10 @@ void Vid_init_video_data(void)
 	vid_player.next_vfps_update = (current_ts + 1000);
 	vid_player.buffer_progress = 0;
 	vid_player.is_sbs_3d = false;
+	Vid_reset_texture_queue(false);
 
 	for(uint32_t i = 0; i < EYE_MAX; i++)
 	{
-		vid_player.next_store_index[i] = 0;
-		vid_player.next_draw_index[i] = 0;
 		vid_player.vps[i] = 0;
 		vid_player.vps_cache[i] = 0;
 		vid_player.next_frame_update_time[i] = current_ts;
@@ -243,8 +242,6 @@ void Vid_init_video_data(void)
 		vid_player.video_y_offset[i] = 15;
 		vid_player.video_zoom[i] = 1;
 		vid_player.video_current_pos[i] = 0;
-		for(uint8_t b = 0; b < VIDEO_BUFFERS; b++)
-			vid_player.video_buffer_pts[b][i] = -1.0;
 		vid_player.video_info[i].width = 0;
 		vid_player.video_info[i].height = 0;
 		vid_player.video_info[i].codec_width = 0;
@@ -270,7 +267,7 @@ void Vid_init_video_data(void)
 	Util_sync_unlock(&vid_player.texture_init_free_lock);
 
 	vid_player.sbs_textures_ready = false;
-	vid_player.convert_frame_in_flight = false;
+	__atomic_store_n(&vid_player.convert_frame_in_flight, false, __ATOMIC_RELEASE);
 }
 
 void Vid_init_audio_data(void)
@@ -325,6 +322,7 @@ void Vid_init_thread(void* arg)
 
 	Sem_get_state(&state);
 
+	LightLock_Init(&vid_player.texture_index_lock);
 	Vid_init_variable();
 	Vid_exit_full_screen();
 
