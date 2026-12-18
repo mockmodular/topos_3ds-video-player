@@ -189,11 +189,14 @@ static uint32_t Sem_persist_fake_model_to_disk(void)
 	uint32_t result = DEF_ERR_OTHER;
 	Topos_md_bundle b = { 0, };
 
-	(void)Topos_md_read_bundle(&b);
-	DEF_LOG_RESULT_SMART(result, Topos_md_write_bundle(
-		b.sem_text ? b.sem_text : "", b.sem_len,
-		b.vid_text ? b.vid_text : "", b.vid_len,
-		sem_internal_state.fake_model), (result == DEF_SUCCESS), result);
+	result = Topos_md_read_bundle(&b);
+	if(result == DEF_SUCCESS)
+	{
+		DEF_LOG_RESULT_SMART(result, Topos_md_write_bundle(
+			b.sem_text ? b.sem_text : "", b.sem_len,
+			b.vid_text ? b.vid_text : "", b.vid_len,
+			sem_internal_state.fake_model), (result == DEF_SUCCESS), result);
+	}
 	Topos_md_bundle_free(&b);
 	return result;
 }
@@ -212,6 +215,7 @@ void Sem_set_fake_model(uint8_t fake_model)
 
 	Util_sync_lock(&sem_config_state_mutex, UINT64_MAX);
 
+	bool model_changed = (sem_internal_state.fake_model != fake_model);
 	sem_internal_state.fake_model = fake_model;
 	if(fake_model < DEF_SEM_MODEL_MAX)
 		sem_state.console_model = fake_model;
@@ -226,7 +230,9 @@ void Sem_set_fake_model(uint8_t fake_model)
 	Util_sync_unlock(&sem_config_state_mutex);
 
 	Draw_set_refresh_needed(true);
-	Sem_persist_fake_model_to_disk();
+	// Loading video settings also reapplies the model selected at boot.
+	if(model_changed)
+		Sem_persist_fake_model_to_disk();
 }
 
 void Sem_request_log_dump(void)
@@ -407,11 +413,14 @@ void Sem_exit(void)
 
 	{
 		Topos_md_bundle b = { 0, };
-		(void)Topos_md_read_bundle(&b);
-		DEF_LOG_RESULT_SMART(result, Topos_md_write_bundle(
-			data.buffer, data.length,
-			b.vid_text ? b.vid_text : "", b.vid_len,
-			sem_internal_state.fake_model), (result == DEF_SUCCESS), result);
+		result = Topos_md_read_bundle(&b);
+		if(result == DEF_SUCCESS)
+		{
+			DEF_LOG_RESULT_SMART(result, Topos_md_write_bundle(
+				data.buffer, data.length,
+				b.vid_text ? b.vid_text : "", b.vid_len,
+				sem_internal_state.fake_model), (result == DEF_SUCCESS), result);
+		}
 		Topos_md_bundle_free(&b);
 	}
 	Util_str_free(&data);

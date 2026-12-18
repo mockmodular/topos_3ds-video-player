@@ -373,11 +373,14 @@ uint32_t Vid_save_settings(void)
 
 	{
 		Topos_md_bundle b = { 0, };
-		(void)Topos_md_read_bundle(&b);
-		DEF_LOG_RESULT_SMART(result, Topos_md_write_bundle(
-			b.sem_text ? b.sem_text : "", b.sem_len,
-			data.buffer, data.length,
-			b.fake_model), (result == DEF_SUCCESS), result);
+		result = Topos_md_read_bundle(&b);
+		if(result == DEF_SUCCESS)
+		{
+			DEF_LOG_RESULT_SMART(result, Topos_md_write_bundle(
+				b.sem_text ? b.sem_text : "", b.sem_len,
+				data.buffer, data.length,
+				b.fake_model), (result == DEF_SUCCESS), result);
+		}
 		Topos_md_bundle_free(&b);
 	}
 

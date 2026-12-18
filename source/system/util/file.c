@@ -15,7 +15,7 @@
 #include "system/util/util.h"
 
 //Defines.
-//N/A.
+#define FS_RESULT_ALREADY_EXISTS 0xC82044BEu
 
 //Typedefs.
 //N/A.
@@ -27,6 +27,29 @@ static uint32_t Util_file_make_path(const char* file_name, const char* dir_path,
 //N/A.
 
 //Code.
+static uint32_t Util_file_ensure_directories(FS_Archive archive, uint16_t* path)
+{
+	// FSUSER_CreateDirectory only creates the last component. Use the private
+	// UTF-16 copy to create each parent before its children, skipping the root.
+	for(uint16_t* p = path; ; p++)
+	{
+		if(*p && *p != '/')
+			continue;
+
+		if(p != path && p[-1] != '/')
+		{
+			uint16_t separator = *p;
+			*p = 0;
+			uint32_t result = FSUSER_CreateDirectory(archive, fsMakePath(PATH_UTF16, path), FS_ATTRIBUTE_DIRECTORY);
+			*p = separator;
+			if(result != DEF_SUCCESS && result != FS_RESULT_ALREADY_EXISTS)
+				return result;
+		}
+		if(!*p)
+			return DEF_SUCCESS;
+	}
+}
+
 uint32_t Util_file_save_to_file(const char* file_name, const char* dir_path, const uint8_t* write_data, uint32_t size, bool delete_old_file)
 {
 	uint16_t* utf16_dir_path = NULL;
@@ -54,8 +77,8 @@ uint32_t Util_file_save_to_file(const char* file_name, const char* dir_path, con
 		goto nintendo_api_failed;
 	}
 
-	result = FSUSER_CreateDirectory(archive, fsMakePath(PATH_UTF16, utf16_dir_path), FS_ATTRIBUTE_DIRECTORY);
-	if(result != DEF_SUCCESS && result != 0xC82044BE)//0xC82044BE means directory already exist.
+	result = Util_file_ensure_directories(archive, utf16_dir_path);
+	if(result != DEF_SUCCESS)
 	{
 		DEF_LOG_RESULT(FSUSER_CreateDirectory, false, result);
 		goto nintendo_api_failed;
@@ -65,7 +88,7 @@ uint32_t Util_file_save_to_file(const char* file_name, const char* dir_path, con
 		FSUSER_DeleteFile(archive, fsMakePath(PATH_UTF16, utf16_path));
 
 	result = FSUSER_CreateFile(archive, fsMakePath(PATH_UTF16, utf16_path), FS_ATTRIBUTE_ARCHIVE, 0);
-	if (result != DEF_SUCCESS && result != 0xC82044BE)//0xC82044BE means file already exist.
+	if (result != DEF_SUCCESS && result != FS_RESULT_ALREADY_EXISTS)
 	{
 		DEF_LOG_RESULT(FSUSER_CreateFile, false, result);
 		goto nintendo_api_failed;
@@ -89,6 +112,8 @@ uint32_t Util_file_save_to_file(const char* file_name, const char* dir_path, con
 	}
 
 	result = FSFILE_Write(handle, &written_size, offset, write_data, size, FS_WRITE_FLUSH);
+	if(result == DEF_SUCCESS && written_size != size)
+		result = DEF_ERR_OTHER;
 	if (result != DEF_SUCCESS)
 	{
 		DEF_LOG_RESULT(FSFILE_Write, false, result);
@@ -114,8 +139,10 @@ uint32_t Util_file_save_to_file(const char* file_name, const char* dir_path, con
 	free(utf16_path);
 	utf16_dir_path = NULL;
 	utf16_path = NULL;
-	FSFILE_Close(handle);
-	FSUSER_CloseArchive(archive);
+	if(handle)
+		FSFILE_Close(handle);
+	if(archive)
+		FSUSER_CloseArchive(archive);
 	return result;
 }
 
@@ -148,7 +175,12 @@ uint32_t Util_file_load_from_file(const char* file_name, const char* dir_path, u
 	result = FSUSER_OpenFile(&handle, archive, fsMakePath(PATH_UTF16, utf16_path), FS_OPEN_READ, FS_ATTRIBUTE_ARCHIVE);
 	if (result != DEF_SUCCESS)
 	{
-		DEF_LOG_RESULT(FSUSER_OpenFile, false, result);
+		if(R_MODULE(result) == RM_FS && R_SUMMARY(result) == RS_NOTFOUND)
+			result = DEF_ERR_FILE_NOT_FOUND;
+		else
+		{
+			DEF_LOG_RESULT(FSUSER_OpenFile, false, result);
+		}
 		goto nintendo_api_failed;
 	}
 
@@ -159,13 +191,19 @@ uint32_t Util_file_load_from_file(const char* file_name, const char* dir_path, u
 		goto nintendo_api_failed;
 	}
 
-	max_read_size = (((file_size - read_offset) > (uint64_t)max_size) ? max_size : (file_size - read_offset));
+	if(read_offset < file_size)
+		max_read_size = (file_size - read_offset > max_size) ? max_size : (uint32_t)(file_size - read_offset);
 	free(*read_data);
 	*read_data = (uint8_t*)linearAlloc(max_read_size + 1);
 	if(!*read_data)
 		goto out_of_memory;
 
-	result = FSFILE_Read(handle, read_size, read_offset, *read_data, max_read_size);
+	*read_size = 0;
+	if(max_read_size)
+		result = FSFILE_Read(handle, read_size, read_offset, *read_data, max_read_size);
+	// A short read is not an empty settings file.
+	if(result == DEF_SUCCESS && *read_size != max_read_size)
+		result = DEF_ERR_OTHER;
 	if (result != DEF_SUCCESS)
 	{
 		DEF_LOG_RESULT(FSFILE_Read, false, result);
@@ -200,8 +238,10 @@ uint32_t Util_file_load_from_file(const char* file_name, const char* dir_path, u
 	free(*read_data);
 	utf16_path = NULL;
 	*read_data = NULL;
-	FSFILE_Close(handle);
-	FSUSER_CloseArchive(archive);
+	if(handle)
+		FSFILE_Close(handle);
+	if(archive)
+		FSUSER_CloseArchive(archive);
 	return result;
 }
 

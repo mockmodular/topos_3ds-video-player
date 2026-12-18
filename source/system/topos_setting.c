@@ -147,10 +147,10 @@ uint32_t Topos_md_read_bundle(Topos_md_bundle* out)
 	if(result != DEF_SUCCESS || !raw || rs == 0)
 	{
 		free(raw);
-		(void)Topos_md_write_bundle("", 0, "", 0, 255);
-		Topos_md_bundle_clear(out);
-		out->fake_model = 255;
-		return DEF_SUCCESS;
+		// A failed read must not reset an existing settings file.
+		if(result != DEF_SUCCESS && result != DEF_ERR_FILE_NOT_FOUND)
+			return result;
+		return Topos_md_write_bundle("", 0, "", 0, 255);
 	}
 
 	char* buf = malloc((size_t)rs + 1);
@@ -170,6 +170,13 @@ uint32_t Topos_md_read_bundle(Topos_md_bundle* out)
 	char* pf = strstr(buf, tag_fake);
 	char* ps = strstr(buf, tag_sem);
 	char* pv = strstr(buf, tag_vid);
+
+	// Reject reversed sections before converting the span to an unsigned length.
+	if(ps && pv && pv < ps + sizeof(tag_sem) - 1)
+	{
+		free(buf);
+		return DEF_ERR_OTHER;
+	}
 
 	if(pf)
 	{

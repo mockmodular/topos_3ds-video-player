@@ -1,7 +1,6 @@
 /* 应用壳：平台与服务初始化，每帧调用 Vid_main；无主菜单 UI（底屏为 vid_panel）。 */
 
 #include "system/menu.h"
-#include "system/topos_setting.h" /* DEF_TOPOS_SETTING_DIR */
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -13,7 +12,6 @@
 #include "system/util/cpu_usage.h"
 #include "system/util/err.h"
 #include "system/util/fake_pthread.h"
-#include "system/util/file.h"
 #include "system/util/hid.h"
 #include "system/util/log.h"
 #include "system/util/queue.h"
@@ -50,7 +48,6 @@ void Menu_set_must_exit_flag(bool flag)
 void Menu_init(void)
 {
 	bool is_3d = false;
-	uint8_t dummy = 0;
 	uint32_t sync_init_result = DEF_ERR_OTHER;
 	uint32_t queue_init_result = DEF_ERR_OTHER;
 	uint32_t watch_init_result = DEF_ERR_OTHER;
@@ -79,8 +76,6 @@ void Menu_init(void)
 	DEF_LOG_RESULT_SMART(result, cfguInit(), (result == DEF_SUCCESS), result);
 	DEF_LOG_RESULT_SMART(result, amInit(), (result == DEF_SUCCESS), result);
 	DEF_LOG_RESULT_SMART(result, APT_SetAppCpuTimeLimit(80), (result == DEF_SUCCESS), result);
-
-	Util_file_save_to_file(".", DEF_TOPOS_SETTING_DIR, &dummy, 1, true);
 
 	DEF_LOG_RESULT_SMART(result, Util_init(), (result == DEF_SUCCESS), result);
 

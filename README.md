@@ -107,7 +107,7 @@ The main settings page includes volume, audio track selection, UI mode and four 
 - **Video** — select the screen mode, texture filter, scaling and left/right eye order.
 - **Advanced** — configure hardware decoding, color conversion, model simulation, multithreading and audio/video playback.
 
-Settings persist in `/3ds/topos/topos_setting.txt` across reboots.
+On first launch, topos creates `/3ds/topos/topos_setting.txt` and any missing parent folders on the SD card. In Azahar, look for this file on the virtual SD card. Settings persist across reboots.
 
 #### System font
 
