@@ -14,6 +14,7 @@
 #include "libavformat/avformat.h"
 #include "libavutil/error.h"
 
+#include "vid_subtitle.h"
 #include "3ds.h"
 
 /* Wall-clock cap for avformat_seek_file / av_read_frame (FFmpeg interrupt_callback). */
@@ -24,6 +25,7 @@
 #define DEF_DEMUX_READ_PACKET_INTERRUPT_MS ((uint64_t)8000)
 #endif
 
+static bool dd_subtitles[DEF_DECODER_MAX_SESSIONS];
 static bool dd_opened_file[DEF_DECODER_MAX_SESSIONS] = { 0, };
 static volatile bool dd_io_abort[DEF_DECODER_MAX_SESSIONS] = { 0, };
 static uint8_t dd_audio_stream_num[DEF_DECODER_MAX_SESSIONS][DEF_DECODER_MAX_AUDIO_TRACKS] = { 0, };
@@ -147,6 +149,7 @@ uint32_t DecoderDemux_open(const char* path, uint8_t* num_of_audio_tracks, uint8
 
 	*num_of_audio_tracks = audio_index;
 	*num_of_video_tracks = video_index;
+	if(session == 0) dd_subtitles[session] = VidSub_filter(dd_format_context[session]);
 	dd_opened_file[session] = true;
 	dd_io_abort[session] = false;
 
@@ -294,6 +297,9 @@ uint32_t DecoderDemux_read_packet(uint8_t session)
 	fmt->interrupt_callback.callback = DecoderDemux_io_interrupt;
 	fmt->interrupt_callback.opaque = &intr_ctx;
 
+	if(session == 0 && dd_subtitles[session] != VidSub_reading())
+		dd_subtitles[session] = VidSub_filter(fmt);
+
 	while(true)
 	{
 		AVPacket* pkt = dd_cache_packet[session][dd_cache_packet_ready_index[session]];
@@ -303,8 +309,11 @@ uint32_t DecoderDemux_read_packet(uint8_t session)
 		/* Skip packets of streams the player does not use (cover art, extra video tracks;
 		 * avformat_open_input() queues cover art before the stream is set to discard). */
 		if(ffmpeg_result == 0 && pkt->stream_index >= 0 && (uint32_t)pkt->stream_index < fmt->nb_streams
-		&& fmt->streams[pkt->stream_index]->discard == AVDISCARD_ALL)
+		&& (fmt->streams[pkt->stream_index]->discard == AVDISCARD_ALL ||
+			(dd_subtitles[session] && fmt->streams[pkt->stream_index]->codecpar->codec_type == AVMEDIA_TYPE_SUBTITLE)))
 		{
+			if(dd_subtitles[session] && fmt->streams[pkt->stream_index]->discard != AVDISCARD_ALL)
+				VidSub_packet(fmt, pkt);
 			av_packet_unref(pkt);
 			continue;
 		}

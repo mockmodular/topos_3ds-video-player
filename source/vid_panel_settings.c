@@ -1,4 +1,5 @@
 #include "vid_panel_settings.h"
+#include "system/draw/draw.h"
 #include "vid_panel.h"
 #include "vid_panel_layout.h"
 #include "vid_panel_menu.h"
@@ -59,6 +60,7 @@ static const VpSettingRowDesc s_root_rows[] = {
         "track",
         4, {"3", "2", "1", "0"}, 0, 0
     },
+    { VP_SETTING_ROW_SUBMENU, VP_SETTING_ID_ENTER_SUBTITLES, "subtitles", 0, {""}, 0, 0 },
     {
         VP_SETTING_ROW_SUBMENU, VP_SETTING_ID_ENTER_CUSTOM,
         "custom",
@@ -79,6 +81,13 @@ static const VpSettingRowDesc s_root_rows[] = {
         "ui mod",
         2, {"off", "on"}, 0, 0
     },
+};
+
+static const VpSettingRowDesc s_sub_rows[] = {
+    { VP_SETTING_ROW_CHOICE, VP_SETTING_ID_SUB_ENABLE, "subtitles", 2, {"off", "on"}, 0, 0 },
+    { VP_SETTING_ROW_CHOICE, VP_SETTING_ID_SUB_PRIORITY, "priority", 2, {"internal", "external"}, 0, 0 },
+    { VP_SETTING_ROW_CHOICE, VP_SETTING_ID_SUB_LANGUAGE, "language", 2, {"<", ">"}, 0, 0 },
+    { VP_SETTING_ROW_SLIDER, VP_SETTING_ID_SUB_SIZE, "font size (px)", 0, {""}, 12, 24 },
 };
 
 static const VpSettingRowDesc s_custom_rows[] = {
@@ -180,6 +189,9 @@ static bool      s_slider_defer_disk_save = false;
 static const VpSettingRowDesc *current_rows(int *count_out)
 {
     switch (s_subpage) {
+        case VP_SUBPAGE_SUBTITLES:
+            *count_out = (int)(sizeof(s_sub_rows) / sizeof(s_sub_rows[0]));
+            return s_sub_rows;
         case VP_SUBPAGE_VIDEO:    *count_out = VIDEO_ROW_COUNT;    return s_video_rows;
         case VP_SUBPAGE_CUSTOM:   *count_out = CUSTOM_ROW_COUNT;   return s_custom_rows;
         case VP_SUBPAGE_ADVANCED: *count_out = ADVANCED_ROW_COUNT; return s_advanced_rows;
@@ -231,6 +243,10 @@ static int get_value(VpSettingId id)
 {
     Sem_config cfg = { 0, };
     switch (id) {
+        case VP_SETTING_ID_SUB_ENABLE: return vid_player.subtitles.enabled;
+        case VP_SETTING_ID_SUB_PRIORITY: return vid_player.subtitles.external;
+        case VP_SETTING_ID_SUB_SIZE: return vid_player.subtitles.pixels;
+        case VP_SETTING_ID_SUB_LANGUAGE: return -1;
         case VP_SETTING_ID_AUTO_DIM_5S:
             /* Custom UI: 0=on, 1=off */
             return vid_player.auto_dim_5s ? 0 : 1;
@@ -301,6 +317,24 @@ static void set_value(VpSettingId id, int v)
 {
     Sem_config cfg = { 0, };
     switch (id) {
+        case VP_SETTING_ID_SUB_ENABLE:
+        case VP_SETTING_ID_SUB_PRIORITY:
+        case VP_SETTING_ID_SUB_SIZE:
+        case VP_SETTING_ID_SUB_LANGUAGE: {
+            VidSubPrefs *prefs = &vid_player.subtitles;
+            if (id == VP_SETTING_ID_SUB_LANGUAGE)
+                VidSub_step(prefs, v ? 1 : -1);
+            else if (id == VP_SETTING_ID_SUB_SIZE)
+                prefs->pixels = (uint8_t)(v < 12 ? 12 : v > 24 ? 24 : v);
+            else {
+                if (id == VP_SETTING_ID_SUB_ENABLE) prefs->enabled = v != 0;
+                else prefs->external = v != 0;
+                VidSub_apply(*prefs, vid_player.media_current_pos);
+            }
+            Draw_set_refresh_needed(true);
+            if (!s_slider_defer_disk_save) Vid_save_settings();
+            break;
+        }
         case VP_SETTING_ID_AUTO_DIM_5S:
             vid_player.auto_dim_5s = (v == 0);
             Vid_save_settings();
@@ -468,7 +502,7 @@ int vid_panel_settings_slider_value_at_x(int px, int row)
         int rx = px - VP_SET_CTRL_X;
         if (rx < 0) rx = 0;
         if (rx > slider_w) rx = slider_w;
-        v = d->slider_min + rx * range / slider_w;
+        v = d->slider_min + (rx * range + (d->id == VP_SETTING_ID_SUB_SIZE ? slider_w / 2 : 0)) / slider_w;
         if (v < d->slider_min) v = d->slider_min;
         if (v > d->slider_max) v = d->slider_max;
     }
@@ -502,6 +536,10 @@ void vid_panel_settings_adjust(int row, int delta)
     const VpSettingRowDesc *rows = current_rows(&n);
     if (row < 0 || row >= n) return;
     const VpSettingRowDesc *d = &rows[row];
+    if (d->id == VP_SETTING_ID_SUB_LANGUAGE) {
+        set_value(d->id, delta > 0);
+        return;
+    }
     int cur = get_value(d->id);
     switch (d->kind) {
         case VP_SETTING_ROW_TOGGLE:
@@ -566,7 +604,9 @@ void vid_panel_settings_open_submenu_row(int row)
     if (row < 0 || row >= n) return;
     const VpSettingRowDesc *d = &rows[row];
     if (d->kind != VP_SETTING_ROW_SUBMENU) return;
-    if (d->id == VP_SETTING_ID_ENTER_VIDEO)
+    if (d->id == VP_SETTING_ID_ENTER_SUBTITLES)
+        vid_panel_settings_enter_subpage(VP_SUBPAGE_SUBTITLES);
+    else if (d->id == VP_SETTING_ID_ENTER_VIDEO)
         vid_panel_settings_enter_subpage(VP_SUBPAGE_VIDEO);
     else if (d->id == VP_SETTING_ID_ENTER_ADVANCED)
         vid_panel_settings_enter_subpage(VP_SUBPAGE_ADVANCED);
@@ -665,14 +705,7 @@ int vid_panel_settings_resolve_touch(int px, int py, int *row_out, int *value_ou
                 int slider_w     = slider_right - VP_SET_CTRL_X;
                 if (slider_w < 8) slider_w = 8;
                 if (px >= VP_SET_CTRL_X && px < VP_SET_CTRL_X + slider_w) {
-                    int range = rows[i].slider_max - rows[i].slider_min;
-                    int v     = rows[i].slider_min;
-                    if (range > 0) {
-                        int rx = px - VP_SET_CTRL_X;
-                        v = rows[i].slider_min + rx * range / slider_w;
-                        if (v < rows[i].slider_min) v = rows[i].slider_min;
-                        if (v > rows[i].slider_max) v = rows[i].slider_max;
-                    }
+                    int v = vid_panel_settings_slider_value_at_x(px, i);
                     *row_out = i; *value_out = v; return 1;
                 }
                 break;

@@ -32,6 +32,8 @@ typedef struct
 /* ── 生命周期 ── */
 void Vid_panel_init(VidPanelCtx ctx);
 void Vid_panel_exit(void);
+bool Vid_panel_prepare_subtitle(int64_t ms, unsigned pixels);
+void Vid_panel_draw_subtitle(void);
 
 /* ── 每帧渲染 ── */
 void Vid_panel_draw_bottom(void);             /* FILES / SETTING 面板完整渲染 */

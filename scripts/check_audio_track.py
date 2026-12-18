@@ -26,6 +26,7 @@ PREAMBLE = r'''
 #include "system/util/err_types.h"
 #include "system/topos_setting.h"
 #include "vid_panel_settings.h"
+#include "vid_subtitle.h"
 #define DEF_LOG_STRING(...) ((void)0)
 #define DEF_LOG_INT(...) ((void)0)
 #define DEF_LOG_FORMAT(...) ((void)0)
@@ -47,6 +48,7 @@ PREAMBLE = r'''
 #define DEF_SEM_MODEL_O3DS 0
 #define VID_FIXED_RESTART_PLAYBACK_THRESHOLD 24
 static struct {
+ VidSubPrefs subtitles;
  bool seek_exact,auto_dim_5s,ui_mod,disable_audio,disable_video,use_hw_decoding,use_hw_decoding_pending;
  bool use_multi_threaded_decoding,sbs_swap_eyes;
  uint8_t fs_browser_root_mode,texture_filter_mode,video_scale_mode,seek_duration;
@@ -88,7 +90,16 @@ int main(void) {
  Vid_init_settings();assert(vid_player.audio_track==0 && get_track()==3);
  Vid_load_settings();assert(vid_player.audio_track==0); /* absent file */
  assert(!vid_player.seek_exact);
+ assert(!vid_player.subtitles.enabled && vid_player.subtitles.pixels==16);
+ vid_player.subtitles=(VidSubPrefs){true,true,24,"sdfgs3fw",2};
  vid_player.seek_exact=true; Vid_save_settings();
+ vid_player.subtitles=(VidSubPrefs){0};
+ Vid_load_settings();
+ assert(vid_player.subtitles.enabled && vid_player.subtitles.external && vid_player.subtitles.pixels==24);
+ assert(!strcmp(vid_player.subtitles.language,"sdfgs3fw") && vid_player.subtitles.occurrence==2);
+ char* subtag=strstr(disk,"<30>"); assert(subtag); *subtag=0;
+ Vid_load_settings();assert(!vid_player.subtitles.enabled && vid_player.subtitles.pixels==16);
+ puts("PASS: subtitle settings and pre-subtitle fallback");
  vid_player.seek_exact=false; Vid_load_settings(); assert(vid_player.seek_exact);
  char* mode=strstr(disk,"<29>"); assert(mode); *mode=0;
  Vid_load_settings(); assert(!vid_player.seek_exact); /* older settings omit seek mode */
@@ -171,7 +182,7 @@ def main():
         source.write_text(code, encoding="utf-8")
         subprocess.run([args.cc, "-std=c99", "-O2", "-Wall", "-Wextra",
                         "-I" + str(ROOT / "include"), str(source),
-                        str(ROOT / "source/system/util/str.c"), "-lm", "-o", str(executable)], check=True)
+                        str(ROOT / "source/system/util/str.c"), str(ROOT / "source/subtitle_text.c"), "-lm", "-o", str(executable)], check=True)
         subprocess.run([str(executable)], check=True)
 
 

@@ -348,6 +348,11 @@ void Vid_main(void)
 			Util_str_init(&bottom_left_msg);
 			Util_str_init(&bottom_center_msg);
 
+			bool draw_subtitle = vid_player.subtitles.enabled && vid_player.num_of_video_tracks &&
+				(vid_player.state == PLAYER_STATE_PLAYING || vid_player.state == PLAYER_STATE_PAUSE ||
+				 vid_player.state == PLAYER_STATE_BUFFERING) && isfinite(vid_player.media_current_pos) &&
+				Vid_panel_prepare_subtitle((int64_t)vid_player.media_current_pos, vid_player.subtitles.pixels);
+
 			Draw_screen_ready(DRAW_SCREEN_TOP_LEFT, Vid_player_top_should_fill_black() ? DEF_DRAW_BLACK : back_color);
 
 			if(vid_player.state != PLAYER_STATE_IDLE)
@@ -362,6 +367,7 @@ void Vid_main(void)
 
 			}
 
+			if(draw_subtitle) Vid_panel_draw_subtitle();
 			if(Util_str_has_data(&top_center_msg))
 			{
 				Draw_with_background(&top_center_msg, 0, 20, DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, DEF_DRAW_WHITE, DRAW_X_ALIGN_CENTER, DRAW_Y_ALIGN_CENTER,
@@ -407,6 +413,7 @@ void Vid_main(void)
 
 				}
 
+				if(draw_subtitle) Vid_panel_draw_subtitle();
 				if(Util_str_has_data(&top_center_msg))
 				{
 					Draw_with_background(&top_center_msg, 0, 20, DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, DEF_DRAW_WHITE, DRAW_X_ALIGN_CENTER, DRAW_Y_ALIGN_CENTER,

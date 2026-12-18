@@ -1,0 +1,57 @@
+[Script Info]
+ScriptType: v4.00+
+PlayResX: 800
+PlayResY: 480
+WrapStyle: 0
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Arial,36,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,1,2,10,10,15,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,,{\an8\pos(400,80)\fad(250,300)}A01 海面上的第一道光\N{\fs26\i1}First light on the sea
+Dialogue: 0,0:00:05.00,0:00:10.00,Default,,0,0,0,,{\move(120,400,440,370)\c&H00FFFF&}A02 {\k25}向{\k25}着{\k25}远{\k25}方{\k25}出{\k25}发\N{\fs26\i1}Into the distance
+Dialogue: 0,0:00:10.00,0:00:15.00,Default,,0,0,0,,{\t(0,800,\fs60\bord6)\frz10}A03 听，风向变了\N{\fs26\i1}Listen, the wind turned
+Dialogue: 0,0:00:15.00,0:00:20.00,Default,,0,0,0,,{\p1}m 0 0 l 60 0 60 30 0 30{\p0}A04 火光映红了天空\N{\fs26\i1}A sky painted in fire
+Dialogue: 0,0:00:15.00,0:00:20.00,Default,,0,0,0,,{\p1}m 0 0 l 10 0 10 10 0 10
+Dialogue: 0,0:00:20.00,0:00:25.00,Default,,0,0,0,,{\blur3\bord6\shad3}A05 {\k25}我{\k25}们{\k25}在{\k25}这{\k25}里{\k25}相{\k25}遇\N{\fs26\i1}Here our paths cross
+Dialogue: 2,0:00:20.00,0:00:25.00,Default,,0,0,0,,{\blur5}A05 {\k25}我{\k25}们{\k25}在{\k25}这{\k25}里{\k25}相{\k25}遇\N{\fs26\i1}Here our paths cross
+Dialogue: 0,0:00:25.00,0:00:30.00,Default,,0,0,0,,{\an8\pos(400,80)\fad(250,300)}A06 群山之间的回声
+Dialogue: 1,0:00:25.00,0:00:30.00,Default,,0,0,0,,{\an8}Echoes in the hills
+Dialogue: 0,0:00:30.00,0:00:35.00,Default,,0,0,0,,{\move(120,400,440,370)\c&H00FFFF&}A07 慢一点，等我\N{\fs26\i1}Slow down, wait for me
+Dialogue: 0,0:00:35.00,0:00:40.00,Default,,0,0,0,,{\t(0,800,\fs60\bord6)\frz10}A08 {\k25}一{\k25}起{\k25}穿{\k25}过{\k25}云{\k25}层\N{\fs26\i1}Through the clouds
+Dialogue: 0,0:00:40.00,0:00:45.00,Default,,0,0,0,,{\p1}m 0 0 l 60 0 60 30 0 30{\p0}A09 雨水落在掌心\N{\fs26\i1}Rain on my hands
+Dialogue: 0,0:00:45.00,0:00:50.00,Default,,0,0,0,,{\blur3\bord6\shad3}A10 请记住这片海\N{\fs26\i1}Remember the sea
+Dialogue: 0,0:00:45.00,0:00:50.00,Default,,0,0,0,,{\p1}m 0 0 l 10 0 10 10 0 10
+Dialogue: 0,0:00:50.00,0:00:55.00,Default,,0,0,0,,{\an8\pos(400,80)\fad(250,300)}A11 {\k25}海{\k25}面{\k25}上{\k25}的{\k25}第{\k25}一{\k25}道{\k25}光\N{\fs26\i1}First light on the sea
+Dialogue: 2,0:00:50.00,0:00:55.00,Default,,0,0,0,,{\blur5}A11 {\k25}海{\k25}面{\k25}上{\k25}的{\k25}第{\k25}一{\k25}道{\k25}光\N{\fs26\i1}First light on the sea
+Dialogue: 0,0:00:55.00,0:01:00.00,Default,,0,0,0,,{\move(120,400,440,370)\c&H00FFFF&}A12 向着远方出发
+Dialogue: 1,0:00:55.00,0:01:00.00,Default,,0,0,0,,{\an8}Into the distance
+Dialogue: 0,0:01:00.00,0:01:05.00,Default,,0,0,0,,{\t(0,800,\fs60\bord6)\frz10}A13 听，风向变了\N{\fs26\i1}Listen, the wind turned
+Dialogue: 0,0:01:05.00,0:01:10.00,Default,,0,0,0,,{\p1}m 0 0 l 60 0 60 30 0 30{\p0}A14 {\k25}火{\k25}光{\k25}映{\k25}红{\k25}了{\k25}天{\k25}空\N{\fs26\i1}A sky painted in fire
+Dialogue: 0,0:01:10.00,0:01:15.00,Default,,0,0,0,,{\blur3\bord6\shad3}A15 我们在这里相遇\N{\fs26\i1}Here our paths cross
+Dialogue: 0,0:01:15.00,0:01:20.00,Default,,0,0,0,,{\an8\pos(400,80)\fad(250,300)}A16 群山之间的回声\N{\fs26\i1}Echoes in the hills
+Dialogue: 0,0:01:15.00,0:01:20.00,Default,,0,0,0,,{\p1}m 0 0 l 10 0 10 10 0 10
+Dialogue: 0,0:01:20.00,0:01:25.00,Default,,0,0,0,,{\move(120,400,440,370)\c&H00FFFF&}A17 {\k25}慢{\k25}一{\k25}点{\k25}，{\k25}等{\k25}我\N{\fs26\i1}Slow down, wait for me
+Dialogue: 2,0:01:20.00,0:01:25.00,Default,,0,0,0,,{\blur5}A17 {\k25}慢{\k25}一{\k25}点{\k25}，{\k25}等{\k25}我\N{\fs26\i1}Slow down, wait for me
+Dialogue: 0,0:01:25.00,0:01:30.00,Default,,0,0,0,,{\t(0,800,\fs60\bord6)\frz10}A18 一起穿过云层
+Dialogue: 1,0:01:25.00,0:01:30.00,Default,,0,0,0,,{\an8}Through the clouds
+Dialogue: 0,0:01:30.00,0:01:35.00,Default,,0,0,0,,{\p1}m 0 0 l 60 0 60 30 0 30{\p0}A19 雨水落在掌心\N{\fs26\i1}Rain on my hands
+Dialogue: 0,0:01:35.00,0:01:40.00,Default,,0,0,0,,{\blur3\bord6\shad3}A20 {\k25}请{\k25}记{\k25}住{\k25}这{\k25}片{\k25}海\N{\fs26\i1}Remember the sea
+Dialogue: 0,0:01:40.00,0:01:45.00,Default,,0,0,0,,{\an8\pos(400,80)\fad(250,300)}A21 海面上的第一道光\N{\fs26\i1}First light on the sea
+Dialogue: 0,0:01:45.00,0:01:50.00,Default,,0,0,0,,{\move(120,400,440,370)\c&H00FFFF&}A22 向着远方出发\N{\fs26\i1}Into the distance
+Dialogue: 0,0:01:45.00,0:01:50.00,Default,,0,0,0,,{\p1}m 0 0 l 10 0 10 10 0 10
+Dialogue: 0,0:01:50.00,0:01:55.00,Default,,0,0,0,,{\t(0,800,\fs60\bord6)\frz10}A23 {\k25}听{\k25}，{\k25}风{\k25}向{\k25}变{\k25}了\N{\fs26\i1}Listen, the wind turned
+Dialogue: 2,0:01:50.00,0:01:55.00,Default,,0,0,0,,{\blur5}A23 {\k25}听{\k25}，{\k25}风{\k25}向{\k25}变{\k25}了\N{\fs26\i1}Listen, the wind turned
+Dialogue: 0,0:01:55.00,0:02:00.00,Default,,0,0,0,,{\p1}m 0 0 l 60 0 60 30 0 30{\p0}A24 火光映红了天空
+Dialogue: 1,0:01:55.00,0:02:00.00,Default,,0,0,0,,{\an8}A sky painted in fire
+Dialogue: 0,0:02:00.00,0:02:05.00,Default,,0,0,0,,{\blur3\bord6\shad3}A25 我们在这里相遇\N{\fs26\i1}Here our paths cross
+Dialogue: 0,0:02:05.00,0:02:10.00,Default,,0,0,0,,{\an8\pos(400,80)\fad(250,300)}A26 {\k25}群{\k25}山{\k25}之{\k25}间{\k25}的{\k25}回{\k25}声\N{\fs26\i1}Echoes in the hills
+Dialogue: 0,0:02:10.00,0:02:15.00,Default,,0,0,0,,{\move(120,400,440,370)\c&H00FFFF&}A27 慢一点，等我\N{\fs26\i1}Slow down, wait for me
+Dialogue: 0,0:02:15.00,0:02:20.00,Default,,0,0,0,,{\t(0,800,\fs60\bord6)\frz10}A28 一起穿过云层\N{\fs26\i1}Through the clouds
+Dialogue: 0,0:02:15.00,0:02:20.00,Default,,0,0,0,,{\p1}m 0 0 l 10 0 10 10 0 10
+Dialogue: 0,0:02:20.00,0:02:25.00,Default,,0,0,0,,{\p1}m 0 0 l 60 0 60 30 0 30{\p0}A29 {\k25}雨{\k25}水{\k25}落{\k25}在{\k25}掌{\k25}心\N{\fs26\i1}Rain on my hands
+Dialogue: 2,0:02:20.00,0:02:25.00,Default,,0,0,0,,{\blur5}A29 {\k25}雨{\k25}水{\k25}落{\k25}在{\k25}掌{\k25}心\N{\fs26\i1}Rain on my hands
+Dialogue: 0,0:02:25.00,0:02:30.00,Default,,0,0,0,,{\blur3\bord6\shad3}A30 请记住这片海
+Dialogue: 1,0:02:25.00,0:02:30.00,Default,,0,0,0,,{\an8}Remember the sea

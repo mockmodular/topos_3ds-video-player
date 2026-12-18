@@ -2,6 +2,7 @@
 #include "video_player.h"
 extern void memcpy_asm(uint8_t*, uint8_t*, uint32_t);
 #include "vid_state.h"
+#include "system/util/decoder_demux.h"
 #include "vid_texture.h"
 #include "vid_settings.h"
 #include "vid_sync.h"
@@ -490,6 +491,7 @@ void Vid_decode_thread(void* arg)
 						goto error;
 					}
 
+					VidSub_open(path.buffer, DecoderDemux_format_context(DEF_VID_DECORDER_SESSION_ID));
 					Util_str_free(&path);
 
 						//Overwirte number of tracks if disable flag is set.
@@ -1012,6 +1014,7 @@ void Vid_decode_thread(void* arg)
 			if(vid_player.num_of_audio_tracks > 0)
 				Util_speaker_exit();
 
+			VidSub_close();
 			Util_decoder_close_file(DEF_VID_DECORDER_SESSION_ID);
 			if(vid_player.sub_state & PLAYER_SUB_STATE_HW_CONVERSION)
 				Util_converter_y2r_exit();
@@ -1315,6 +1318,11 @@ void Vid_decode_thread(void* arg)
 
 							if(reopen_ok && !vid_player.seek_exact && Vid_has_video(vid_player.num_of_video_tracks, vid_player.video_frametime))
 								vid_decode_move_target_to_keyframe();
+
+							// A subtitle may begin before the GOP that contains the seek target.
+							if(reopen_ok && VidSub_reading())
+								VidSub_preroll(DecoderDemux_format_context(DEF_VID_DECORDER_SESSION_ID),
+									vid_player.seek_demux_target_ms);
 
 							// Only this final seek positions the reopened decoder. Never commit a failed probe.
 							if(reopen_ok)

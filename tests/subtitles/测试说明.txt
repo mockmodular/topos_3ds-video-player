@@ -1,0 +1,39 @@
+topos 字幕测试版
+
+使用
+在仓库根目录运行 python tests/subtitles/remux.py，用 FFmpeg 从仓库中的两部预告片生成测试 MKV。
+把两部 MKV 和四份字幕放在 SD 卡同一个目录。3DSX 和 CIA 任选一种启动。
+测试版 CIA 沿用原项目的程序 ID，安装后会覆盖同 ID 的已安装版本。想并存可使用 3DSX。
+进入 settings > subtitles。默认 off，打开后默认 internal，字号 16 px。
+priority 可在 internal 和 external 之间切换。优先来源不可用时会使用另一种。
+language 用左右键或点击 < > 循环选内封轨道。显示的序号可以区分同名轨道。
+font size (px) 滑杆可选 12 到 24。开关、优先来源、语言和字号会保存。
+字幕沿用文件目录字体。左右眼同位置绘制，字色白，细黑边。
+
+两部 MKV 都包含下列四轨。A、B、C、D 是字幕正文开头的标记，数字每 5 秒增加一次。
+1  eng       A  ASS  淡入、移动、卡拉 OK、绘图、叠层、双语
+2  sdfgs3fw  B  ASS  原始语言标签 SdF-~GS3Fweg_Ab!9.X? 共 20 个 ASCII 字符
+3  zho       C  SRT  中英双行
+4  jpn       D  SRT  日文测试标识、中英双行
+字幕是测试文案，不对应电影实际对白。试着跳到第 42 秒，选第 1 轨应显示 A09。
+
+测试外挂
+选择 external。Avatar-H264.mkv 对应 Avatar-H264.ass，开头显示 B。
+Avatar-MPEG2.mkv 对应 Avatar-MPEG2.srt，开头显示 C。
+另外两份分别为 Avatar-MPEG2.effect.ass 和 Avatar-H264.simple.srt。
+只识别与视频同目录、同主文件名的字幕。按 .srt > .ass > .ssa 的顺序加载第一份有效字幕。
+上面带 .effect 和 .simple 的文件用于验证额外后缀会被忽略。
+测试优先级时，可复制 Avatar-H264.simple.srt 并把副本命名为 Avatar-H264.srt。
+重新打开视频，应该只显示 D。移走这份副本后，重新打开应恢复 B。
+切回 internal，应该恢复选中的内封轨道。
+
+范围
+测试版支持 UTF-8 文本字幕。ASS 取正文，忽略内置字体、定位和动画，跳过绘图并合并同一时间的相同文字。
+语言只保留 ASCII 字母和数字，统一小写并取前 8 位。无可用标签显示 und。
+同屏最多 5 行。外部文件上限 8 MiB、16384 条事件、约 1.5 MiB 文本和索引预算。
+特别密集的逐字动画和超长字幕在跳转时可能不完整。
+
+
+字库检查
+第 3 轨在 90 至 95 秒应显示 C19 我们在这里相遇。模拟器缺少简中系统字库时，替代字体可能将“们”和“这”画成问号。
+本版已修正本机默认字库返回 NULL 时的回退判断，继续共用目录浏览器字体，未附加字库。

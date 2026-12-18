@@ -666,6 +666,7 @@ static void draw_setting_panel(void)
 
     /* Determine chrome title based on subpage */
     const char *title = "settings";
+    if (sv.subpage == VP_SUBPAGE_SUBTITLES) title = "settings > subtitles";
     if (sv.subpage == VP_SUBPAGE_VIDEO)
         title = "settings > video";
     if (sv.subpage == VP_SUBPAGE_CUSTOM)   title = "settings > custom";
@@ -696,7 +697,17 @@ static void draw_setting_panel(void)
             C2D_DrawRectSolid(0, sy, VP_Z_ROW_BG, 2, (float)VP_SET_OPT_H, VP_COL_ACCENT);
 
         /* Row label — always draw; scissor clips anything outside content area */
-        p_draw_text(d->label, VP_TEXT_PAD + 4, text_y, VP_COL_TEXT);
+        if (d->id == VP_SETTING_ID_SUB_LANGUAGE) {
+            char label[32];
+            VidSub_label(label, sizeof(label));
+            p_draw_text("language", VP_TEXT_PAD + 4, text_y, VP_COL_TEXT);
+            C2D_Text t;
+            if (p_text_layout(label, &t)) {
+                float scale = t.width * VP_FONT_SCALE > 83 ? 83.0f / t.width : VP_FONT_SCALE;
+                C2D_DrawText(&t, C2D_WithColor, 68, text_y, VP_Z_ROW_TEXT,
+                             scale, VP_FONT_SCALE, VP_COL_TEXT);
+            }
+        } else p_draw_text(d->label, VP_TEXT_PAD + 4, text_y, VP_COL_TEXT);
 
         switch (d->kind) {
             case VP_SETTING_ROW_TOGGLE:
@@ -790,6 +801,29 @@ static void draw_setting_panel(void)
 }
 
 
+/* Citro2D uses NULL to draw with the mapped system font. When the
+ * requested font is native, that is success, not a reason to try another
+ * region. Only a cross-region archive has an owned C2D_Font handle.
+ * Menu_init keeps cfgu open throughout the player's lifetime. */
+static C2D_Font p_load_panel_font(void)
+{
+    u8 region = 0;
+    if (R_SUCCEEDED(CFGU_SecureInfoGetRegion(&region))) {
+        const CFG_Region preferred[] = {CFG_REGION_CHN, CFG_REGION_TWN};
+        for (size_t i = 0; i < sizeof(preferred) / sizeof(preferred[0]); ++i) {
+            if (preferred[i] == region) {
+                if (R_SUCCEEDED(fontEnsureMapped())) return NULL;
+                continue;
+            }
+            C2D_Font loaded = C2D_FontLoadSystem(preferred[i]);
+            if (loaded) return loaded;
+        }
+    }
+    /* Unknown region or no usable CJK archive: use the native font. */
+    fontEnsureMapped();
+    return NULL;
+}
+
 /* ──────────────────────────────────────────────────────────────────────────────
  * Public API
  * ────────────────────────────────────────────────────────────────────────────*/
@@ -797,18 +831,7 @@ static void draw_setting_panel(void)
 void Vid_panel_init(VidPanelCtx ctx)
 {
     s_ctx = ctx;
-
-    /* Font: try CJK fonts first so Chinese filenames display correctly */
-    s_font = C2D_FontLoadSystem(CFG_REGION_CHN);
-    if (!s_font) s_font = C2D_FontLoadSystem(CFG_REGION_TWN);
-    if (!s_font) {
-        CFG_Region region = CFG_REGION_USA;
-        cfguInit();
-        CFGU_SecureInfoGetRegion(&region);
-        cfguExit();
-        s_font = C2D_FontLoadSystem(region);
-    }
-    if (!s_font) s_font = C2D_FontLoadSystem(CFG_REGION_USA);
+    s_font = p_load_panel_font();
 
     s_tbuf = C2D_TextBufNew(VP_TEXT_BUF_CHARS);
     /* Optional: on failure text is parsed every time as before. Bound to s_font: destroyed before it. */
@@ -834,8 +857,78 @@ void Vid_panel_init(VidPanelCtx ctx)
     s_files_play_err_ok.selected = false;
 }
 
+/* The top screens share one immutable layout per frame. Keep its buffer
+ * separate from the menu cache, which can be recycled on any lookup. */
+static C2D_TextBuf sub_buf;
+static char sub_last[SUB_TEXT_CAP];
+static unsigned sub_size, sub_lines;
+static float sub_scale;
+static C2D_Text sub_rows[5];
+
+bool Vid_panel_prepare_subtitle(int64_t ms, unsigned pixels)
+{
+    char text[SUB_TEXT_CAP];
+    if (!VidSub_snapshot(ms, text)) return false;
+    if (sub_size == pixels && !strcmp(text, sub_last)) return sub_lines > 0;
+    if (!sub_buf) sub_buf = C2D_TextBufNew(512);
+    if (!sub_buf) return false;
+    C2D_TextBufClear(sub_buf);
+    strcpy(sub_last, text);
+    sub_size = pixels;
+    sub_lines = 0;
+    FINF_s *info = C2D_FontGetInfo(s_font);
+    sub_scale = (float)pixels / (info && info->height ? (float)info->height : 30.0f);
+    char *line = text;
+    while (*line && sub_lines < sizeof(sub_rows)/sizeof(sub_rows[0])) {
+        char *p = line, *space = NULL;
+        float width = 0;
+        /* Word boundaries when available, glyph boundaries for CJK. */
+        while (*p && *p != '\n') {
+            uint32_t cp;
+            ssize_t len = decode_utf8(&cp, (const uint8_t *)p);
+            if (len <= 0) break;
+            int index = C2D_FontGlyphIndexFromCodePoint(s_font, cp);
+            charWidthInfo_s *w = C2D_FontGetCharWidthInfo(s_font, index);
+            width += (w ? (float)w->charWidth : 30.0f) * sub_scale;
+            if (*p == ' ') space = p;
+            if (width > 380.0f && p != line) {
+                if (space && space != line) p = space;
+                break;
+            }
+            p += len;
+        }
+        char saved = *p;
+        *p = 0;
+        C2D_Text *row = &sub_rows[sub_lines];
+        if (*line && C2D_TextFontParse(row, s_font, sub_buf, line)) {
+            C2D_TextOptimize(row);
+            ++sub_lines;
+        }
+        *p = saved;
+        if (!saved || (p == line && saved != '\n')) break;
+        line = p + (saved == '\n' || saved == ' ');
+    }
+    return sub_lines > 0;
+}
+
+void Vid_panel_draw_subtitle(void)
+{
+    float y = 232.0f - (float)(sub_lines * (sub_size + 2));
+    static const int offset[][2] = {{-1,0},{1,0},{0,-1},{0,1},{0,0}};
+    for (unsigned i = 0; i < sub_lines; ++i) {
+        C2D_Text *row = &sub_rows[i];
+        float x = floorf(200.0f - row->width * sub_scale * 0.5f);
+        for (unsigned j = 0; j < 5; ++j)
+            C2D_DrawText(row, C2D_WithColor, x + (float)offset[j][0], y + (float)offset[j][1],
+                         VP_Z_ROW_TEXT, sub_scale, sub_scale, j == 4 ? 0xffffffffu : 0xff000000u);
+        y += (float)(sub_size + 2);
+    }
+}
+
 void Vid_panel_exit(void)
 {
+    if (sub_buf) { C2D_TextBufDelete(sub_buf); sub_buf = NULL; }
+    sub_lines = sub_size = 0;
     Draw_text_cache_destroy(s_tcache); s_tcache = NULL;
     if (s_tbuf) { C2D_TextBufDelete(s_tbuf); s_tbuf = NULL; }
     if (s_font)  { C2D_FontFree(s_font);        s_font  = NULL; }

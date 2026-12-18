@@ -17,6 +17,7 @@ typedef enum {
     VP_SUBPAGE_VIDEO    = 1,
     VP_SUBPAGE_ADVANCED = 2,
     VP_SUBPAGE_CUSTOM   = 3,
+    VP_SUBPAGE_SUBTITLES = 4,
 } VpSubpage;
 
 /* ── Stable row IDs ── */
@@ -43,6 +44,11 @@ typedef enum {
     VP_SETTING_ID_UI_MOD              = 43, /* Root: full bottom info vs minimal */
     VP_SETTING_ID_AUDIO_TRACK         = 44, /* Root: 3, 2, 1, 0; applied on next file open. */
     VP_SETTING_ID_SEEK_MODE           = 45, /* Custom: exact time vs the keyframe before it */
+    VP_SETTING_ID_ENTER_SUBTITLES = 46,
+    VP_SETTING_ID_SUB_ENABLE,
+    VP_SETTING_ID_SUB_PRIORITY,
+    VP_SETTING_ID_SUB_LANGUAGE,
+    VP_SETTING_ID_SUB_SIZE,
 } VpSettingId;
 
 #define VP_SETTING_MAX_OPTS  4

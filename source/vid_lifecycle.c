@@ -367,6 +367,7 @@ void Vid_init_thread(void* arg)
 	DEF_LOG_RESULT_SMART(result, Util_queue_create(&vid_player.audio_decode_thread_command_queue, 200), (result == DEF_SUCCESS), result);
 
 	DEF_LOG_RESULT_SMART(result, Vid_load_settings(), (result == DEF_SUCCESS), result);
+	VidSub_init(vid_player.subtitles);
 	Vid_panel_files_sync_after_settings_load();
 	Vid_init_hidden_settings();
 
