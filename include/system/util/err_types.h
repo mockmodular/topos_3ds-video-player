@@ -6,6 +6,7 @@
 //Special naming as DEF_ERR_SUCCESS looks confusing.
 #define DEF_SUCCESS									(uint32_t)(0x00000000)	//Success.
 
+#define DEF_ERR_END_OF_FILE                     ((uint32_t)(0xFFFFFFEF))
 #define DEF_ERR_OTHER								(uint32_t)(0xFFFFFFFF)	//Something went wrong.
 #define DEF_ERR_OUT_OF_MEMORY						(uint32_t)(0xFFFFFFFE)	//Out of memory.
 #define DEF_ERR_OUT_OF_LINEAR_MEMORY				(uint32_t)(0xFFFFFFFD)	//Out of memory.

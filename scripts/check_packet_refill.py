@@ -20,10 +20,12 @@ typedef enum { NONE_REQUEST, READ_PACKET_THREAD_READ_PACKET_REQUEST,
  READ_PACKET_THREAD_SEEK_REQUEST, READ_PACKET_THREAD_ABORT_REQUEST } Vid_command;
 enum { READ_PACKET_THREAD_FINISHED_READING_NOTIFICATION=10,
  READ_PACKET_THREAD_FINISHED_READING_EOF_NOTIFICATION,
+ READ_PACKET_THREAD_QUIESCED_NOTIFICATION, READ_PACKET_THREAD_FAILED_NOTIFICATION,
  READ_PACKET_THREAD_FINISHED_SEEKING_NOTIFICATION,
  READ_PACKET_THREAD_FINISHED_ABORTING_NOTIFICATION };
 #define DEF_SUCCESS 0
 #define Vid_queue_add_control(q,e,o) Util_queue_add(q,e,NULL,0,o)
+#define DEF_ERR_END_OF_FILE 4
 #define DEF_ERR_OTHER 1
 #define DEF_ERR_TRY_AGAIN 2
 #define DEF_ERR_FFMPEG_RETURNED_NOT_SUCCESS 3
@@ -37,11 +39,13 @@ enum { READ_PACKET_THREAD_FINISHED_READING_NOTIFICATION=10,
 #define DEF_LOG_STRING(...) ((void)0)
 #define DEF_LOG_RESULT(...) ((void)0)
 #define DEF_LOG_RESULT_SMART(r, call, ...) ((r)=(call))
-static struct { int state; bool thread_run, thread_suspend;
+static struct { int state, num_of_video_tracks; bool thread_run, thread_suspend;
  int read_packet_thread_command_queue, decode_thread_notification_queue;
  double seek_demux_pos_ms; } vid_player;
 static unsigned packets, reads, requests, notifications[20], queue_gets, sleeps;
 static unsigned stop_after, eof_after;
+static bool fail_seek, fail_read;
+static unsigned seeks;
 static bool io_abort, fail_queue, concurrent_consumer;
 static int pending_control, initial_command;
 static uint16_t Util_decoder_get_available_packet_num(int s) { (void)s; return packets; }
@@ -63,20 +67,22 @@ static bool Util_queue_check_event_exist(int* q, int e) {
 }
 static unsigned Util_decoder_read_packet(int s) {
  (void)s;
- if(eof_after && reads==eof_after) return DEF_ERR_FFMPEG_RETURNED_NOT_SUCCESS;
+ if(fail_read) return DEF_ERR_FFMPEG_RETURNED_NOT_SUCCESS;
+ if(eof_after && reads==eof_after) return DEF_ERR_END_OF_FILE;
  reads++; packets++;
  assert(packets<=VID_PACKET_HIGH_WATER_MARK);
  if(concurrent_consumer && !(reads%2)) packets--;
  return DEF_SUCCESS;
 }
 static unsigned Util_decoder_seek(double t, int f, int s) {
- (void)t; (void)f; (void)s; return DEF_SUCCESS;
+ (void)t; (void)f; (void)s; seeks++; return fail_seek ? DEF_ERR_FFMPEG_RETURNED_NOT_SUCCESS : DEF_SUCCESS;
 }
 static void Util_decoder_clear_cache_packet(int s) { (void)s; packets=0; }
 static void Util_decoder_clear_io_abort(int s) { (void)s; io_abort=false; }
 static void Util_sleep(unsigned t) { (void)t; sleeps++; }
 static void threadExit(int e) { (void)e; }
 static void reset(unsigned n) {
+ fail_seek=fail_read=false; seeks=0; vid_player.num_of_video_tracks=0;
  packets=n; reads=requests=queue_gets=sleeps=0; stop_after=eof_after=0;
  io_abort=fail_queue=concurrent_consumer=false; pending_control=0;
  initial_command=READ_PACKET_THREAD_READ_PACKET_REQUEST;
@@ -117,7 +123,18 @@ int main(void) {
  reset(0); io_abort=true; Vid_read_packet_thread(NULL); assert(reads==0);
  reset(20); initial_command=READ_PACKET_THREAD_SEEK_REQUEST;
  Vid_read_packet_thread(NULL); assert(!packets);
- assert(notifications[READ_PACKET_THREAD_FINISHED_SEEKING_NOTIFICATION]==1);
+ assert(seeks==1 && notifications[READ_PACKET_THREAD_FINISHED_SEEKING_NOTIFICATION]==1);
+ reset(20); initial_command=READ_PACKET_THREAD_SEEK_REQUEST; fail_seek=true;
+ Vid_read_packet_thread(NULL); assert(packets==20 && seeks==1);
+ assert(notifications[READ_PACKET_THREAD_FAILED_NOTIFICATION]==1);
+ assert(!notifications[READ_PACKET_THREAD_FINISHED_SEEKING_NOTIFICATION]);
+ reset(20); initial_command=READ_PACKET_THREAD_SEEK_REQUEST; vid_player.num_of_video_tracks=1;
+ Vid_read_packet_thread(NULL); assert(!seeks && packets==20);
+ assert(notifications[READ_PACKET_THREAD_QUIESCED_NOTIFICATION]==1);
+ assert(!notifications[READ_PACKET_THREAD_FINISHED_SEEKING_NOTIFICATION]);
+ reset(0); fail_read=true; Vid_read_packet_thread(NULL);
+ assert(notifications[READ_PACKET_THREAD_FAILED_NOTIFICATION]==1);
+ assert(!notifications[READ_PACKET_THREAD_FINISHED_READING_EOF_NOTIFICATION]);
  reset(0); initial_command=READ_PACKET_THREAD_ABORT_REQUEST; io_abort=true;
  Vid_read_packet_thread(NULL); assert(!io_abort);
  assert(notifications[READ_PACKET_THREAD_FINISHED_ABORTING_NOTIFICATION]==1);

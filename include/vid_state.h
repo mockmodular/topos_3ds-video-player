@@ -52,6 +52,7 @@
 #define VID_SEEK_MAX_UNKNOWN_FRAMES					(uint8_t)(24)
 /* Audio-only files: start decoding a little earlier so that the codec state (MP3 bit
  * reservoir, AAC overlap) is complete at T. The extra audio is cut off. */
+#define VID_SEEK_MPEG_PREROLL_MS					(1500.0)
 #define VID_SEEK_AUDIO_PREROLL_MS					(100.0)
 /* Audio still ending before T after the video already reached it: give up cutting after this many chunks. */
 #define VID_SEEK_MAX_LATE_AUDIO_CHUNKS				(uint16_t)(1000)
@@ -172,7 +173,9 @@ typedef enum
 
 	READ_PACKET_THREAD_FINISHED_READING_NOTIFICATION,
 	READ_PACKET_THREAD_FINISHED_READING_EOF_NOTIFICATION,
+	READ_PACKET_THREAD_QUIESCED_NOTIFICATION, //Video seek: reader is idle, position only after reopen.
 	READ_PACKET_THREAD_FINISHED_SEEKING_NOTIFICATION,
+	READ_PACKET_THREAD_FAILED_NOTIFICATION,
 	READ_PACKET_THREAD_FINISHED_ABORTING_NOTIFICATION,
 
 	DECODE_VIDEO_THREAD_FINISHED_COPYING_PACKET_NOTIFICATION,
@@ -334,8 +337,8 @@ typedef struct
 	/* Where the demuxer jumps to (ms): the target, or earlier (audio preroll, retry). */
 	double seek_demux_pos_ms;
 	uint8_t seek_retry_count;
-	/* Convert thread: position of the last frame dropped in this seek (ms), negative = none. */
-	double seek_last_dropped_pos_ms;
+	/* Convert -> decode: progress during long keyframe preroll, never a guessed position. */
+	uint32_t seek_video_progress;
 	/* A seek has finished and its first frame is not on screen yet. The draw thread shows it
 	 * even if playback is paused, so that the picture matches the new position. */
 	bool seek_first_frame_pending;

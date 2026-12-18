@@ -150,6 +150,8 @@ typedef struct
 	char short_format_name[16];		//(out) Video short codec name.
 	Media_thread_type thread_type;	//(out) Threading mode.
 	Raw_pixel pixel_format;			//(out) Video pixel format.
+	double stream_end_ms;			//Video end on the file timeline, 0 if unknown.
+	bool needs_seek_preroll;		//Transport/program stream seeks can land mid-GOP.
 	bool is_av1_codec;				//(out) True if this soft-decoded track is AV1 (dedicated playback path).
 } Media_v_info;
 

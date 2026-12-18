@@ -40,6 +40,7 @@ PREAMBLE = r'''
 #include "libavcodec/avcodec.h"
 #include "libavformat/avformat.h"
 #include "libavutil/imgutils.h"
+#include "system/util/decoder_clock.h"
 #include "system/util/err_types.h"
 #define DEF_DECODER_MAX_SESSIONS 2
 #define DEF_DECODER_MAX_VIDEO_TRACKS 2
@@ -219,7 +220,7 @@ int main(void) {
  assert(DecoderVideoSoft_get_image_ref(held,&pos,800,240,0,0)==DEF_ERR_DISABLED);f->data[0]=original;
  f->format=AV_PIX_FMT_NV12;assert(DecoderVideoSoft_get_image_ref(held,&pos,800,240,0,0)==DEF_ERR_DISABLED);f->format=AV_PIX_FMT_YUV420P;
  assert(util_video_decoder_raw_image[0][0][0]==f && util_video_decoder_available_raw_image[0][0]==1);
- f->pts=AV_NOPTS_VALUE;f->pkt_dts=18000;
+ f->pts=f->best_effort_timestamp=AV_NOPTS_VALUE;f->pkt_dts=18000;
  assert(DecoderVideoSoft_get_image_ref(held,&pos,800,240,0,0)==0 && pos==200);
  reset_hardware(held,800);assert(convert(held,true)==0 && flushes==1); /* padded rows */
  /* Independent plane offsets and unequal U/V strides. */

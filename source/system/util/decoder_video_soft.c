@@ -9,6 +9,7 @@
 
 #include "system/util/converter_types.h"
 #include "system/util/decoder_demux.h"
+#include "system/util/decoder_clock.h"
 #include "system/util/decoder_types.h"
 #include "system/util/err_types.h"
 #include "system/util/fake_pthread.h"
@@ -540,7 +541,17 @@ void DecoderVideoSoft_get_info(Media_v_info* video_info, uint8_t video_index, ui
 	else
 		video_info->framerate = (double)DecoderDemux_format_context(session)->streams[DecoderDemux_video_stream_num(session, video_index)]->avg_frame_rate.num / DecoderDemux_format_context(session)->streams[DecoderDemux_video_stream_num(session, video_index)]->avg_frame_rate.den;
 
-	video_info->duration = (double)DecoderDemux_format_context(session)->duration / AV_TIME_BASE;
+	{
+		const AVFormatContext* fmt = DecoderDemux_format_context(session);
+		const AVStream* stream = fmt->streams[DecoderDemux_video_stream_num(session, video_index)];
+		const char* name = fmt->iformat->name;
+		double start = DecoderClock_ms(fmt, stream, stream->start_time);
+		video_info->stream_end_ms = 0;
+		if(isfinite(start) && stream->duration > 0)
+			video_info->stream_end_ms = start + (double)stream->duration * av_q2d(stream->time_base) * 1000.0;
+		video_info->needs_seek_preroll = (!strcmp(name, "mpegts") || !strcmp(name, "mpeg"));
+		video_info->duration = DecoderClock_duration(fmt);
+	}
 	if(util_video_decoder_context[session][video_index]->thread_type == FF_THREAD_FRAME)
 		video_info->thread_type = MEDIA_THREAD_TYPE_FRAME;
 	else if(util_video_decoder_context[session][video_index]->thread_type == FF_THREAD_SLICE)
@@ -715,7 +726,7 @@ static enum AVDiscard decoder_video_soft_get_discard(uint8_t packet_index, uint8
 		return AVDISCARD_DEFAULT;
 
 	framerate = av_q2d(stream->avg_frame_rate);
-	if((packet->pts * av_q2d(stream->time_base) * 1000.0) + (1000.0 / framerate) <= target)
+	if(DecoderClock_ms(DecoderDemux_format_context(session), stream, packet->pts) + (1000.0 / framerate) <= target)
 		return AVDISCARD_NONREF;
 
 	return AVDISCARD_DEFAULT;
@@ -953,7 +964,6 @@ uint32_t DecoderVideoSoft_get_image_ref(AVFrame* frame, double* current_pos, uin
 {
 	AVFrame* source = NULL;
 	uint16_t buffer_num = 0;
-	double timebase = 0;
 
 	if(!frame || frame->data[0] || !current_pos || !width || !height || width % 2 || height % 2
 	|| packet_index >= DEF_DECODER_MAX_VIDEO_TRACKS || session >= DEF_DECODER_MAX_SESSIONS)
@@ -989,16 +999,7 @@ uint32_t DecoderVideoSoft_get_image_ref(AVFrame* frame, double* current_pos, uin
 			return DEF_ERR_DISABLED;
 	}
 
-	*current_pos = 0;
-	timebase = av_q2d(DecoderDemux_format_context(session)->streams[DecoderDemux_video_stream_num(session, packet_index)]->time_base);
-	if(timebase != 0)
-		*current_pos = (double)(source->pts == AV_NOPTS_VALUE ? source->pkt_dts : source->pts) * timebase * 1000;
-	else if(source->duration != 0)
-	{
-		double framerate = av_q2d(DecoderDemux_format_context(session)->streams[DecoderDemux_video_stream_num(session, packet_index)]->avg_frame_rate);
-		if(framerate != 0)
-			*current_pos = ((double)source->pts / source->duration) * (1000 / framerate);
-	}
+	*current_pos = DecoderClock_frame_ms(DecoderDemux_format_context(session), DecoderDemux_video_stream_num(session, packet_index), source);
 
 	/* The consumer owns the frame reference before the producer can reuse the
 	 * queue slot. No pixel copy or new reference allocation is needed. */
@@ -1023,9 +1024,6 @@ uint32_t DecoderVideoSoft_get_image(uint8_t** raw_data, double* current_pos, uin
 	uint32_t v_offset = 0;
 	uint32_t y_size = width * height;
 	uint32_t uv_size = width * height / 4;
-	double framerate = 0;
-	double current_frame = 0;
-	double timebase = 0;
 
 #if DEF_DECODER_DMA_ENABLE
 	uint32_t dma_result[3] = { 0, 0, 0, };
@@ -1055,20 +1053,8 @@ uint32_t DecoderVideoSoft_get_image(uint8_t** raw_data, double* current_pos, uin
 		goto out_of_memory;
 
 	buffer_num = util_video_decoder_raw_image_ready_index[session][packet_index];
-	framerate = (double)DecoderDemux_format_context(session)->streams[DecoderDemux_video_stream_num(session, packet_index)]->avg_frame_rate.num / DecoderDemux_format_context(session)->streams[DecoderDemux_video_stream_num(session, packet_index)]->avg_frame_rate.den;
-	if(util_video_decoder_raw_image[session][packet_index][buffer_num]->duration != 0)
-		current_frame = (double)util_video_decoder_raw_image[session][packet_index][buffer_num]->pts / util_video_decoder_raw_image[session][packet_index][buffer_num]->duration;
-
-	timebase = av_q2d(DecoderDemux_format_context(session)->streams[DecoderDemux_video_stream_num(session, packet_index)]->time_base);
-	if(timebase != 0)
-	{
-		if(util_video_decoder_raw_image[session][packet_index][buffer_num]->pts == AV_NOPTS_VALUE)//If pts is not available, use dts instead.
-			*current_pos = (double)util_video_decoder_raw_image[session][packet_index][buffer_num]->pkt_dts * timebase * 1000;//Calc pos.
-		else
-			*current_pos = (double)util_video_decoder_raw_image[session][packet_index][buffer_num]->pts * timebase * 1000;//Calc pos.
-	}
-	else if(framerate != 0.0)
-		*current_pos = current_frame * (1000 / framerate);//Calc frame pos.
+	*current_pos = DecoderClock_frame_ms(DecoderDemux_format_context(session), DecoderDemux_video_stream_num(session, packet_index),
+		util_video_decoder_raw_image[session][packet_index][buffer_num]);
 
 	y_offset = (uint32_t)util_video_decoder_raw_image[session][packet_index][buffer_num]->data[0];
 	u_offset = (uint32_t)util_video_decoder_raw_image[session][packet_index][buffer_num]->data[1];
@@ -1172,7 +1158,6 @@ uint32_t DecoderVideoSoft_get_image(uint8_t** raw_data, double* current_pos, uin
 uint32_t DecoderVideoSoft_peek_image_pos(double* current_pos, uint8_t packet_index, uint8_t session)
 {
 	const AVFrame* frame = NULL;
-	int64_t ts = AV_NOPTS_VALUE;
 
 	if(!current_pos || packet_index >= DEF_DECODER_MAX_VIDEO_TRACKS || session >= DEF_DECODER_MAX_SESSIONS)
 		return DEF_ERR_INVALID_ARG;
@@ -1182,21 +1167,15 @@ uint32_t DecoderVideoSoft_peek_image_pos(double* current_pos, uint8_t packet_ind
 		return DEF_ERR_TRY_AGAIN;
 
 	frame = util_video_decoder_raw_image[session][packet_index][util_video_decoder_raw_image_ready_index[session][packet_index]];
-	if(frame)
-		ts = (frame->pts == AV_NOPTS_VALUE) ? frame->pkt_dts : frame->pts;
-	if(ts == AV_NOPTS_VALUE)
+	if(!frame)
 		return DEF_ERR_OTHER;
-
-	*current_pos = (double)ts * av_q2d(DecoderDemux_format_context(session)->streams[DecoderDemux_video_stream_num(session, packet_index)]->time_base) * 1000;
-	return DEF_SUCCESS;
+	*current_pos = DecoderClock_frame_ms(DecoderDemux_format_context(session), DecoderDemux_video_stream_num(session, packet_index), frame);
+	return isfinite(*current_pos) ? DEF_SUCCESS : DEF_ERR_OTHER;
 }
 
 void DecoderVideoSoft_skip_image(double* current_pos, uint8_t packet_index, uint8_t session)
 {
 	uint16_t buffer_num = 0;
-	double framerate = 0;
-	double current_frame = 0;
-	double timebase = 0;
 
 	if(!current_pos || packet_index >= DEF_DECODER_MAX_VIDEO_TRACKS || session >= DEF_DECODER_MAX_SESSIONS)
 		return;
@@ -1209,20 +1188,8 @@ void DecoderVideoSoft_skip_image(double* current_pos, uint8_t packet_index, uint
 
 	*current_pos = 0;
 	buffer_num = util_video_decoder_raw_image_ready_index[session][packet_index];
-	framerate = (double)DecoderDemux_format_context(session)->streams[DecoderDemux_video_stream_num(session, packet_index)]->avg_frame_rate.num / DecoderDemux_format_context(session)->streams[DecoderDemux_video_stream_num(session, packet_index)]->avg_frame_rate.den;
-	if(util_video_decoder_raw_image[session][packet_index][buffer_num]->duration != 0)
-		current_frame = (double)util_video_decoder_raw_image[session][packet_index][buffer_num]->pts / util_video_decoder_raw_image[session][packet_index][buffer_num]->duration;
-
-	timebase = av_q2d(DecoderDemux_format_context(session)->streams[DecoderDemux_video_stream_num(session, packet_index)]->time_base);
-	if(timebase != 0)
-	{
-		if(util_video_decoder_raw_image[session][packet_index][buffer_num]->pts == AV_NOPTS_VALUE)//If pts is not available, use dts instead.
-			*current_pos = (double)util_video_decoder_raw_image[session][packet_index][buffer_num]->pkt_dts * timebase * 1000;//Calc pos.
-		else
-			*current_pos = (double)util_video_decoder_raw_image[session][packet_index][buffer_num]->pts * timebase * 1000;//Calc pos.
-	}
-	else if(framerate != 0.0)
-		*current_pos = current_frame * (1000 / framerate);//Calc frame pos.
+	*current_pos = DecoderClock_frame_ms(DecoderDemux_format_context(session), DecoderDemux_video_stream_num(session, packet_index),
+		util_video_decoder_raw_image[session][packet_index][buffer_num]);
 
 	av_frame_free(&util_video_decoder_raw_image[session][packet_index][buffer_num]);
 

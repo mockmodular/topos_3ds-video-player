@@ -17,7 +17,9 @@ static int8_t s_kbd_lr_dir; /* +1 前进预览，-1 后退预览 */
 /* Align with Vid_hid_enqueue_seek: no seek while no playable session yet. */
 static bool seek_engine_can_submit(void)
 {
-	return !(vid_player.state == PLAYER_STATE_IDLE || vid_player.state == PLAYER_STATE_PREPARE_PLAYING);
+	// No usable timeline (e.g. a raw elementary stream): keep sequential playback intact.
+	return vid_player.media_duration > 0.0 && !vid_player.playback_not_started
+		&& vid_player.state != PLAYER_STATE_IDLE && vid_player.state != PLAYER_STATE_PREPARE_PLAYING;
 }
 
 /* Coalesce requests during PREPARE_SEEKING and SEEKING for 100 ms. Cleanup must finish

@@ -1,4 +1,5 @@
 #include "system/util/decoder_demux.h"
+#include "system/util/decoder_clock.h"
 
 #include <inttypes.h>
 #include <limits.h>
@@ -344,6 +345,10 @@ uint32_t DecoderDemux_read_packet(uint8_t session)
 
 	ffmpeg_api_failed:
 	av_packet_free(&dd_cache_packet[session][dd_cache_packet_ready_index[session]]);
+	if(ffmpeg_result == AVERROR_EOF && (!fmt->pb || fmt->pb->error >= 0 || fmt->pb->error == AVERROR_EOF))
+		return DEF_ERR_END_OF_FILE;
+	if(ffmpeg_result == AVERROR(EAGAIN))
+		return DEF_ERR_TRY_AGAIN;
 	return DEF_ERR_FFMPEG_RETURNED_NOT_SUCCESS;
 }
 
@@ -479,7 +484,9 @@ uint32_t DecoderDemux_find_keyframe(double* pos_ms, double limit_ms, bool is_las
 
 			if(ts != AV_NOPTS_VALUE)
 			{
-				double pos = (double)ts * av_q2d(fmt->streams[stream_index]->time_base) * 1000;
+				double pos = DecoderClock_ms(fmt, fmt->streams[stream_index], ts);
+				if(!isfinite(pos))
+					break;
 
 				if(pos > limit_ms)
 				{
@@ -511,6 +518,7 @@ uint32_t DecoderDemux_find_keyframe(double* pos_ms, double limit_ms, bool is_las
 
 uint32_t DecoderDemux_seek(uint64_t seek_pos, Media_seek_flag flag, uint8_t session)
 {
+	int64_t target = 0;
 	int32_t ffmpeg_result = 0;
 	int32_t ffmpeg_seek_flag = 0;
 	AVFormatContext *fmt = NULL;
@@ -536,13 +544,25 @@ uint32_t DecoderDemux_seek(uint64_t seek_pos, Media_seek_flag flag, uint8_t sess
 	if(flag & MEDIA_SEEK_FLAG_FRAME)
 		ffmpeg_seek_flag |= AVSEEK_FLAG_FRAME;
 
+	// Byte and frame offsets have no time origin.
+	if(flag & (MEDIA_SEEK_FLAG_BYTE | MEDIA_SEEK_FLAG_FRAME))
+	{
+		if(seek_pos > INT64_MAX)
+			goto invalid_arg;
+		target = (int64_t)seek_pos;
+	}
+	else if(!DecoderClock_seek_us(fmt, seek_pos, &target))
+		goto invalid_arg;
+
 	intr_ctx.deadline_ms = osGetTime() + DEF_DEMUX_SEEK_INTERRUPT_MS;
 	intr_ctx.session = session;
 	saved_interrupt = fmt->interrupt_callback;
 	fmt->interrupt_callback.callback = DecoderDemux_io_interrupt;
 	fmt->interrupt_callback.opaque = &intr_ctx;
 
-	ffmpeg_result = avformat_seek_file(fmt, -1, INT64_MIN, (int64_t)(seek_pos * 1000), INT64_MAX, ffmpeg_seek_flag);
+	// avformat_seek_file ignores AVSEEK_FLAG_BACKWARD. Bound the search explicitly.
+	ffmpeg_result = avformat_seek_file(fmt, -1, INT64_MIN, target,
+		(flag & MEDIA_SEEK_FLAG_BACKWARD) ? target : INT64_MAX, ffmpeg_seek_flag);
 
 	fmt->interrupt_callback = saved_interrupt;
 

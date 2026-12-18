@@ -216,7 +216,7 @@ void Vid_init_media_data(void)
 	vid_player.seek_demux_target_ms = 0;
 	vid_player.seek_demux_pos_ms = 0;
 	vid_player.seek_retry_count = 0;
-	vid_player.seek_last_dropped_pos_ms = -1;
+	vid_player.seek_video_progress = 0;
 	vid_player.seek_first_frame_pending = false;
 	vid_player.seek_request_deferred = false;
 	vid_player.seek_exec_epoch_start_ms = 0;

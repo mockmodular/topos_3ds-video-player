@@ -9,6 +9,7 @@
 #include "3ds.h"
 
 #include "system/util/decoder_demux.h"
+#include "system/util/decoder_clock.h"
 #include "system/util/decoder_video_soft.h"
 #include "system/util/err_types.h"
 #include "system/util/log.h"
@@ -97,7 +98,7 @@ static int64_t decoder_mvd_next_display_ts(const AVPacket* packet, const AVStrea
 		util_mvd_video_decoder_first_pts = packet->pts;
 		util_mvd_video_decoder_no_dts_packets = 0;
 		if(packet->pts != AV_NOPTS_VALUE && packet->dts != AV_NOPTS_VALUE)
-			util_mvd_video_decoder_reorder_delay = packet->pts - packet->dts;
+			util_mvd_video_decoder_reorder_delay = av_sat_sub64(packet->pts, packet->dts);
 		else//MKV: the demuxer can't give a DTS for the first packets, only the number of reordered frames.
 			util_mvd_video_decoder_reorder_delay = llround(stream->codecpar->video_delay * frame_duration);
 
@@ -106,11 +107,14 @@ static int64_t decoder_mvd_next_display_ts(const AVPacket* packet, const AVStrea
 	}
 
 	if(packet->dts != AV_NOPTS_VALUE)
-		return packet->dts + util_mvd_video_decoder_reorder_delay;
+		return av_sat_add64(packet->dts, util_mvd_video_decoder_reorder_delay);
 
 	//No DTS yet: count frames from the keyframe.
 	if(util_mvd_video_decoder_first_pts != AV_NOPTS_VALUE)
-		return util_mvd_video_decoder_first_pts + llround(util_mvd_video_decoder_no_dts_packets++ * frame_duration);
+		return av_sat_add64(util_mvd_video_decoder_first_pts,
+			llround(util_mvd_video_decoder_no_dts_packets++ * frame_duration));
+	if(packet->pts != AV_NOPTS_VALUE)
+		return packet->pts;
 
 	return AV_NOPTS_VALUE;
 }
@@ -634,9 +638,6 @@ uint16_t DecoderMvd_get_available_raw_image_num(uint8_t session)
 uint32_t DecoderMvd_get_image(uint8_t** raw_data, double* current_pos, uint32_t width, uint32_t height, uint8_t session)
 {
 	uint16_t buffer_num = 0;
-	double framerate = 0;
-	double current_frame = 0;
-	double timebase = 0;
 
 	if(!raw_data || !current_pos || width == 0 || height == 0 || session >= DEF_DECODER_MAX_SESSIONS)
 		goto invalid_arg;
@@ -658,15 +659,9 @@ uint32_t DecoderMvd_get_image(uint8_t** raw_data, double* current_pos, uint32_t 
 
 	*current_pos = 0;
 	buffer_num = util_mvd_video_decoder_raw_image_ready_index[session];
-	framerate = (double)DecoderDemux_format_context(session)->streams[DecoderDemux_video_stream_num(session, 0)]->avg_frame_rate.num / DecoderDemux_format_context(session)->streams[DecoderDemux_video_stream_num(session, 0)]->avg_frame_rate.den;
-	if(util_mvd_video_decoder_raw_image[session][buffer_num]->duration != 0)
-		current_frame = (double)util_mvd_video_decoder_raw_image[session][buffer_num]->pts / util_mvd_video_decoder_raw_image[session][buffer_num]->duration;
-
-	timebase = av_q2d(DecoderDemux_format_context(session)->streams[DecoderDemux_video_stream_num(session, 0)]->time_base);
-	if(timebase != 0)
-		*current_pos = (double)util_mvd_video_decoder_raw_image[session][buffer_num]->pts * timebase * 1000;//Calc pos.
-	else if(framerate != 0.0)
-		*current_pos = current_frame * (1000 / framerate);//Calc frame pos.
+	*current_pos = DecoderClock_ms(DecoderDemux_format_context(session),
+		DecoderDemux_format_context(session)->streams[DecoderDemux_video_stream_num(session, 0)],
+		util_mvd_video_decoder_raw_image[session][buffer_num]->pts);
 
 	memcpy_asm(*raw_data, util_mvd_video_decoder_raw_image[session][buffer_num]->data[0], width * height * 4);
 
@@ -718,16 +713,14 @@ uint32_t DecoderMvd_peek_image_pos(double* current_pos, uint8_t session)
 	if(!frame || frame->pts == AV_NOPTS_VALUE)
 		return DEF_ERR_OTHER;
 
-	*current_pos = (double)frame->pts * av_q2d(DecoderDemux_format_context(session)->streams[DecoderDemux_video_stream_num(session, 0)]->time_base) * 1000;
-	return DEF_SUCCESS;
+	*current_pos = DecoderClock_ms(DecoderDemux_format_context(session),
+		DecoderDemux_format_context(session)->streams[DecoderDemux_video_stream_num(session, 0)], frame->pts);
+	return isfinite(*current_pos) ? DEF_SUCCESS : DEF_ERR_OTHER;
 }
 
 void DecoderMvd_skip_image(double* current_pos, uint8_t session)
 {
 	uint16_t buffer_num = 0;
-	double framerate = 0;
-	double current_frame = 0;
-	double timebase = 0;
 
 	if(!current_pos || session >= DEF_DECODER_MAX_SESSIONS)
 		return;
@@ -740,15 +733,9 @@ void DecoderMvd_skip_image(double* current_pos, uint8_t session)
 
 	*current_pos = 0;
 	buffer_num = util_mvd_video_decoder_raw_image_ready_index[session];
-	framerate = (double)DecoderDemux_format_context(session)->streams[DecoderDemux_video_stream_num(session, 0)]->avg_frame_rate.num / DecoderDemux_format_context(session)->streams[DecoderDemux_video_stream_num(session, 0)]->avg_frame_rate.den;
-	if(util_mvd_video_decoder_raw_image[session][buffer_num]->duration != 0)
-		current_frame = (double)util_mvd_video_decoder_raw_image[session][buffer_num]->pts / util_mvd_video_decoder_raw_image[session][buffer_num]->duration;
-
-	timebase = av_q2d(DecoderDemux_format_context(session)->streams[DecoderDemux_video_stream_num(session, 0)]->time_base);
-	if(timebase != 0)
-		*current_pos = (double)util_mvd_video_decoder_raw_image[session][buffer_num]->pts * timebase * 1000;//Calc pos.
-	else if(framerate != 0.0)
-		*current_pos = current_frame * (1000 / framerate);//Calc frame pos.
+	*current_pos = DecoderClock_ms(DecoderDemux_format_context(session),
+		DecoderDemux_format_context(session)->streams[DecoderDemux_video_stream_num(session, 0)],
+		util_mvd_video_decoder_raw_image[session][buffer_num]->pts);
 
 	if(util_mvd_video_decoder_raw_image[session][buffer_num])
 	{

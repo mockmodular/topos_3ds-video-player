@@ -8,6 +8,7 @@
 #include "3ds.h"
 
 #include "system/util/decoder_demux.h"
+#include "system/util/decoder_clock.h"
 #include "system/util/err_types.h"
 #include "system/util/log.h"
 #include "system/util/util.h"
@@ -197,7 +198,7 @@ void DecoderAudio_get_info(Media_a_info* audio_info, uint8_t audio_index, uint8_
 	audio_info->bitrate = util_audio_decoder_context[session][audio_index]->bit_rate;
 	audio_info->sample_rate = util_audio_decoder_context[session][audio_index]->sample_rate;
 	audio_info->ch = util_audio_decoder_context[session][audio_index]->ch_layout.nb_channels;
-	audio_info->duration = (double)DecoderDemux_format_context(session)->duration / AV_TIME_BASE;
+	audio_info->duration = DecoderClock_duration(DecoderDemux_format_context(session));
 	if(util_audio_decoder_context[session][audio_index]->sample_fmt < 0 || util_audio_decoder_context[session][audio_index]->sample_fmt >= AV_SAMPLE_FMT_NB)
 		audio_info->sample_format = RAW_SAMPLE_INVALID;
 	else
@@ -345,8 +346,6 @@ uint32_t DecoderAudio_decode(uint32_t* samples, uint8_t** raw_data, double* curr
 {
 	int32_t ffmpeg_result = 0;
 	uint32_t copy_size_per_ch = 0;
-	double current_frame = 0;
-	double timebase = 0;
 
 	if(session >= DEF_DECODER_MAX_SESSIONS || packet_index >= DEF_DECODER_MAX_AUDIO_TRACKS || !samples || !raw_data || !current_pos)
 		goto invalid_arg;
@@ -358,9 +357,6 @@ uint32_t DecoderAudio_decode(uint32_t* samples, uint8_t** raw_data, double* curr
 	{
 		goto try_again;
 	}
-
-	if(util_audio_decoder_packet[session][packet_index]->duration != 0)
-		current_frame = (double)util_audio_decoder_packet[session][packet_index]->dts / util_audio_decoder_packet[session][packet_index]->duration;
 
 	*samples = 0;
 	*current_pos = 0;
@@ -386,11 +382,14 @@ uint32_t DecoderAudio_decode(uint32_t* samples, uint8_t** raw_data, double* curr
 		goto ffmpeg_api_failed;
 	}
 
-	timebase = av_q2d(DecoderDemux_format_context(session)->streams[DecoderDemux_audio_stream_num(session, packet_index)]->time_base);
-	if(timebase != 0)
-		*current_pos = (double)util_audio_decoder_packet[session][packet_index]->dts * timebase * 1000;
-	else
-		*current_pos = current_frame * ((1000.0 / util_audio_decoder_raw_data[session][packet_index]->sample_rate) * util_audio_decoder_raw_data[session][packet_index]->nb_samples);
+	{
+		const AVFormatContext* fmt = DecoderDemux_format_context(session);
+		uint8_t index = DecoderDemux_audio_stream_num(session, packet_index);
+		const AVPacket* pkt = util_audio_decoder_packet[session][packet_index];
+		*current_pos = DecoderClock_frame_ms(fmt, index, util_audio_decoder_raw_data[session][packet_index]);
+		if(!isfinite(*current_pos))
+			*current_pos = DecoderClock_ms(fmt, fmt->streams[index], pkt->pts == AV_NOPTS_VALUE ? pkt->dts : pkt->pts);
+	}
 
 	copy_size_per_ch = util_audio_decoder_raw_data[session][packet_index]->nb_samples * util_audio_decoder_sample_format_size_table[util_audio_decoder_context[session][packet_index]->sample_fmt];
 	free(*raw_data);

@@ -8,6 +8,7 @@ extern void memcpy_asm(uint8_t*, uint8_t*, uint32_t);
 #include "vid_screen.h"
 #include "video_player.h"
 
+#include <math.h>
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
@@ -667,7 +668,8 @@ void Vid_decode_video_thread(void* arg)
 					{
 						uint8_t expected = VID_DRAIN_REQUESTED;
 						__atomic_compare_exchange_n(&vid_player.video_drain_state, &expected, VID_DRAIN_DONE,
-						false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+							false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+						LightEvent_Signal(&vid_player.convert_wakeup_event);
 					}
 					break;
 				}
@@ -751,7 +753,7 @@ typedef struct
 
 /* While SEEKING: look at the next decoded frame and drop it if it ends before the target.
  * Returns true if the frame is to be shown, false if there is nothing to show yet. */
-static bool vid_convert_seek_filter(Vid_convert_seek* seek, uint8_t packet_index)
+static bool vid_convert_seek_filter(Vid_convert_seek* seek, uint8_t packet_index, uint16_t available)
 {
 	bool is_hw = ((vid_player.sub_state & PLAYER_SUB_STATE_HW_DECODING) != 0);
 	bool drop = false;
@@ -773,6 +775,29 @@ static bool vid_convert_seek_filter(Vid_convert_seek* seek, uint8_t packet_index
 		result = Util_decoder_mvd_peek_image_pos(&pos, DEF_VID_DECORDER_SESSION_ID);
 	else
 		result = Util_decoder_video_peek_image_pos(&pos, packet_index, DEF_VID_DECORDER_SESSION_ID);
+
+	/* Keep one candidate in its existing raw slot until the next frame arrives.
+	 * If video ends first, publish that frame without rewinding the sound.
+	 * Wait only while dropping preroll, never on ordinary playback. */
+	if(result == DEF_SUCCESS && pos + frametime <= target + VID_SEEK_POS_TOLERANCE_MS && available == 1)
+	{
+		if(__atomic_load_n(&vid_player.video_drain_state, __ATOMIC_ACQUIRE) != VID_DRAIN_DONE)
+		{
+			LightEvent_WaitTimeout(&vid_player.convert_wakeup_event, VID_CONVERT_STARVED_WAIT_NS);
+			return false;
+		}
+		// Drain may have appended more frames after the caller counted them.
+		available = is_hw ? Util_decoder_mvd_get_available_raw_image_num(DEF_VID_DECORDER_SESSION_ID)
+			: Util_decoder_video_get_available_raw_image_num(packet_index, DEF_VID_DECORDER_SESSION_ID);
+		if(available == 1)
+		{
+			seek->target_reached = true;
+			seek->reached_unreported = true;
+			return true;
+		}
+	}
+	if(result == DEF_SUCCESS && (!seek->has_last_pos || pos > seek->last_pos))
+		__atomic_add_fetch(&vid_player.seek_video_progress, 1, __ATOMIC_RELAXED);
 
 	//No timestamp: it directly follows the previous frame.
 	if(result != DEF_SUCCESS && seek->has_last_pos)
@@ -808,10 +833,6 @@ static bool vid_convert_seek_filter(Vid_convert_seek* seek, uint8_t packet_index
 		double unused = 0;
 
 		seek->has_dropped = true;
-		//Written before the frame leaves the raw queue: the decode thread reads it once that is empty.
-		if(result == DEF_SUCCESS && pos >= 0)
-			vid_player.seek_last_dropped_pos_ms = pos;
-		__atomic_thread_fence(__ATOMIC_SEQ_CST);
 
 		if(is_hw)
 			Util_decoder_mvd_skip_image(&unused, DEF_VID_DECORDER_SESSION_ID);
@@ -835,6 +856,7 @@ void Vid_convert_thread(void* arg)
 	uint32_t result = DEF_ERR_OTHER;
 	double total_delay = 0;
 	Vid_convert_seek seek = { 0, };
+	double next_video_ms = 0;
 	TickCounter conversion_time_counter = { 0, };
 	/* Reuse the container; decoded pixels remain owned by FFmpeg references. */
 	AVFrame* direct_frame = av_frame_alloc();
@@ -875,6 +897,8 @@ void Vid_convert_thread(void* arg)
 					should_convert = true;
 					packet_index = 0;
 					total_delay = 0;
+					next_video_ms = 0;
+					memset(&seek, 0, sizeof(seek));
 
 					break;
 				}
@@ -896,7 +920,8 @@ void Vid_convert_thread(void* arg)
 					}
 
 					//A new seek starts after this: nothing of it has been seen yet.
-					memset(&seek, 0x0, sizeof(seek));
+					memset(&seek, 0, sizeof(seek));
+					next_video_ms = 0;
 
 					//Notify we've done clearing cache.
 					DEF_LOG_RESULT_SMART(result, Vid_queue_add_control(&vid_player.decode_thread_notification_queue, CONVERT_THREAD_FINISHED_CLEARING_CACHE,
@@ -976,7 +1001,7 @@ void Vid_convert_thread(void* arg)
 				continue;
 			}
 			else if(vid_player.state == PLAYER_STATE_SEEKING && vid_player.video_frametime[packet_index] != 0
-			&& !vid_convert_seek_filter(&seek, packet_index))
+			&& !vid_convert_seek_filter(&seek, packet_index, num_of_cached_raw_images))
 			{
 				//Seeking: the frame on screen at the target has not come yet.
 				continue;
@@ -1044,7 +1069,15 @@ void Vid_convert_thread(void* arg)
 
 				if(result == DEF_SUCCESS)
 				{
-					//Update video position.
+					// Never feed AV_NOPTS_VALUE or NaN into the UI or A/V clock.
+					if(!isfinite(pos))
+					{
+						if(seek.reached_unreported)
+							pos = seek.has_last_pos ? seek.last_pos : vid_player.seek_demux_target_ms;
+						else
+							pos = next_video_ms;
+					}
+					next_video_ms = pos + vid_player.video_frametime[packet_index];
 					vid_player.video_current_pos[packet_index] = (pos - (vid_player.video_frametime[packet_index] * buffer_health));
 
 					//Update current media position.
