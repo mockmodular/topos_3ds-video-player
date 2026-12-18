@@ -43,6 +43,9 @@ void Draw_text_cache_destroy(Draw_text_cache* cache);
 */
 void Draw_text_cache_clear(Draw_text_cache* cache);
 
+// Drop all layouts before releasing or replacing a borrowed font.
+void Draw_text_cache_set_font(Draw_text_cache* cache, C2D_Font font);
+
 /**
  * @brief Get the laid out (parsed and optimized) text for str[0..len).
  * @param cache (in) Cache, NULL is allowed (returns false).

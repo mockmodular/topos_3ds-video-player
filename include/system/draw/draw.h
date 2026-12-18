@@ -325,6 +325,9 @@ void Draw_debug_info(bool is_night, uint32_t free_ram, uint32_t free_linear_ram)
 */
 void Draw_frame_ready(void);
 
+// Borrow the selected panel font for overlays on the rendering thread.
+void Draw_set_text_font(C2D_Font font);
+
 /**
  * @brief Ready screen and fill it with abgr8888.
  * Do nothing if draw API is not initialized.

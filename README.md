@@ -98,16 +98,29 @@ The bottom screen panel has been rebuilt from scratch with three navigation sect
 - Seek bar with time display and clear status feedback
 - Error overlay for file open failures, correctly layered above all other UI
 
-### Settings — restructured into submenus
+### Settings
 
-Settings are now organized into four submenus instead of a flat list:
+The main settings page includes volume, audio track selection, UI mode and four submenus.
 
-- **Volume** — playback volume
-- **Custom** — seek step size, remember playback position, auto-dim, power saving, root directory, UI mode
-- **Video** — 3D/2D/auto mode, texture filter (Bilinear / Nearest / Auto), scaling mode, left-right eye swap
-- **Advanced** — hardware decode, color conversion mode (CPU / Y2R / Y2R×2), model simulation, multi-thread decode, audio/video track toggles
+- **Subtitles** — enable plain-text subtitles, choose internal or external priority, select an embedded track and set the text size from 12 to 24 pixels.
+- **Custom** — set the seek step, seek mode, file browser root, auto-dim, power saving and font.
+- **Video** — select the screen mode, texture filter, scaling and left/right eye order.
+- **Advanced** — configure hardware decoding, color conversion, model simulation, multithreading and audio/video playback.
 
-Settings persist to `/3ds/topos/topos_setting.txt` across reboots.
+Settings persist in `/3ds/topos/topos_setting.txt` across reboots.
+
+#### System font
+
+Choose **Settings → Custom → Font** to use one system font for menus, file names, overlays and subtitles. The change takes effect on the next frame. Existing settings files default to `chn` until you choose another font.
+
+| Option | System font |
+| --- | --- |
+| `kor` | Korean |
+| `std` | Standard (Japanese and Western languages) |
+| `twn` | Traditional Chinese |
+| `chn` | Simplified Chinese (default) |
+
+Missing characters use the selected font’s replacement symbol. If the selected font archive is unavailable, the menu displays `font (unavailable)` and topos uses the device’s default font. No fonts are bundled with the player.
 
 
 ---

@@ -45,6 +45,7 @@ void Vid_init_settings(void)
 	vid_player.video_scale_mode = VID_SCALE_FIT;
 	vid_player.seek_duration = 10;
 	vid_player.subtitles = (VidSubPrefs){.pixels = 16};
+	vid_player.font_choice = VID_FONT_CHN;
 	vid_player.seek_exact = false;
 	/* Output volume; missing <7> in old settings also falls back to unity gain. */
 	Vid_set_volume(100);
@@ -95,6 +96,13 @@ void Vid_init_hidden_settings(void)
 	}
 }
 
+static uint8_t parse_font_choice(const char *s)
+{
+	if (s && s[0] >= '0' && s[0] < '0' + VID_FONT_COUNT && !s[1])
+		return (uint8_t)(s[0] - '0');
+	return VID_FONT_CHN;
+}
+
 uint32_t Vid_load_settings(void)
 {
 	uint8_t settings_valid_until = 0;
@@ -129,6 +137,7 @@ uint32_t Vid_load_settings(void)
 		{
 		const uint8_t settings_element_list[] =
 		{
+			SETTINGS_ELEMENTS_V19,
 			SETTINGS_ELEMENTS_V18,
 			SETTINGS_ELEMENTS_V17,
 			SETTINGS_ELEMENTS_V16,
@@ -232,6 +241,8 @@ uint32_t Vid_load_settings(void)
 	if(settings_valid_until >= SETTINGS_ELEMENTS_V17)
 		vid_player.seek_exact = (strtoul(DEF_STR_NEVER_NULL(&out_data[29]), NULL, 10) == 1);
 	vid_player.subtitles = (VidSubPrefs){.pixels = 16};
+	vid_player.font_choice = settings_valid_until >= SETTINGS_ELEMENTS_V19
+		? parse_font_choice(DEF_STR_NEVER_NULL(&out_data[35])) : VID_FONT_CHN;
 	if(settings_valid_until >= SETTINGS_ELEMENTS_V18)
 	{
 		VidSubPrefs *prefs = &vid_player.subtitles;
@@ -358,6 +369,7 @@ uint32_t Vid_save_settings(void)
 	const VidSubPrefs *prefs = &vid_player.subtitles;
 	Util_str_format_append(&data, "<30>%d</30><31>%d</31><32>%d</32><33>%s</33><34>%u</34>",
 		(int)prefs->enabled, (int)prefs->external, (int)prefs->pixels, prefs->language, prefs->occurrence);
+	Util_str_format_append(&data, "<35>%u</35>", (unsigned)__atomic_load_n(&vid_player.font_choice, __ATOMIC_ACQUIRE));
 
 	{
 		Topos_md_bundle b = { 0, };

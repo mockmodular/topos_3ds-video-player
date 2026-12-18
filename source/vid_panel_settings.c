@@ -16,7 +16,7 @@
 
 /* ── Sub-page row tables ────────────────────────────────────────────────
  * ROOT   : volume, track, custom, video, advanced, ui mod (UI labels and options all lowercase)
- * CUSTOM : seek step, seek mode (exact / keyframe), browse root (/movies / sd root), auto dim (5s), eco
+ * CUSTOM : seek step, seek mode (exact / keyframe), browse root (/movies / sd root), auto dim (5s), eco, font
  * VIDEO  : 3d or 2d / tex filter / scale / 3d eyes swap
  * ADVANCED: HW decode(auto) / HW color / fake model / multi decode / no audio / no video (MVD upload = Unroll4 fixed)
  * ────────────────────────────────────────────────────────────────────── */
@@ -115,6 +115,11 @@ static const VpSettingRowDesc s_custom_rows[] = {
         VP_SETTING_ROW_CHOICE, VP_SETTING_ID_ECO_MODE,
         "eco mode",
         2, {"off", "on"}, 0, 0
+    },
+    {
+        VP_SETTING_ROW_CHOICE, VP_SETTING_ID_FONT,
+        "font",
+        VID_FONT_COUNT, {"kor", "std", "twn", "chn"}, 0, 0
     },
 };
 
@@ -243,6 +248,7 @@ static int get_value(VpSettingId id)
 {
     Sem_config cfg = { 0, };
     switch (id) {
+        case VP_SETTING_ID_FONT: return __atomic_load_n(&vid_player.font_choice, __ATOMIC_ACQUIRE);
         case VP_SETTING_ID_SUB_ENABLE: return vid_player.subtitles.enabled;
         case VP_SETTING_ID_SUB_PRIORITY: return vid_player.subtitles.external;
         case VP_SETTING_ID_SUB_SIZE: return vid_player.subtitles.pixels;
@@ -317,6 +323,12 @@ static void set_value(VpSettingId id, int v)
 {
     Sem_config cfg = { 0, };
     switch (id) {
+        case VP_SETTING_ID_FONT:
+            if (v < 0 || v >= VID_FONT_COUNT) break;
+            __atomic_store_n(&vid_player.font_choice, (uint8_t)v, __ATOMIC_RELEASE);
+            Draw_set_refresh_needed(true);
+            Vid_save_settings();
+            break;
         case VP_SETTING_ID_SUB_ENABLE:
         case VP_SETTING_ID_SUB_PRIORITY:
         case VP_SETTING_ID_SUB_SIZE:

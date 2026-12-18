@@ -90,6 +90,13 @@ void Draw_text_cache_clear(Draw_text_cache* cache)
 	cache->arena_used = 0;
 }
 
+void Draw_text_cache_set_font(Draw_text_cache* cache, C2D_Font font)
+{
+	if(!cache || cache->font == font) return;
+	Draw_text_cache_clear(cache);
+	cache->font = font;
+}
+
 bool Draw_text_cache_get(Draw_text_cache* cache, const char* str, size_t len, C2D_Text* out_text)
 {
 	uint32_t hash = 0;

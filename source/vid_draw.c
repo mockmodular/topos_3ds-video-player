@@ -308,6 +308,7 @@ void Vid_main(void)
 	{
 		Draw_set_refresh_needed(false);
 		Draw_frame_ready();
+		Vid_panel_sync_font();
 
 		/* FrameBegin waits for the previous GPU draw before its old slots
 		 * become writable. Publish both eyes before waking conversion. */

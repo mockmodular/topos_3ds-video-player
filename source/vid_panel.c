@@ -33,6 +33,8 @@
  * Static state (private to this module)
  * ────────────────────────────────────────────────────────────────────────────*/
 static C2D_Font    s_font = NULL;
+static unsigned    s_applied_font = VID_FONT_COUNT;
+static bool        s_font_unavailable;
 static C2D_TextBuf s_tbuf = NULL;
 /* Layout cache for s_font: unchanged strings are not re-parsed on every redraw (see text_cache.h).
  * NULL is fine: p_text_layout() then parses into s_tbuf every time, as before. */
@@ -707,6 +709,8 @@ static void draw_setting_panel(void)
                 C2D_DrawText(&t, C2D_WithColor, 68, text_y, VP_Z_ROW_TEXT,
                              scale, VP_FONT_SCALE, VP_COL_TEXT);
             }
+        } else if (d->id == VP_SETTING_ID_FONT && s_font_unavailable) {
+            p_draw_text("font (unavailable)", VP_TEXT_PAD + 4, text_y, VP_COL_TEXT);
         } else p_draw_text(d->label, VP_TEXT_PAD + 4, text_y, VP_COL_TEXT);
 
         switch (d->kind) {
@@ -801,27 +805,24 @@ static void draw_setting_panel(void)
 }
 
 
-/* Citro2D uses NULL to draw with the mapped system font. When the
- * requested font is native, that is success, not a reason to try another
- * region. Only a cross-region archive has an owned C2D_Font handle.
- * Menu_init keeps cfgu open throughout the player's lifetime. */
-static C2D_Font p_load_panel_font(void)
+/* Citro2D represents the already mapped regional font with NULL. All four
+ * standard regions share one archive. Only non-native handles are owned here. */
+static bool p_load_panel_font(unsigned choice, C2D_Font *out)
 {
-    u8 region = 0;
-    if (R_SUCCEEDED(CFGU_SecureInfoGetRegion(&region))) {
-        const CFG_Region preferred[] = {CFG_REGION_CHN, CFG_REGION_TWN};
-        for (size_t i = 0; i < sizeof(preferred) / sizeof(preferred[0]); ++i) {
-            if (preferred[i] == region) {
-                if (R_SUCCEEDED(fontEnsureMapped())) return NULL;
-                continue;
-            }
-            C2D_Font loaded = C2D_FontLoadSystem(preferred[i]);
-            if (loaded) return loaded;
-        }
-    }
-    /* Unknown region or no usable CJK archive: use the native font. */
-    fontEnsureMapped();
-    return NULL;
+    static const CFG_Region regions[VID_FONT_COUNT] = {
+        [VID_FONT_KOR] = CFG_REGION_KOR, [VID_FONT_STD] = CFG_REGION_JPN,
+        [VID_FONT_TWN] = CFG_REGION_TWN, [VID_FONT_CHN] = CFG_REGION_CHN,
+    };
+    *out = NULL;
+    u8 region;
+    if (choice >= VID_FONT_COUNT || R_FAILED(CFGU_SecureInfoGetRegion(&region)))
+        return false;
+    bool standard = region == CFG_REGION_JPN || region == CFG_REGION_USA ||
+                    region == CFG_REGION_EUR || region == CFG_REGION_AUS;
+    if (region == regions[choice] || (standard && choice == VID_FONT_STD))
+        return R_SUCCEEDED(fontEnsureMapped());
+    *out = C2D_FontLoadSystem(regions[choice]);
+    return *out != NULL;
 }
 
 /* ──────────────────────────────────────────────────────────────────────────────
@@ -831,7 +832,10 @@ static C2D_Font p_load_panel_font(void)
 void Vid_panel_init(VidPanelCtx ctx)
 {
     s_ctx = ctx;
-    s_font = p_load_panel_font();
+    // Settings are read after panel initialization. Load only the saved choice
+    // on the first rendered frame.
+    s_applied_font = VID_FONT_COUNT;
+    s_font_unavailable = false;
 
     s_tbuf = C2D_TextBufNew(VP_TEXT_BUF_CHARS);
     /* Optional: on failure text is parsed every time as before. Bound to s_font: destroyed before it. */
@@ -865,6 +869,30 @@ static unsigned sub_size, sub_lines;
 static float sub_scale;
 static C2D_Text sub_rows[5];
 
+// The HID callback only publishes the choice. Wait for FrameBegin to finish
+// the previous GPU draw before retiring glyph sheets used by either screen.
+void Vid_panel_sync_font(void)
+{
+    unsigned choice = __atomic_load_n(&vid_player.font_choice, __ATOMIC_ACQUIRE);
+    if (choice == s_applied_font) return;
+
+    Draw_text_cache_set_font(s_tcache, NULL);
+    Draw_set_text_font(NULL);
+    if (s_tbuf) C2D_TextBufClear(s_tbuf);
+    if (sub_buf) C2D_TextBufClear(sub_buf);
+    memset(sub_rows, 0, sizeof(sub_rows));
+    sub_size = sub_lines = 0;
+    if (s_font) C2D_FontFree(s_font);
+
+    // A missing archive leaves the mapped system font available for the UI.
+    // Never search other archives or replace individual characters.
+    s_font_unavailable = !p_load_panel_font(choice, &s_font);
+    s_applied_font = choice;
+    Draw_text_cache_set_font(s_tcache, s_font);
+    Draw_set_text_font(s_font);
+}
+
+
 bool Vid_panel_prepare_subtitle(int64_t ms, unsigned pixels)
 {
     char text[SUB_TEXT_CAP];
@@ -877,7 +905,11 @@ bool Vid_panel_prepare_subtitle(int64_t ms, unsigned pixels)
     sub_size = pixels;
     sub_lines = 0;
     FINF_s *info = C2D_FontGetInfo(s_font);
-    sub_scale = (float)pixels / (info && info->height ? (float)info->height : 30.0f);
+    // Citro2D scales every font to a 30 px cell. Measure raw advances with
+    // the same cell height to keep wrapping and drawing in agreement.
+    sub_scale = (float)pixels / 30.0f;
+    float advance_scale = (float)pixels / (info && info->tglp && info->tglp->cellHeight
+        ? (float)info->tglp->cellHeight : 30.0f);
     char *line = text;
     while (*line && sub_lines < sizeof(sub_rows)/sizeof(sub_rows[0])) {
         char *p = line, *space = NULL;
@@ -889,7 +921,7 @@ bool Vid_panel_prepare_subtitle(int64_t ms, unsigned pixels)
             if (len <= 0) break;
             int index = C2D_FontGlyphIndexFromCodePoint(s_font, cp);
             charWidthInfo_s *w = C2D_FontGetCharWidthInfo(s_font, index);
-            width += (w ? (float)w->charWidth : 30.0f) * sub_scale;
+            width += (w ? (float)w->charWidth : 30.0f) * advance_scale;
             if (*p == ' ') space = p;
             if (width > 380.0f && p != line) {
                 if (space && space != line) p = space;
@@ -931,6 +963,7 @@ void Vid_panel_exit(void)
     sub_lines = sub_size = 0;
     Draw_text_cache_destroy(s_tcache); s_tcache = NULL;
     if (s_tbuf) { C2D_TextBufDelete(s_tbuf); s_tbuf = NULL; }
+    Draw_set_text_font(NULL);
     if (s_font)  { C2D_FontFree(s_font);        s_font  = NULL; }
     s_touch_x0 = s_touch_y0 = -1;
     s_quick_menu_open = false;

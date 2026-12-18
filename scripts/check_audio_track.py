@@ -49,6 +49,7 @@ PREAMBLE = r'''
 #define VID_FIXED_RESTART_PLAYBACK_THRESHOLD 24
 static struct {
  VidSubPrefs subtitles;
+ uint8_t font_choice;
  bool seek_exact,auto_dim_5s,ui_mod,disable_audio,disable_video,use_hw_decoding,use_hw_decoding_pending;
  bool use_multi_threaded_decoding,sbs_swap_eyes;
  uint8_t fs_browser_root_mode,texture_filter_mode,video_scale_mode,seek_duration;
@@ -92,9 +93,20 @@ int main(void) {
  assert(!vid_player.seek_exact);
  assert(!vid_player.subtitles.enabled && vid_player.subtitles.pixels==16);
  vid_player.subtitles=(VidSubPrefs){true,true,24,"sdfgs3fw",2};
- vid_player.seek_exact=true; Vid_save_settings();
+ assert(vid_player.font_choice==VID_FONT_CHN);
+ vid_player.seek_exact=true;
+ for(uint8_t i=0; i<VID_FONT_COUNT; i++) {
+  vid_player.font_choice=i;
+  Vid_save_settings();
+  vid_player.font_choice=255;
+  Vid_load_settings();
+  assert(vid_player.font_choice==i);
+ }
+ char* fonttag=strstr(disk,"<35>"); assert(fonttag); *fonttag=0;
+ vid_player.font_choice=VID_FONT_KOR;
  vid_player.subtitles=(VidSubPrefs){0};
  Vid_load_settings();
+ assert(vid_player.font_choice==VID_FONT_CHN);
  assert(vid_player.subtitles.enabled && vid_player.subtitles.external && vid_player.subtitles.pixels==24);
  assert(!strcmp(vid_player.subtitles.language,"sdfgs3fw") && vid_player.subtitles.occurrence==2);
  char* subtag=strstr(disk,"<30>"); assert(subtag); *subtag=0;
@@ -163,6 +175,8 @@ def main():
     assert len(assignments) == 2 and all(start < m.start() < end for m in assignments), \
         "only a fresh playback open may choose the track"
     code = PREAMBLE + "\n" + "\n".join(re.findall(r"^#define SETTINGS_ELEMENTS_.*", state, re.M)) + "\n"
+    code += re.search(r"enum \{ VID_FONT_KOR,[^}]+\};", state).group() + "\n"
+    code += function("source/vid_settings.c", "parse_font_choice")
     code += function("source/system/util/util.c", "Util_parse_file")
     for name in ("Vid_init_settings", "Vid_load_settings", "Vid_save_settings"):
         code += function("source/vid_settings.c", name)

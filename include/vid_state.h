@@ -92,7 +92,11 @@
 #define SETTINGS_ELEMENTS_V16						(uint8_t)(29)
 #define SETTINGS_ELEMENTS_V17						(uint8_t)(30)
 #define SETTINGS_ELEMENTS_V18						(uint8_t)(35)
-#define SETTINGS_ELEMENTS_NEWEST					(uint8_t)(SETTINGS_ELEMENTS_V18)
+#define SETTINGS_ELEMENTS_V19						(uint8_t)(36)
+#define SETTINGS_ELEMENTS_NEWEST					(uint8_t)(SETTINGS_ELEMENTS_V19)
+
+// Saved as field 35. Keep these values in the same order as the Custom row.
+enum { VID_FONT_KOR, VID_FONT_STD, VID_FONT_TWN, VID_FONT_CHN, VID_FONT_COUNT };
 
 /* File browser top level: TF root vs sdmc:/movies（若不存在则尝试旧名 sdmc:/movie）。 */
 #define VID_FS_BROWSER_ROOT_MOVIE					(uint8_t)(0)
@@ -291,6 +295,7 @@ typedef struct
 	uint8_t video_scale_mode;		/* VID_SCALE_PIXEL_PERFECT / VID_SCALE_FIT */
 	uint8_t seek_duration;
 	VidSubPrefs subtitles;
+	uint8_t font_choice;
 	bool seek_exact;			/* true = start exactly at the chosen time; false (default) = at the keyframe before it. */
 	uint16_t volume;			/* NDSP output volume, 0–100; queued PCM remains unscaled. */
 	uint8_t audio_track;		/* Preferred audio index, 0–3; applied on the next explicit file open. */
