@@ -41,7 +41,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (tmp / "main.c").write_text(MAIN)
     exe = tmp / "check.exe"
     subprocess.run(["gcc", "-std=gnu99", "-O2", "-Wall", "-Wextra", "-Werror", f"-I{ROOT / 'include'}", tmp / "main.c",
-                    ROOT / "source/subtitle_text.c", ROOT / "source/gbk_table.c", "-o", exe], check=True)
+                    ROOT / "source/subtitles/subtitle_text.c", ROOT / "source/subtitles/gbk_table.c", "-o", exe], check=True)
 
     def load(data, kind="srt"):
         path = tmp / f"t.{kind}"

@@ -98,7 +98,10 @@ float Font_latin(const char *text, float x, float cy, float z, unsigned px, uint
     const unsigned char *start = (const unsigned char *)text;
     unsigned width = atlas ? text_width(atlas, start) : 0;
     /* Fall back for the entire string, preserving the previous OSD line spacing. */
-    if (!width) return Font_label(text, x, cy, z, px == 11 ? 0.36f : px / 30.0f, color, align);
+    if (!width) {
+        const float scale = px == 11 ? 0.36f : px / 30.0f;
+        return color ? Font_label(text, x, cy, z, scale, color, align) : Font_width(text, scale);
+    }
     if (!color) return width;
     if (align == FONT_RIGHT) x -= width;
     else if (align == FONT_CENTER) x -= width * 0.5f;

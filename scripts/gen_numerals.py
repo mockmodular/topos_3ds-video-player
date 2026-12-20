@@ -1,4 +1,4 @@
-"""Draw the large numerals and the word "topos" and write source/vid_numerals.c.
+"""Draw the large numerals and the word "topos" and write source/ui/vid_numerals.c.
 
 The shapes are single lines drawn for this player (no font file is used). Each glyph is a path in
 pixels: cap height 44, baseline at y = 44. They are stroked with one width, rasterized with
@@ -179,4 +179,4 @@ if __name__ == "__main__":
     out += ["\t" + ",".join(map(str, data[i:i + 64])) + "," for i in range(0, len(data), 64)]
     out += ["};", ""]
     root = Path(__file__).resolve().parents[1]
-    (root / "source/vid_numerals.c").write_text("\n".join(out), encoding="ascii", newline="\n")
+    (root / "source/ui/vid_numerals.c").write_text("\n".join(out), encoding="ascii", newline="\n")

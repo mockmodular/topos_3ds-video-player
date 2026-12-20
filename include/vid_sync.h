@@ -23,6 +23,7 @@ void Vid_set_preview_pending(bool pending);
 bool Vid_preview_pending(void);
 
 void Vid_clock_init(void);
+void Vid_clock_format(uint32_t rate, uint32_t channels);
 void Vid_clock_reset(double position);
 uint32_t Vid_clock_enqueue(const uint8_t *pcm, uint32_t bytes, double end);
 bool Vid_clock_sample(double *position);
@@ -32,8 +33,8 @@ void Vid_timeline_open(double duration);
 void Vid_timeline_update(bool ended);
 void Vid_timeline_video(uint8_t eye, double position);
 void Vid_timeline_progress(double percent);
-double Vid_get_first_flip_delay(Vid_eye eye);
+double Vid_get_first_flip_delay(Vid_eye eye, double frame);
 double Vid_next_flip(double now, double previous, double frame, double delay);
-double Vid_schedule_frame(Vid_eye eye, double now);
+double Vid_schedule_frame(Vid_eye eye, double now, double previous, double frame);
 
 #endif //!defined(DEF_VID_SYNC_HPP)

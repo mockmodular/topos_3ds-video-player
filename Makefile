@@ -33,7 +33,8 @@ include $(DEVKITARM)/3ds_rules
 #---------------------------------------------------------------------------------
 TARGET		:=	$(notdir $(CURDIR))
 BUILD		:=	build
-SOURCES		:=	source source/system source/system/util source/system/draw source/system/font
+SOURCES		:=	source/player source/media source/timing source/renderer source/ui source/storage source/subtitles source/app \
+				source/system source/system/util source/system/draw source/system/font
 DATA		:=	data
 INCLUDES	:=	include library/include
 GRAPHICS	:=	gfx
@@ -123,7 +124,7 @@ LDFLAGS		+= -Wl,--wrap,pthread_once,--wrap,pthread_cond_init,--wrap,pthread_cond
 LDFLAGS		+= -Wl,--wrap,pthread_cond_broadcast,--wrap,pthread_cond_destroy,--wrap,pthread_create,--wrap,pthread_join
 LDFLAGS		+= -Wl,--wrap,pthread_attr_init,--wrap,pthread_attr_destroy,--wrap,pthread_attr_setstacksize
 
-LIBS		:= -lswresample -lavformat -lswscale -lavcodec -lavutil -lcitro2d -lcitro3d -lx264 -lmp3lame
+LIBS		:= -lswresample -lavformat -lswscale -lavcodec -lavutil -lcitro2d -lcitro3d
 LIBS		+= -ldav1d -lctru -lz -lm
 
 #---------------------------------------------------------------------------------

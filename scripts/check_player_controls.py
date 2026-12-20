@@ -11,7 +11,8 @@ setup = r"""
 #include <stddef.h>
 #include <stdio.h>
 #include <math.h>
-#include "vid_seek_engine.h"
+#include "vid_seek_internal.h"
+#include "vid_lifetime.h"
 typedef int LightLock;
 #define LightLock_Init(p) (*(p)=0)
 #define LightLock_Lock(p) assert(!(*(p))++)
@@ -22,7 +23,7 @@ typedef int LightLock;
 #define Util_speaker_resume(s) (++resumes)
 enum { PLAYER_STATE_IDLE, PLAYER_STATE_PREPARE_PLAYING, PLAYER_STATE_PLAYING,
  PLAYER_STATE_PAUSE, PLAYER_STATE_BUFFERING, PLAYER_STATE_PREPARE_SEEKING, PLAYER_STATE_SEEKING,
- PLAYER_SUB_STATE_RESUME_LATER=8, PLAYER_SUB_STATE_POST_SEEK_BUFFERING=32, DEF_SUCCESS=0 };
+ DEF_SUCCESS=0 };
 typedef int Vid_player_main_state;
 typedef struct { double seek_duration; } Prefs;
 #define Vid_settings_read() ((Prefs){10})
@@ -34,14 +35,27 @@ static int signals, pauses, resumes, posts, full;
 static uint64_t now=1000;
 #define osGetTime() now
 #define Util_queue_add(q,e,p,w,f) (full ? 1 : (++posts,0))
-#define VidSeekBar_touch_x_to_pos(x,d) ((d)*(x)/100.0)
 """
-code = setup + re.sub(r"^#include .*", "", (ROOT/"source/vid_seek_engine.c").read_text(encoding="utf8"), flags=re.M)
-for name in ["Player_transition", "Player_apply_pause", "Player_finish_wait"]:
-    code += function("source/vid_control.c", name)
+def implementation(name):
+    return re.sub(r"^#include .*", "", (ROOT / ("source/player/vid_" + name + ".c")).read_text(encoding="utf8"), flags=re.M)
+
+
+types = (ROOT / "include/vid_playback.h").read_text(encoding="utf8")
+code = setup + types[types.index("typedef struct"):]+implementation("lifetime")+implementation("playback")+implementation("seek_engine")
 code += r"""
 int main(void) {
  VidSeekEngine_init();
+ uint32_t old = Vid_session_id(), msg=Vid_tag(old,13), opcode=0;
+ Vid_begin_session();
+ assert(!Vid_receive(msg,Vid_session_id(),&opcode));
+ assert(Vid_receive(13,Vid_session_id(),&opcode) && opcode==13);
+ VidSeekEngine_mark_playback_started(old);
+ assert(!VidSeekEngine_started());
+ VidSeekEngine_mark_playback_started(Vid_session_id());
+ msg=Vid_tag(Vid_seek_id(),42);
+ assert(Vid_receive(msg,Vid_seek_id(),&opcode) && opcode==42);
+ Vid_begin_seek();
+ assert(!Vid_receive(msg,Vid_seek_id(),&opcode) && VidSeekEngine_started());
  double target;
  assert(!VidSeekEngine_preview_to(1200));
  vid_player.media_duration=60000;vid_player.media_current_pos=10000;
@@ -62,13 +76,28 @@ int main(void) {
  now++;full=1;VidSeekEngine_retry();assert(posts==1);
  full=0;VidSeekEngine_retry();VidSeekEngine_retry();
  assert(posts==2 && VidSeekEngine_take(&target) && target==999);
- assert(Player_apply_pause(true)); Player_finish_wait();assert(vid_player.state==PLAYER_STATE_PAUSE);
+ assert(Player_apply_pause(true)); Player_finish_wait();assert(Player_phase()==PLAYER_STATE_PAUSE);
  assert(Player_apply_pause(false) && signals==1 && resumes==1);
  assert(Player_apply_pause(true) && pauses==1);
+ Playback_home(true); Playback_home(false);
+ assert(Player_phase()==PLAYER_STATE_PAUSE && Playback_paused());
  Player_transition(PLAYER_STATE_BUFFERING);assert(Player_apply_pause(false));
- vid_player.user_playback_paused=true;Player_finish_wait();
- assert(vid_player.state==PLAYER_STATE_PAUSE && resumes==1);
- VidSeekEngine_on_bar_drag(110);VidSeekEngine_on_bar_commit();
+ Player_apply_pause(true);Player_finish_wait();
+ assert(Player_phase()==PLAYER_STATE_PAUSE && resumes==1);
+ Player_transition(PLAYER_STATE_SEEKING);
+ Player_transition(PLAYER_STATE_BUFFERING);
+ assert(Playback_read().buffering_after_seek);
+ VidSeekEngine_on_kbd_lr_preview_fwd();
+ assert(VidSeekEngine_get_view().display_pos_ms==10999);
+ VidSeekEngine_cancel_kbd_preview();
+ Player_finish_wait();assert(!Playback_read().buffering_after_seek);
+ Player_transition(PLAYER_STATE_BUFFERING);
+ assert(!Playback_read().buffering_after_seek);
+ Player_finish_wait();
+ VidSeekEngine_on_bar_drag(1600);
+ Playback_end();VidSeekEngine_on_bar_commit();
+ assert(VidSeekEngine_take(&target) && target==1600 && Playback_paused());
+ VidSeekEngine_on_bar_drag(66000);VidSeekEngine_on_bar_commit();
  assert(VidSeekEngine_take(&target) && target==60000);
  assert(VidSeekEngine_preview_to(-33) && VidSeekEngine_preview_commit());
  VidSeekEngine_reset(); assert(!VidSeekEngine_take(&target));

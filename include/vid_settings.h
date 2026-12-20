@@ -19,6 +19,9 @@
 #define VID_SCALE_PIXEL_PERFECT						((uint8_t)0)
 #define VID_SCALE_FIT								((uint8_t)1)
 
+/* Signed horizontal pixels per physical eye. Positive brings text forward. */
+enum { VID_SUB_DEPTH_MIN = -2, VID_SUB_DEPTH_DEFAULT = 1, VID_SUB_DEPTH_MAX = 2 };
+
 typedef struct
 {
 	//UI and playback preferences.
@@ -29,6 +32,7 @@ typedef struct
 	uint8_t video_scale_mode;		/* VID_SCALE_PIXEL_PERFECT / VID_SCALE_FIT */
 	uint8_t seek_duration;
 	VidSubPrefs subtitles;
+	int8_t subtitle_depth; /* display only, independent of video eye order */
 	uint8_t font_choice;
 	bool sarasa;            /* Font source, independent of the saved system region. */
 	uint8_t skin;				/* VID_SKIN_*, vid_skin.h */
@@ -44,6 +48,7 @@ typedef struct
 	uint8_t use_hw_color_conversion;	//VID_HW_CONV_CPU/Y2R_X2/NEON_Y2R
 	bool use_multi_threaded_decoding;
 	bool sbs_swap_eyes;
+	bool mono_right_eye; /* 2D uses the logical eye after swap. Default is left. */
 
 } VidSettings;
 

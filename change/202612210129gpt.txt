@@ -1,0 +1,7 @@
+GitHub 0.12.4.2 快照与标签整理
+
+本次提交当前播放器、架构说明、自动化检查、测试工具、字体和播放库、3DSX 与 CIA，以及 video converter 源码、测试和批处理脚本。转换工具的 dist 与压缩包按现有忽略规则保留在本机。播放器代码未另行修改。
+涉及文件包括 Makefile、README.md、ARCHITECTURE.md、source、include、library、romfs、scripts、change、video converter、topos-latest.3dsx、topos-latest.cia。
+标签统一为四段。topos_v0.1 对应 0.01.0.0，v0.11.0 对应 0.11.0.0，v0.12.0 对应 0.12.0.0，0.12.1 至 0.12.3 分别补 .0。已核对每个新标签与原标签指向同一提交，原有五个关联发布的附件 ID、大小与摘要保持一致。
+20fpsmpeg2videotest 的视频和转换脚本已存在于 0.12.3.1，SHA-256 相同。保留原 0.12.3.1 提交 6acf7b4，在发布说明添加测试用途与历史提交 310d7b3 链接，单独测试发布转为草稿。旧引用与发布元数据已在本地另存。
+正式版 SHA-256 与前轮构建记录一致。未在本次标签整理中重跑播放测试或进行 3DS 真机测试。

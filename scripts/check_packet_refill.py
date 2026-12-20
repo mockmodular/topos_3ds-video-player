@@ -10,6 +10,7 @@ from check_y2r_frame_ref import function
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PREAMBLE = r'''
 #include <assert.h>
+#define Player_phase() (vid_player.state)
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
@@ -152,14 +153,14 @@ def main():
     args = parser.parse_args()
     state = (ROOT / 'include/vid_state.h').read_text(encoding='utf-8')
     constants = '\n'.join(re.findall(r'^#define VID_PACKET_.*WATER_MARK[^\n]*', state, re.M))
-    source = (ROOT / 'source/vid_decode.c').read_text(encoding='utf-8')
+    source = (ROOT / 'source/player/vid_decode.c').read_text(encoding='utf-8')
     assert 'DEF_DECODER_MAX_CACHE_PACKETS / 2' not in source
     start = source.index('result = Util_decoder_parse_packet(')
     consume = source[start:source.index('vid_decode_seek_mark_progress();', start)]
     assert consume.index('else if(result != DEF_SUCCESS)') < consume.rindex('vid_request_packet_refill(')
     code = constants + '\n' + PREAMBLE
-    code += function('source/vid_decode.c', 'vid_request_packet_refill')
-    code += function('source/vid_decode.c', 'Vid_read_packet_thread') + TESTS
+    code += function('source/player/vid_decode.c', 'vid_request_packet_refill')
+    code += function('source/media/vid_reader.c', 'Vid_read_packet_thread') + TESTS
     with tempfile.TemporaryDirectory() as tmp:
         c = pathlib.Path(tmp) / 'refill.c'
         exe = pathlib.Path(tmp) / 'refill.exe'

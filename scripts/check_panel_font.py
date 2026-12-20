@@ -196,7 +196,7 @@ with tempfile.TemporaryDirectory() as tmp:
     src = Path(tmp) / "font.c"
     exe = Path(tmp) / "font.exe"
     src.write_text(setup + lifecycle + function("source/system/font/font_bank.c", "acquire_slot")
-                   + function("source/vid_settings.c", "parse_font_choice") + cases, encoding="utf8")
+                   + function("source/storage/vid_settings.c", "parse_font_choice") + cases, encoding="utf8")
     subprocess.run(["gcc", "-std=c99", "-Wall", "-Wextra", "-Werror",
                     "-I", root / "include", src, "-o", exe, "-lm"], check=True)
     subprocess.run([exe], check=True)

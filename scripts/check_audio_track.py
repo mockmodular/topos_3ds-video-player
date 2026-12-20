@@ -79,6 +79,12 @@ int main(void) {
  for(int i=0;i<3;i++) assert(atoi(size->opt_labels[i])==14+2*i);
  size=&s_subtitle_rows[4];
  assert(size->id==VP_SETTING_ID_SUB_SIZE && size->kind==VP_SETTING_ROW_SLIDER);
+ const VpSettingRowDesc *eye=&s_picture_rows[4];
+ assert(eye->id==VP_SETTING_ID_2D_EYE && eye->kind==VP_SETTING_ROW_CHOICE && eye->num_opts==2);
+ assert(!strcmp(eye->opt_labels[0],"left") && !strcmp(eye->opt_labels[1],"right"));
+ const VpSettingRowDesc *depth=&s_subtitle_rows[5];
+ assert(depth->id==VP_SETTING_ID_SUB_DEPTH && depth->kind==VP_SETTING_ROW_SLIDER);
+ assert(depth->slider_min==-2 && depth->slider_max==2);
  size_t track_row=0;
  while(s_playback_rows[track_row].id!=VP_SETTING_ID_AUDIO_TRACK) track_row++;
  assert(!strcmp(s_playback_rows[track_row].label,"audio track") && s_playback_rows[track_row].num_opts==4);
@@ -87,6 +93,32 @@ int main(void) {
  Vid_load_settings();assert(settings.audio_track==0); /* absent file */
  assert(!settings.seek_exact);
  assert(settings.osd);
+ assert(settings.subtitle_depth==1 && !settings.mono_right_eye);
+ for(int right=0;right<2;right++) for(int swap=0;swap<2;swap++) for(int d=-2;d<=2;d++) {
+  settings.mono_right_eye=right;
+  settings.sbs_swap_eyes=swap; settings.subtitle_depth=d;
+  Vid_save_settings(); settings.subtitle_depth=99; settings.sbs_swap_eyes=!swap;
+  settings.mono_right_eye=!right;
+  Vid_load_settings(); assert(settings.subtitle_depth==d && settings.sbs_swap_eyes==swap);
+  assert(settings.mono_right_eye==right);
+ }
+ char *field=strstr(disk,"<41>1</41>"); assert(field);
+ field[4]='2'; Vid_load_settings(); assert(!settings.mono_right_eye);
+ *field=0; settings.mono_right_eye=true; Vid_load_settings();
+ assert(!settings.mono_right_eye && settings.subtitle_depth==2 && settings.sbs_swap_eyes);
+ puts("PASS: 2D eye default, preferences, swap, legacy and malformed values");
+ field=strstr(disk,"<40>"); assert(field);
+ *field=0; Vid_load_settings(); assert(settings.subtitle_depth==1 && settings.sbs_swap_eyes);
+ const char *bad_depth[]={"-3","3","99999999999999999999","2a",""};
+ for(unsigned i=0;i<sizeof(bad_depth)/sizeof(*bad_depth);i++){
+  Vid_save_settings(); field=strstr(disk,"<40>"); assert(field);
+  size_t prefix=(size_t)(field-disk);
+  char *edited=malloc(prefix+strlen(bad_depth[i])+16);
+  memcpy(edited,disk,prefix); sprintf(edited+prefix,"<40>%s</40>",bad_depth[i]);
+  free(disk); disk=edited; settings.subtitle_depth=-2;
+  Vid_load_settings(); assert(settings.subtitle_depth==1 && settings.sbs_swap_eyes);
+ }
+ puts("PASS: 3D depth slider, default, swap independence, legacy and malformed depth");
  for(int i=0;i<=1;i++) {
   settings.osd=i; Vid_save_settings();
   assert(strstr(disk,i ? "<23>1</23>" : "<23>0</23>"));
@@ -187,27 +219,29 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cc", default="gcc")
     args = parser.parse_args()
-    state = (ROOT / "source/vid_settings.c").read_text(encoding="utf-8")
-    settings = (ROOT / "source/vid_panel_settings.c").read_text(encoding="utf-8")
-    decode = (ROOT / "source/vid_decode.c").read_text(encoding="utf-8")
-    # Verify the actual seek-reopen branch never reads the pending preference.
-    seek = decode.split("case CONVERT_THREAD_FINISHED_CLEARING_CACHE:", 1)[1].split("//After clearing cache start seeking.", 1)[0]
-    assert "options.audio_track" not in seek and "Vid_settings_read().audio_track" not in seek
-    # Opening a file can also select a fallback if the requested decoder fails.
-    start = decode.index("case DECODE_THREAD_PLAY_REQUEST:")
-    end = decode.index("//Set media duration.", start)
+    state = (ROOT / "source/storage/vid_settings.c").read_text(encoding="utf-8")
+    settings = (ROOT / "source/ui/vid_panel_settings.c").read_text(encoding="utf-8")
+    decode = (ROOT / "source/media/vid_media.c").read_text(encoding="utf-8")
+    seek = decode.split("bool Vid_media_reopen(", 1)[1].split("void Vid_media_close", 1)[0]
+    assert "Vid_settings_read" not in seek and "open_audio(" not in seek
+    assert "vid_player.active_audio_track" in seek and "route_audio();" in seek
+    start = decode.index("static void open_audio(")
+    end = decode.index("static bool configure_output(", start)
     assignments = list(re.finditer(r"vid_player\.active_audio_track\s*=(?!=)", decode))
-    assert len(assignments) == 2 and all(start < m.start() < end for m in assignments), \
+    reset = decode.index("void Vid_init_audio_data(")
+    assert len(assignments) >= 2 and all(start < m.start() < end or
+        (m.start() > reset and decode[m.end():].lstrip().startswith("0;")) for m in assignments), \
         "only a fresh playback open may choose the track"
     code = PREAMBLE + "\n" + "\n".join(re.findall(r"^#define SETTINGS_ELEMENTS_.*", state, re.M)) + "\n"
     code += re.search(r"enum \{ VID_FONT_KOR,[^}]+\};", (ROOT / "include/system/font.h").read_text()).group() + "\n"
-    code += function("source/vid_settings.c", "parse_font_choice")
+    code += function("source/storage/vid_settings.c", "parse_font_choice")
     code += function("source/system/util/util.c", "Util_parse_file")
-    vid_settings = (ROOT / "source/vid_settings.c").read_text(encoding="utf-8")
+    vid_settings = (ROOT / "source/storage/vid_settings.c").read_text(encoding="utf-8")
     code += vid_settings[vid_settings.index("static const uint8_t saved_skin["):].split("};", 1)[0] + "};\n"
     for name in ("Vid_init_settings", "Vid_load_settings", "Vid_save_settings"):
-        code += function("source/vid_settings.c", name)
+        code += function("source/storage/vid_settings.c", name)
     code += settings[settings.index("#define CHOICE("):settings.index("static const VpSettingRowDesc s_root_rows[]")] + settings[settings.index("static const VpSettingRowDesc s_playback_rows[]"):].split("};", 1)[0] + "};\n"
+    code += settings[settings.index("static const VpSettingRowDesc s_picture_rows[]"):].split("};", 1)[0] + "};\n"
     code += settings[settings.index("static const VpSettingRowDesc s_subtitle_rows[]"):].split("};", 1)[0] + "};\n"
     get_case = settings.split("static int get_value", 1)[1].split("case VP_SETTING_ID_AUDIO_TRACK:", 1)[1].split("case ", 1)[0]
     set_case = settings.split("static void set_value", 1)[1].split("case VP_SETTING_ID_AUDIO_TRACK:", 1)[1].split("case ", 1)[0]
@@ -215,6 +249,7 @@ def main():
     code += "static void set_track(int v){switch(VP_SETTING_ID_AUDIO_TRACK){case VP_SETTING_ID_AUDIO_TRACK:" + set_case.replace("next.", "settings.") + "}\n if(v>=0 && v<=3) Vid_save_settings();}\n" # the real one saves a little later
     snapshot = re.search(r"uint8_t requested_audio_track = [^;]+;", decode).group()
     selection = re.search(r"vid_player\.active_audio_track = [^;]+;", decode).group()
+    decode = (ROOT / "source/player/vid_decode.c").read_text(encoding="utf-8")
     packet_gate = re.search(r"if\((vid_player.num_of_audio_tracks > packet_index && packet_index == vid_player.active_audio_track)\)", decode).group(1)
     code += "static void open_session(uint8_t num_of_audio_tracks){" + snapshot.replace("options.", "settings.") + selection + "}\n"
     code += "static bool accept_packet(uint8_t packet_index){return " + packet_gate + ";}\n" + TESTS
@@ -224,7 +259,7 @@ def main():
         source.write_text(code, encoding="utf-8")
         subprocess.run([args.cc, "-std=c99", "-O2", "-Wall", "-Wextra",
                         "-I" + str(ROOT / "include"), str(source),
-                        str(ROOT / "source/system/util/str.c"), str(ROOT / "source/subtitle_text.c"), str(ROOT / "source/gbk_table.c"), "-lm", "-o", str(executable)], check=True)
+                        str(ROOT / "source/system/util/str.c"), str(ROOT / "source/subtitles/subtitle_text.c"), str(ROOT / "source/subtitles/gbk_table.c"), "-lm", "-o", str(executable)], check=True)
         subprocess.run([str(executable)], check=True)
 
 

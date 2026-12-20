@@ -146,9 +146,10 @@ static bool layout(C2D_Font font, const char *text, size_t len, C2D_Text *out)
     copy[len] = 0;
     Sarasa_prepare(font, copy, len);
     C2D_TextBufClear(scratch);
-    bool ok = C2D_TextFontParse(out, font, scratch, copy) != NULL;
-    free(copy);
+    const char *end = C2D_TextFontParse(out, font, scratch, copy);
+    bool ok = end && !*end;
     if (ok) C2D_TextOptimize(out);
+    free(copy);
     return ok;
 }
 
@@ -339,7 +340,13 @@ bool Font_prepare_subtitle(const char *input, unsigned max_width)
         char saved = *p;
         *p = 0;
         C2D_Text *row = &sub_rows[sub_lines];
-        if (*line && C2D_TextFontParse(row, font, sub_buf, line)) {
+        if (*line) {
+            // A non-NULL result can also mean "buffer full". Never cache an
+            // incomplete layout or show a different set of lines to each eye.
+            if (C2D_TextFontParse(row, font, sub_buf, line) != p) {
+                reset_subtitles();
+                return false;
+            }
             C2D_TextOptimize(row);
             // Bundled Citro2D reports row->width using the native system font.
             // Center with exactly the same advances used to wrap this face.

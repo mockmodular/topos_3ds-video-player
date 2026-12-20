@@ -1,0 +1,23 @@
+2026-12-20 23:48  Claude
+
+新增视频转换软件，全部在 video converter 文件夹，没有改动播放器源码
+
+1. release-bat
+- 从 GitHub 各版本 release 下载的全部 bat，按版本分文件夹，共 15 个，内容不同的有 8 个。
+
+2. 软件
+- src/Core.cs 是设置、片源识别、滤镜和命令生成、调用 ffmpeg。src/App.cs 是界面。
+- build.bat 用 Windows 自带的 csc.exe 编译，不用装别的东西。
+- 核心移植自 0.12.3.4 的 H.264 3.1 脚本。MPEG-2 各方案沿用旧 bat 的编码参数，画面处理改用 3.1 的流程，所以画面和旧 MPEG-2 bat 不完全相同：会修正 Half-SBS 比例和颜色。20 fps 的混合改在缩小之后做。
+- 比 bat 多出：批量队列、左右眼预览、上下 3D、2D、留黑边、保留文字字幕、只转前 30 秒或 2 分钟、中英文界面。不覆盖已有文件。
+
+3. 成品
+- dist 是可直接用的文件夹，topos-video-converter-1.0.zip 是发布包（约 40 MB）。随包 ffmpeg 为 gyan.dev 9.1 essentials，已核对 SHA256。
+- dist 和 zip 由 video converter/.gitignore 忽略，ffmpeg.exe 超过 GitHub 单文件 100 MB 限制。
+
+测试
+- tests/compare.ps1：8 种片源和 3.1 bat 的输出逐帧相同。
+- tests/options.ps1：全部方案和选项，用现有 ffmpeg 和随包 9.1 各跑一遍，通过。
+- tests/ui.ps1：在真实窗口里添加、转换、停止、重转、切换语言、缩小窗口、关闭，100% 和模拟 150% 缩放通过。强制结束程序后 ffmpeg 会一起退出。
+- zip 解压到中文路径，PATH 里没有 ffmpeg，能启动、识别并生成预览。
+- 没有在 3DS 真机上播放输出文件，没有在其他电脑、Windows 7/8 上测试，没有用真实 HDR 影片看过颜色。没有提交 Git，没有上传 release。

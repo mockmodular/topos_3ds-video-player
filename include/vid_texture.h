@@ -15,4 +15,13 @@ uint32_t Vid_large_texture_init(Large_image* large_image_data, uint32_t width, u
 uint32_t Vid_large_texture_set_data(Large_image* large_image_data, uint8_t* raw_image, uint32_t width, uint32_t height, bool use_direct);
 void     Vid_large_texture_draw(Large_image* large_image_data, double x_offset, double y_offset, double pic_width, double pic_height);
 
-#endif //!defined(DEF_VID_TEXTURE_HPP)
+uint32_t Vid_textures_init(void);
+void Vid_textures_exit(void);
+bool Vid_textures_lock(uint64_t timeout);
+void Vid_textures_unlock(void);
+void Vid_textures_reset_locked(void);
+bool Vid_textures_allocate(uint8_t tracks);
+bool Vid_textures_stereo(void);
+// Borrow only the converter's reserved slot or a slot protected by the renderer lock.
+Large_image *Vid_texture_slot(uint8_t slot, uint8_t eye);
+#endif

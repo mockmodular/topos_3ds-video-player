@@ -1,0 +1,20 @@
+2026-12-20 23:48 GPT
+
+字幕纵深、视频换眼及字体模块检查
+
+- Settings → Subtitles → 3d depth 在四个主题中共用。五档 -2、-1、0、+1、+2，按每眼水平像素计算。新装、旧设置和无效值默认 +1。新增存档字段 40，保留原设置编号。调节时复用字幕轨道、当前字幕及排版缓存。
+- 仅立体输出且片源为 SBS 或双视频轨时启用偏移。左眼 x=200+d，右眼 x=200-d，底边 y=232，换行宽度保持 380。+1 为轻微向前，双眼相差 2 像素，约占 400 像素画面宽度的 0.5%。这是固定默认值，不逐镜头估算场景深度。2D 输出及单画面片源居中。
+- swap 3d eyes 只交换视频源。两眼各自使用对应视频源的纹理、帧槽和尺寸。修复单画面视频打开换眼时可能取到空右眼纹理的问题。视频内已烧录的文字随画面交换。
+- 核查字体模块的字库加载、字形缓存、预读、切换和关闭、分行、描边及两眼复用。修复 Citro2D 返回未解析完的指针却被当作完整排版的问题。中途失败时清空本次字幕排版并允许下一帧重试。修复精简字库回退时只测宽仍调用绘制的路径。
+- 以当前工作目录为基础独立编译，保留已有 FFmpeg 等其他修改。更新根目录 topos-latest.3dsx 和 topos-latest.cia。没有提交或推送 Git。
+
+涉及文件
+include/vid_settings.h、include/vid_panel.h、include/vid_panel_settings.h
+source/vid_settings.c、source/vid_draw.c、source/vid_panel.c、source/vid_panel_settings.c
+source/system/font/font_service.c、source/system/font/font_osd.c、source/system/font/README.md
+scripts/check_audio_track.py、scripts/check_subtitle_depth.py、README.md、topos-latest.3dsx、topos-latest.cia
+
+验证
+- devkitPro 正式构建及 CIA 横幅检查通过。主机测试覆盖 60 种片源、显示、换眼和纵深组合，检查两眼字幕、描边、缓存复用、部分解析失败后重试。另用模拟缺失字库确认只测宽不绘制。
+- 通过字体三档、精简 17 档、10 万次缓存替换、设置读写及迁移、字幕编码、内嵌和外挂 H.264 / MPEG-2 样本、UI 依赖边界、播放器控制、管线、播放流程与时间轴测试。
+- Azahar 旧 3DS 模式测试副本，在四套主题确认设置项，在 SBS 播放中核对 5 档水平移动、换眼前后和 2D。默认档换眼后视频互换，字幕位置不变。单画面静态视频各档左右眼输出一致。系统地区字库仍受自身字符覆盖限制。未在实体 3DS 上验证实际观感、长时间舒适度或安装 CIA。

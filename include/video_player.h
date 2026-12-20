@@ -23,7 +23,7 @@ void Vid_init(bool draw);
 
 void Vid_exit(bool draw);
 
-void Vid_main(void);
+void Vid_main(bool slider_on);
 
 // Hardware color conversion settings.
 #define VID_HW_CONV_CPU			((uint8_t)0)

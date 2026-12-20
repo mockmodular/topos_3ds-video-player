@@ -1,0 +1,44 @@
+Topos 播放器复审与运行回归
+
+架构判断
+适合继续使用单进程模块化设计。界面提交命令并读取快照，控制线程决定播放状态和会话生命周期，读包、解码、转换和绘制线程保留各自资源。跳转需要独立编号。切换影片要以会话身份为准，不能假定每个调用方都能看见短暂空闲期。
+内部仍有共享音视频参数，部分工作线程共用 vid_state.h。今后新增功能优先通过明确的快照、命令和资源所有权扩展。没有重新划目录。
+
+修复及验证依据
+1. 保留跨片尾的跳转预览和待处理目标。旧版 5 秒短片在 3.8 秒发预览、6.75 秒提交，仍停在 5000 毫秒，修复后停在 1626 毫秒并保持暂停，目标为 1600 毫秒。最初未模拟触摸按住的试跑受 HID 自动取消影响，正式对照用独立预览接口，触摸另行模拟。
+2. 在片尾按播放走正常跳转流程从头播放。手动暂停与 HOME 暂停分别处理。跳转后的缓冲标志随播放状态一起发布，键盘不再读解码器子状态。文件结束和音频冲刷标志使用原子读写。
+3. 取消尚未完成的打开时阻止迟到的成功、失败通知重新切换面板。输入侧直接返回文件列表。快照持有会话编号，观看记录能识别快速换片和重新打开同名影片。主机测试覆盖未观察到空闲的切换和迟到通知。
+4. 提前结束的文件保留最后播放位置。沿用观看记录原有的片尾 1.5 秒容差，接近尾部时对齐标称时长。截去半个文件的样片修复前从 2560 毫秒跳到 5000，修复后停在 2560。普通片尾、350 毫秒短片和长音频尾段均通过。此规则用于进度显示和记录，不能判定文件完整性。
+5. 新增独立模拟器诊断构建工具和回归用例，方法见 ARCHITECTURE.md。普通编译不接入测试头文件。核对正式 3DSX 未包含 probe.tsv 或测试样片名。
+
+验证
+主机 20 项通过
+check_session_switch, check_display_policy, check_demux_audio, check_subtitles, check_playback_flow, check_panel_font, check_packet_refill, check_y2r_frame_ref, check_audio_track, check_settings_path, check_timeline, check_subtitle_encoding, test_bottom_lcd, check_sarasa, check_player_controls, check_pipeline, check_module_boundaries, check_ffmpeg, check_subtitle_depth, check_mvd_output
+包括 240 种显示与字幕组合、管线创建失败回滚和 100 次重启、25600 次并发传递、两部影片共 6632 帧 CPU 参考输出逐字节比较。
+Azahar 独立测试环境，9 个合成样片，最终 55 步操作、558 条样本、43 个检查点和正常退出标志通过。包括 MPEG-2、H.264、MP2、AAC、纯音频、无声、SBS、切换音轨偏好、连续定位、触摸、HOME 暂停恢复、截断文件、不可读文件、禁用音频或视频、停止和退出。确认复现脚本所生成的诊断构建可用。
+另在片尾容差修复前运行 20 轮压力测试，在四套皮肤与五种媒体间交替，发出暂停、连续跳转和停止操作。每轮均进入播放并返回空闲。模拟打开延迟 500 毫秒期间取消后仍留在文件页。停止时可用线性内存前两轮为 77766176 字节，之后 18 轮均为 77618720 字节。此项仅采样线性内存。
+全新目录正式 3DSX、CIA、带日志 3DSX 以及独立诊断 3DSX 均构建成功，无编译警告。CIA 横幅二进制检查通过。已比对正式源码和打包输入，产物复制后逐字节一致。git 按 CRLF 检查空白通过。原测试模拟器设置已还原，测试样片与观看记录已移到项目外。未提交或推送。
+模拟器实测日志及构建副本保留在 C:/chatgpt/topos/player-refactor/audit2，主要文件为 pretest.tsv、verified.tsv、final.tsv、stress.tsv、host-final.log、pack.log、logs.log。
+未实测 3DS 真机的 MVD、Y2R、滑杆、真实系统挂起和恢复、CIA 安装与横幅音效、长时间播放。模拟器 HOME 使用应用接口，触摸用 HID 输入注入，音频状态与时钟未经过主观听音评价。
+
+涉及文件
+ARCHITECTURE.md
+source/media/vid_audio.c
+source/media/vid_worker.c
+source/player/vid_control.c
+source/player/vid_decode.c
+source/player/vid_playback.c
+source/player/vid_seek_engine.c
+source/storage/vid_watch.c
+source/timing/vid_clock.c
+source/ui/vid_input.c
+include/vid_playback.h
+include/vid_player.h
+include/vid_state.h
+scripts/check_module_boundaries.py
+scripts/check_player_controls.py
+scripts/check_session_switch.py
+scripts/runtime_probe.h
+scripts/runtime_probe.py
+topos-latest.3dsx SHA-256 ca14ede238a9f7d75b7b7aaa2a3d8df55735f0b391943258c4670733e821337c
+topos-latest.cia SHA-256 622c9f1e91794acded44b15a14efc20d2b0de82d44df93e75a3ae6d14f231988

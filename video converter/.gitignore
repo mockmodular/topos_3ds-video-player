@@ -1,0 +1,3 @@
+# Built files. ffmpeg.exe alone is over GitHub's 100 MB limit.
+/dist
+/*.zip

@@ -4,7 +4,7 @@ import tempfile
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
-source = (root / 'source/vid_pipeline.c').read_text(encoding='utf8')
+source = (root / 'source/media/vid_pipeline.c').read_text(encoding='utf8')
 header = (root / 'include/vid_pipeline.h').read_text(encoding='utf8')
 code = r'''
 #include <stdint.h>

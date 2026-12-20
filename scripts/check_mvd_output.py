@@ -144,7 +144,7 @@ for name in ("mvd_output_samples","mvd_input_accepted","mvd_render_completed","D
              "DecoderMvd_skip_image","DecoderMvd_clear_raw_image","DecoderMvd_exit"):
     c+=function(dec,name)
 for name in ("Vid_mvd_2d_morton_opt","Vid_mvd_sbs_morton_opt"):
-    c+=function("source/vid_worker.c",name)
+    c+=function("source/media/vid_worker.c",name)
 c+=r'''
 static uint8_t input[B],a[T],b[T];
 static void convert(uint8_t *p,uint8_t *dst,int mode){

@@ -1,0 +1,102 @@
+播放器模块边界与前轮改动复查
+
+以工作目录已有改动为基础，保留已有字体、字幕、FFmpeg 裁剪等工作。未改动独立转换工具，未提交或推送。
+按 app、player、media、timing、renderer、ui、storage、subtitles 分目录，保留 system，更新编译路径、生成器和回归测试。
+控制线程统一接收播放命令并管理当前文件、打开失败清理、跳转、片尾保留和退出。分开手动暂停和 HOME 暂停。按影片编号过滤旧操作，按跳转编号过滤过期转换确认。读包、音频及媒体初始化分离，初次打开和重开共用初始化逻辑，重开保留音轨。切片重置内存预留和计时数据。
+界面只读播放快照并提交操作。拆分选片、播放和设置页面绘制，触摸几何、重置按键和唤醒底屏由 UI 处理。内部跳转接口分开，增加依赖检查。
+独立计算双眼、景深、缩放和滤镜，封装布局与纹理，去掉绘制路径无用分配。时钟独立持有音频格式。解码内部的音视频资料和部分线程标志仍由 vid_state.h 共享。
+架构说明和测试入口见 ARCHITECTURE.md。
+
+涉及文件
+更新 Makefile
+新增 ARCHITECTURE.md
+source/main.c → source/app/main.c
+source/vid_lifecycle.c → source/app/vid_lifecycle.c
+新增 source/media/vid_audio.c
+source/vid_frames.c → source/media/vid_frames.c
+新增 source/media/vid_media.c
+source/vid_pipeline.c → source/media/vid_pipeline.c
+新增 source/media/vid_reader.c
+source/vid_worker.c → source/media/vid_worker.c
+source/vid_control.c → source/player/vid_control.c
+source/vid_decode.c → source/player/vid_decode.c
+新增 source/player/vid_lifetime.c
+新增 source/player/vid_playback.c
+source/vid_seek_engine.c → source/player/vid_seek_engine.c
+新增 source/renderer/vid_display.c
+source/vid_draw.c → source/renderer/vid_draw.c
+新增 source/renderer/vid_layout.c
+source/vid_texture.c → source/renderer/vid_texture.c
+source/vid_settings.c → source/storage/vid_settings.c
+source/vid_watch.c → source/storage/vid_watch.c
+source/gbk_table.c → source/subtitles/gbk_table.c
+source/subtitle_text.c → source/subtitles/subtitle_text.c
+source/vid_subtitle.c → source/subtitles/vid_subtitle.c
+source/vid_clock.c → source/timing/vid_clock.c
+source/vid_sync.c → source/timing/vid_sync.c
+新增 source/ui/panel_widgets.h
+source/vid_classic.c → source/ui/vid_classic.c
+source/vid_cmd.c → source/ui/vid_cmd.c
+source/vid_hid.c → source/ui/vid_hid.c
+source/vid_input.c → source/ui/vid_input.c
+source/vid_numerals.c → source/ui/vid_numerals.c
+source/vid_panel.c → source/ui/vid_panel.c
+新增 source/ui/vid_panel_files_view.c
+source/vid_panel_fs.c → source/ui/vid_panel_fs.c
+source/vid_panel_menu.c → source/ui/vid_panel_menu.c
+新增 source/ui/vid_panel_player_view.c
+source/vid_panel_settings.c → source/ui/vid_panel_settings.c
+新增 source/ui/vid_panel_settings_view.c
+source/vid_satin.c → source/ui/vid_satin.c
+source/vid_screen.c → source/ui/vid_screen.c
+source/vid_skin.c → source/ui/vid_skin.c
+source/vid_skin_cloth.c → source/ui/vid_skin_cloth.c
+source/vid_skin_color.c → source/ui/vid_skin_color.c
+source/vid_skin_fibre.c → source/ui/vid_skin_fibre.c
+更新 include/vid_control.h
+更新 include/vid_decode.h
+新增 include/vid_display.h
+新增 include/vid_eye.h
+新增 include/vid_layout.h
+移除 include/vid_lifecycle.h
+新增 include/vid_lifetime.h
+新增 include/vid_media.h
+更新 include/vid_picture.h
+新增 include/vid_playback.h
+更新 include/vid_player.h
+新增 include/vid_renderer.h
+更新 include/vid_screen.h
+更新 include/vid_seek_engine.h
+新增 include/vid_seek_internal.h
+更新 include/vid_state.h
+更新 include/vid_sync.h
+更新 include/vid_texture.h
+更新 include/vid_worker.h
+更新 scripts/check_audio_track.py
+新增 scripts/check_display_policy.py
+更新 scripts/check_module_boundaries.py
+更新 scripts/check_mvd_output.py
+更新 scripts/check_packet_refill.py
+更新 scripts/check_panel_font.py
+更新 scripts/check_pipeline.py
+更新 scripts/check_playback_flow.py
+更新 scripts/check_player_controls.py
+更新 scripts/check_subtitle_depth.py
+更新 scripts/check_subtitle_encoding.py
+更新 scripts/check_subtitles.py
+更新 scripts/check_timeline.py
+更新 scripts/gen_gbk_table.py
+更新 scripts/gen_numerals.py
+更新 scripts/gen_satin.py
+
+验证结果
+全新目录正式版 3DSX 和 CIA、DEF_NO_LOG=0 日志版 3DSX 均编译通过。构建日志无编译警告。CIA 横幅二进制检查通过，正式包复制后已逐字节比对。git diff 空白检查通过。
+下列 19 项主机检查通过
+check_display_policy, check_demux_audio, check_subtitles, check_playback_flow, check_panel_font, check_packet_refill, check_y2r_frame_ref, check_audio_track, check_settings_path, check_timeline, check_subtitle_encoding, test_bottom_lcd, check_sarasa, check_player_controls, check_pipeline, check_module_boundaries, check_ffmpeg, check_subtitle_depth, check_mvd_output
+包括 240 种显示与字幕组合、100 次管线重启、25600 次并发传递、两份视频样片合计 6632 帧原始画面和 2D、SBS 双眼输出逐字节一致。
+在工作目录外注入测试步骤，使用独立 Azahar 环境。覆盖无音频设备继续播视频和启用模拟音频，MPEG-2/MP2 与 H.264/AAC 切换，暂停跳转、连续跳转、停止、文件不存在后重新播放、双击切换和播放中退出。最终一轮片尾停在 150900 毫秒，回拖停在 19117 毫秒，恢复后继续前进，退出日志为 SHUTDOWN OK。测试用入口与日志未编入正式包。
+尚未验证 3DS 实机 MVD、Y2R、物理滑杆、HOME 返回、长时间播放及 CIA 安装后的横幅声音。
+
+更新产物及 SHA-256
+topos-latest.3dsx  7e2fa1391fbe1a9e8b97c5076519dfe613af2c2c865a5fec3b2cc09c4ee2fee2
+topos-latest.cia  ad18706c8135a283c86bed48335765c875da8dc0f27f6438d95e1da2bdcb4686

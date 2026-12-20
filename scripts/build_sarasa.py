@@ -3,6 +3,7 @@ Dependencies: freetype-py, numpy. Keep the upstream license in romfs/sarasa.
 """
 import argparse
 import hashlib
+import string
 import struct
 import zlib
 from pathlib import Path
@@ -64,14 +65,31 @@ def fit_rows(bitmap, limit):
     return ((overlap @ bitmap + n // 2) // n).astype(np.uint8)
 
 
+def latin_baseline(face, px):
+    """Fit one common baseline to the complete hinted alphanumeric set."""
+    ascent = descent = 0
+    for c in string.ascii_letters + string.digits:
+        face.load_char(c, ft.FT_LOAD_RENDER | ft.FT_LOAD_TARGET_NORMAL)
+        g = face.glyph
+        ascent = max(ascent, g.bitmap_top)
+        descent = max(descent, g.bitmap.rows - g.bitmap_top)
+    if ascent + descent > px:
+        raise ValueError(f"{px}px Latin needs {ascent + descent} rows")
+    return px - descent
+
+
 def build(args):
     path, px = args
     face = ft.Face(str(path))
     face.set_pixel_sizes(0, px)
     baseline = round(px * 0.86)
+    latin_y = latin_baseline(face, px)
     # The device's CFNT character maps use 16-bit keys. Store a dense record id
     # for each supported BMP code point. Aliases share their raster.
     chars = {cp: gid for cp, gid in face.get_chars() if cp < 65536 and gid}
+    # Align Latin text, digits and punctuation without shifting CJK cells.
+    latin = {gid for cp, gid in chars.items()
+             if cp <= 0x024f or 0x1e00 <= cp <= 0x1eff or 0x2000 <= cp <= 0x206f}
     gids = {gid: i for i, gid in enumerate(dict.fromkeys(chars.values()))}
     index = np.full(65536, 65535, dtype="<u2")
     for cp, gid in chars.items():
@@ -106,7 +124,8 @@ def build(args):
                     bmp = fit_rows(bmp.T, px).T
                     left += (w - px) // 2
                     w = px
-                y = min(px - h, max(0, baseline - g.bitmap_top))
+                origin = latin_y if gid in latin else baseline
+                y = min(px - h, max(0, origin - g.bitmap_top))
                 cell[y:y+h, :w] = bmp
             chunk.extend(struct.pack("<bBB", left, w, advance))
             chunk.extend(((cell[:, 0::2] >> 4) | (cell[:, 1::2] & 240)).tobytes())

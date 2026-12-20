@@ -3,6 +3,13 @@
 #include "vid_settings.h"
 #include <stdbool.h>
 
+// Match the watch record's end tolerance. Early EOF alone does not mean a
+// truncated movie reached the advertised duration.
+static inline bool Player_near_end(double position, double duration)
+{
+    return duration > 0 && position >= duration - 1500.0;
+}
+
 typedef enum
 {
 	PLAYER_STATE_IDLE,
@@ -23,9 +30,13 @@ void Player_home_resume(void);
 
 typedef enum { PLAYER_NO_EVENT, PLAYER_OPENED, PLAYER_ERROR } PlayerEvent;
 PlayerEvent Player_poll_event(void);
+// Consumed by the input loop. Multiple changes may arrive between polls.
+typedef enum { PLAYER_SCENE_NONE, PLAYER_SCENE_CHANGED, PLAYER_SCENE_WAKE } PlayerScene;
+PlayerScene Player_take_scene(void);
 
 // Each UI reader has a stable view until its next tick. No texture or codec handles.
 typedef struct {
+    uint32_t session_id; // Changes even if a reader misses IDLE between two opens.
     VidSettings settings;
     Vid_player_main_state state;
     double media_current_pos, media_duration, buffer_progress;
@@ -39,6 +50,3 @@ typedef struct {
 
 const PlayerView *Player_view(void);
 void Player_capture(void);
-void Player_draw_thumbnail(void);
-bool Player_linear_filter(void);
-void Player_refresh_layout(void);

@@ -32,7 +32,6 @@
  * hardware if a lip-sync test shows a constant offset. */
 #define DEF_VID_DISPLAY_LATENCY_MS				(1000.0 / 60.0)
 
-
 #define AUDIO_OUT_OF_BUFFER_THRESHOLD_MS			(uint32_t)(500)
 
 /* Seek. Playback restarts exactly at the target T = seek_demux_target_ms. With seek_exact this is
@@ -68,7 +67,6 @@
 #define NUM_OF_THREADS_MIN							NUM_OF_THREADS_O3DS
 #define NUM_OF_THREADS_MAX							NUM_OF_THREADS_N3DS
 
-
 #define QUEUE_OP_TIMEOUT_US							(uint64_t)(DEF_UTIL_MS_TO_US(100))
 
 /* Compressed packets (audio/video combined), not decoded frames. */
@@ -84,10 +82,10 @@ typedef enum
 	NONE_REQUEST,
 
 	DECODE_THREAD_PLAY_REQUEST,
+	DECODE_THREAD_TOGGLE_REQUEST,
 	DECODE_THREAD_PAUSE_REQUEST,
 	DECODE_THREAD_RESUME_REQUEST,
 	DECODE_THREAD_SEEK_REQUEST,
-	DECODE_THREAD_PLAY_NEXT_REQUEST,
 	DECODE_THREAD_ABORT_REQUEST,
 	DECODE_THREAD_SHUTDOWN_REQUEST,
 	DECODE_THREAD_INCREASE_KEEP_RAM_REQUEST,
@@ -157,24 +155,7 @@ typedef enum
 	PLAYER_SUB_STATE_NONE					= 0,
 	PLAYER_SUB_STATE_HW_DECODING			= (1 << 0),
 	PLAYER_SUB_STATE_HW_CONVERSION			= (1 << 1),
-	PLAYER_SUB_STATE_RESUME_LATER			= (1 << 3),
-	/** 视频 seek 波已结束，正处于「为恢复播放而 BUFFERING」；叠新 seek 时可跳过余下缓冲直接开下一波 demux。 */
-	PLAYER_SUB_STATE_POST_SEEK_BUFFERING		= (1 << 5),
 } Vid_player_sub_state;
-
-/* Keep the MVD and Y2R flags at natural EOF so seeking can reopen the same pipeline.
- * Clear transient flags such as RESUME_LATER. */
-#define PLAYER_SUB_STATE_PERSIST_AFTER_NATURAL_EOF_MASK \
-	(PLAYER_SUB_STATE_HW_DECODING | PLAYER_SUB_STATE_HW_CONVERSION)
-
-typedef enum
-{
-	SCREEN_POS_TOP_LEFT,
-	SCREEN_POS_TOP_RIGHT,
-	SCREEN_POS_BOTTOM,
-
-	SCREEN_POS_MAX,
-} Vid_screen_pos;
 
 typedef struct
 {
@@ -200,32 +181,17 @@ typedef struct
 
 typedef struct
 {
-	//Global.
-	bool inited;
-	bool main_run;
-	Str_data status;
-
 	// Decoder choices frozen at open, including seek/reopen.
-	bool use_hw_decoding;
 	uint8_t use_hw_color_conversion;
 	bool use_multi_threaded_decoding;
 	bool is_sbs_3d;
 
 	//Other settings (user doesn't have permission to change).
 	uint8_t num_of_threads;
-	uint32_t ram_to_keep_base;
 	Media_thread_type thread_mode;
 
-	/* 100 ms housekeeping (buffer %, seek bar); not decode-time graphs. */
-	uint64_t previous_ts;
-
-
 	//Player.
-	Vid_player_main_state state;
 	Vid_player_sub_state sub_state;
-	/** 用户播控意图：true=希望内容处于暂停（左下角显示 play）；seek/缓冲内层扬声器暂停不改此位。 */
-	bool user_playback_paused;
-	Vid_file file;
 
 	//Media.
 	bool is_eof;
@@ -235,9 +201,6 @@ typedef struct
 	uint8_t seek_retry_count;
 	/* Convert -> decode: progress during long keyframe preroll, never a guessed position. */
 	uint32_t seek_video_progress;
-	/* true=尚不允许 seek。入队打开前置 true；初始化完成后，H.264 硬解等首帧进入显示管线时置 false，其他视频和音频立即置 false。 */
-	bool playback_not_started;
-
 	//Video.
 	uint8_t num_of_video_tracks;
 	/* Convert thread: true from just before it takes a decoded frame until that
@@ -250,36 +213,32 @@ typedef struct
 	volatile uint8_t video_drain_state;
 	double next_frame_update_time[EYE_MAX];
 	double video_frametime[EYE_MAX];
-	double video_x_offset[EYE_MAX];
-	double video_y_offset[EYE_MAX];
-	double video_zoom[EYE_MAX];
-	Media_v_info video_info[EYE_MAX];
-	Large_image large_image[VIDEO_BUFFERS][EYE_MAX];
-	/* SBS eye textures are allocated for this session. This used to be a
-	 * never-read linear buffer of (codec_width/2)*codec_height*4 bytes kept only
-	 * as a non-NULL flag (~375 KB at 800x240, ~4 MB for 1920x1080 SBS). */
-	bool sbs_textures_ready;
 
+	Media_v_info video_info[EYE_MAX];
 	//Audio.
 	uint8_t num_of_audio_tracks;
 	uint8_t active_audio_track;	/* Fixed for this playback session, including decoder reopen on seek. */
 	/* Decode thread: set before a SEEK / ABORT request. The audio thread then stops waiting for
 	 * speaker space and drops its data; it clears the flag when it handles the request. */
-	volatile bool audio_flush_requested;
+	bool audio_flush_requested;
 	/* Decoded audio chunks handed to the audio thread and not yet in the speaker queue (atomic). */
 	uint32_t audio_chunks_in_flight;
 	Media_a_info audio_info[DEF_DECODER_MAX_AUDIO_TRACKS];
 
-
-
-	Thread init_thread;
-	Thread exit_thread;
-
-	//Mutexs.
-	Sync_data texture_init_free_lock;
 } Vid_player;
 
 //Globals (defined in vid_lifecycle.c).
 extern Vid_player vid_player;
+
+// Controller to converter. EOF may change while the converter waits for a frame.
+static inline bool Vid_input_ended(void)
+{
+	return __atomic_load_n(&vid_player.is_eof, __ATOMIC_ACQUIRE);
+}
+
+static inline void Vid_set_input_ended(bool ended)
+{
+	__atomic_store_n(&vid_player.is_eof, ended, __ATOMIC_RELEASE);
+}
 
 #endif //!defined(DEF_VID_STATE_HPP)

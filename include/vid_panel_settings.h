@@ -8,8 +8,8 @@
  *
  *   settings    theme, volume, 5 groups
  *     playback    audio track, seek step, seek mode, (fibre) pad turn
- *     picture     3d or 2d, scale, filter, swap 3d eyes
- *     subtitles   show, use first, language, sarasa size, system size
+ *     picture     3d or 2d, scale, filter, swap 3d eyes, 2d eye
+ *     subtitles   show, use first, language, sarasa size, system size, 3d depth
  *     system      start folder, font, region, auto dim, eco mode
  *     decoder     hw decode, hw color, multi decode, fake model, play audio, play video, (classic, black) osd
  *
@@ -53,12 +53,14 @@ typedef enum {
     VP_SETTING_ID_VIDEO_SCALE,        /* pixel-perfect vs fit */
     VP_SETTING_ID_SW_TEX_FILTER,
     VP_SETTING_ID_SW_SBS_SWAP,
+    VP_SETTING_ID_2D_EYE,
 
     VP_SETTING_ID_SUB_ENABLE,
     VP_SETTING_ID_SUB_PRIORITY,
     VP_SETTING_ID_SUB_LANGUAGE,
     VP_SETTING_ID_SUB_SARASA_SIZE,
     VP_SETTING_ID_SUB_SIZE,           /* with the system font */
+    VP_SETTING_ID_SUB_DEPTH,
 
     VP_SETTING_ID_FS_BROWSER_ROOT,    /* movies folder vs SD root */
     VP_SETTING_ID_FONT_SOURCE,

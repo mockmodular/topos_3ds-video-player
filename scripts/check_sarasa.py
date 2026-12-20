@@ -21,9 +21,9 @@ for i, block in enumerate(cues, 1):
     lines.extend([first, second])
 # Uncompressed record hashes of the corrected, hinted Sarasa 1.0.44 banks.
 digests = {
-    14: 'f5c4b668bfefba24438ee05f660f1a618e06152ba617c7370d0f05c75a763aea',
-    16: '6152e2f39d8bc75a97a2d2da1fb7120e870e7b83c2c1c6362d172601de1f1525',
-    18: 'a95aba70e85765e8c3d3c2ee50f75962d87a2b5a7e65b5ab5c083b3575d65050',
+    14: 'ee7aed8c70aff7fddd41a305955d8bec15651daa771290f0598a5d41159082af',
+    16: 'a701425c79c7098ddd824a45b9e4fed82c72dcb6e934e76166c752c38cc6c110',
+    18: '1729d5a3f6be815e66968b56eeac79fafb091f681c4b5b31a76f4e47334dbb04',
 }
 expected = {'index.bin', 'OFL.txt', 'latin.bin'} | {f'{p}.{ext}' for p in digests for ext in ('bin', 'bcfnt.z')}
 assert {f.name for f in asset.iterdir()} == expected
@@ -35,6 +35,20 @@ entries = [tuple(map(int, re.findall(r"\d+", line))) for line in header.splitlin
 assert [row[0] for row in entries] == [*range(8, 17), *range(18, 33, 2)]
 latin = (asset / "latin.bin").read_bytes()
 digest = hashlib.sha256()
+
+
+# The separately generated Latin atlases use a single measured baseline.
+# Decode their tiled A4 texels to check every row of the full banks.
+def spread(n):
+    return (n & 1) | ((n & 2) << 1) | ((n & 4) << 2)
+
+
+def texel(raw, w, x, y):
+    pos = (y // 8) * w * 8 + (x // 8) * 64 + spread(x) + 2 * spread(y)
+    return (raw[640 + pos // 2] >> (4 * (pos & 1))) & 15
+
+
+reference = {}
 cursor = texture_bytes = 0
 for px, line, w, h, offset, length in entries:
     assert offset == cursor and length > 0
@@ -51,6 +65,11 @@ for px, line, w, h, offset, length in entries:
         assert bool(advance) == (chr(cp) in allowed)
         if advance and cp != 32:
             assert width and x + width <= w and y + line <= h
+            if px in digests:
+                assert line == px
+                pixels = bytes(texel(raw, w, x+i, y+j) if i < width else 0
+                               for j in range(px) for i in range(px))
+                reference[px, cp] = (left, width, advance, pixels)
 assert cursor == len(latin)
 assert digest.hexdigest() == "1758258a92d9150fc0ae7f994fe3acbeb61428fce792c4b41484cfc00171b0e3"
 print(f"PASS {len(entries)} Latin sizes, 62 glyphs each, 7 OSD marks, {cursor} bytes, {texture_bytes//1024} KiB A4")
@@ -86,6 +105,11 @@ for px, digest in digests.items():
         assert stream.eof and not stream.unused_data
         assert len(records) == min(batch, count-i*batch)*stride
         blob.extend(records)
+    for c in string.ascii_letters + string.digits:
+        pos = index[ord(c)] * stride
+        metrics = struct.unpack_from("<bBB", blob, pos)
+        pixels = bytes(v for b in blob[pos+3:pos+stride] for v in (b & 15, b >> 4))
+        assert (*metrics, pixels) == reference[px, ord(c)], (px, c, "Latin metrics or baseline")
     assert hashlib.sha256(blob).hexdigest() == digest
     assert max(blob[1::stride]) <= px
     widths = {}
@@ -98,4 +122,4 @@ for px, digest in digests.items():
         widths[c] = blob[pos+2]
     longest = max(sum(widths[c] for c in line) for line in lines)
     assert longest <= 380
-    print(f"PASS {px}px, {blocks} blocks, {len(cues)} cues, longest line {longest}px")
+    print(f"PASS {px}px, 62 Latin rasters aligned, {blocks} blocks, {len(cues)} cues, longest line {longest}px")

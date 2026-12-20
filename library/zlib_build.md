@@ -39,4 +39,4 @@ make -j 8 && sudo make install
 cd ../
 ```
 
-Then, continue to : [x264](x264_build.md)
+Then, continue to : [dav1d](dav1d_build.md)

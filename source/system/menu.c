@@ -27,12 +27,12 @@ static void Menu_hid_callback(void);
 
 static bool menu_must_exit = false;
 
-static bool Menu_top_screen_3d_from_config(const Sem_config* cfg)
+static bool Menu_top_screen_3d_from_config(const Sem_config* cfg, bool slider_on)
 {
 	if(cfg->screen_mode == DEF_SEM_SCREEN_MODE_3D)
 		return true;
 	if(cfg->screen_mode == DEF_SEM_SCREEN_MODE_AUTO)
-		return osGet3DSliderState() != 0;
+		return slider_on;
 	return false;
 }
 
@@ -83,7 +83,7 @@ void Menu_init(void)
 	Sem_init();
 	Sem_get_config(&config);
 
-	is_3d = Menu_top_screen_3d_from_config(&config);
+	is_3d = Menu_top_screen_3d_from_config(&config, osGet3DSliderState() > 0.0f);
 
 	DEF_LOG_RESULT_SMART(result, Draw_init(is_3d), (result == DEF_SUCCESS), result);
 
@@ -124,7 +124,6 @@ void Menu_exit(void)
 	if(Sem_query_init_flag())
 		Sem_exit();
 
-	Util_hid_remove_callback(Menu_hid_callback);
 	Util_hid_exit();
 	Util_err_exit();
 	// Join the font reader and close RomFS files before service shutdown.
@@ -155,8 +154,10 @@ void Menu_main(void)
 	Sem_config config = { 0, };
 	Sem_get_config(&config);
 
+	/* Use the same slider sample for render targets and video/subtitle selection. */
+	const bool slider_on = osGet3DSliderState() > 0.0f;
 	{
-		bool is_3d = Menu_top_screen_3d_from_config(&config);
+		bool is_3d = Menu_top_screen_3d_from_config(&config, slider_on);
 		if(is_3d != Draw_is_3d_mode())
 		{
 			uint32_t result = DEF_ERR_OTHER;
@@ -170,7 +171,7 @@ void Menu_main(void)
 
 #ifdef DEF_VID_ENABLE
 	if(Vid_query_running_flag())
-		Vid_main();
+		Vid_main(slider_on);
 	else
 #endif
 		Menu_set_must_exit_flag(true);

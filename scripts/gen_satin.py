@@ -1,4 +1,4 @@
-"""Write source/vid_satin.c: the numerals of the cloth skin.
+"""Write source/ui/vid_satin.c: the numerals of the cloth skin.
 
 The paths are those of gen_numerals.py, squeezed to a 30 px cap height and stroked 4 px wide, so
 that they stay sharp when they are drawn 1:1.
@@ -54,6 +54,6 @@ if __name__ == "__main__":
     out += ["};", "", "const uint8_t vid_satin_tex[VID_SATIN_TEX_W * VID_SATIN_TEX_H] __attribute__((aligned(4))) = {"]
     out += ["\t" + ",".join(map(str, data[i:i + 64])) + "," for i in range(0, len(data), 64)]
     out += ["};", ""]
-    path = Path(__file__).resolve().parents[1] / "source/vid_satin.c"
+    path = Path(__file__).resolve().parents[1] / "source/ui/vid_satin.c"
     path.write_text("\n".join(out), encoding="utf8", newline="\n")
     print(path)

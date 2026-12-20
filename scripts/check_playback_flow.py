@@ -6,6 +6,7 @@ from check_y2r_frame_ref import function
 
 code = r'''
 #include <assert.h>
+#define Player_phase() (vid_player.state)
 #include <stdint.h>
 #include <stdbool.h>
 #include <stdlib.h>
@@ -60,6 +61,7 @@ enum { VID_CONTROL, VID_VIDEO, EYE_RIGHT=1 };
 #define DEF_AV_SYNC_MS 12.0
 #define DEF_VID_MAIN_LOOP_PERIOD_MS (1000.0/60.0)
 static double current_ms,end_ms,video_ms[2];
+static uint32_t clock_rate,clock_channels;
 static struct { double position; } timeline;
 #define EYE_LEFT 0
 static unsigned reject;
@@ -80,15 +82,15 @@ for src, names in [
     ("system/util/util", ["__wrap_free", "__wrap__free_r"]),
     ("system/util/speaker", ["Util_speaker_add_buffer"]),
     ("system/util/decoder_demux", ["DecoderDemux_audio_stream_num", "DecoderDemux_select_audio"]),
-    ("vid_frames", ["Vid_reset_texture_queue", "Vid_commit_texture_draw", "Vid_texture_depth", "Vid_publish_frame", "Vid_frame_read_slot", "Vid_frame_write_slot", "Vid_front_pts"]),
-    ("vid_clock", ["Vid_audio_low", "Vid_clock_reset", "Vid_clock_enqueue", "refresh_locked", "Vid_clock_sample"]),
-    ("vid_sync", ["Vid_next_flip"]),
-    ("vid_decode", ["vid_decode_has_pending_video", "vid_decode_wait_for_capacity"]),
-    ("vid_worker", ["vid_raw_released", "vid_video_wait_for_space"]),
+    ("media/vid_frames", ["Vid_reset_texture_queue", "Vid_commit_texture_draw", "Vid_texture_depth", "Vid_publish_frame", "Vid_frame_read_slot", "Vid_frame_write_slot", "Vid_front_pts"]),
+    ("timing/vid_clock", ["Vid_clock_format","Vid_audio_low", "Vid_clock_reset", "Vid_clock_enqueue", "refresh_locked", "Vid_clock_sample"]),
+    ("timing/vid_sync", ["Vid_next_flip"]),
+    ("player/vid_decode", ["vid_decode_has_pending_video", "vid_decode_wait_for_capacity"]),
+    ("media/vid_worker", ["vid_raw_released", "vid_video_wait_for_space"]),
 ]:
     if src.endswith("/speaker"):
         code += "#define free reclaim\n"
-    if src == "vid_clock":
+    if src == "timing/vid_clock":
         code += "#define Util_speaker_add_buffer(s,p,n) mock_pcm(p,n)\n"
     for name in names:
         code += function("source/" + src + ".c", name)
@@ -157,9 +159,9 @@ int main(void){
  assert(!vid_decode_has_pending_video());hw=1;assert(vid_decode_has_pending_video());
  hw=0;vid_player.convert_frame_in_flight=true;assert(vid_decode_has_pending_video());
  assert(!Vid_audio_low());vid_player.num_of_audio_tracks=1;
- vid_player.audio_info[0].sample_rate=48000;vid_player.audio_info[0].ch=6;
+ Vid_clock_format(48000,6);
  speaker_bytes=96000;assert(Vid_audio_low());speaker_bytes++;assert(!Vid_audio_low());
- vid_player.audio_info[0].ch=1;speaker_bytes=48000;assert(Vid_audio_low());speaker_bytes++;assert(!Vid_audio_low());
+ Vid_clock_format(48000,1);speaker_bytes=48000;assert(Vid_audio_low());speaker_bytes++;assert(!Vid_audio_low());
  puts("PASS: wraparound, raw/in-flight/texture visibility and 500 ms audio threshold");
 
  Vid_reset_texture_queue(false);

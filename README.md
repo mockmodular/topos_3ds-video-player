@@ -56,7 +56,7 @@ Both with real parallax barrier 3D, and both at full **RGB888 true color** — n
 
 On supported New Nintendo 3DS systems, the player uses the system MVD service for H.264 hardware decoding, which produces a linear, full-frame ABGR32 buffer. Because video has no meaningful alpha channel, alpha is forced to fully opaque before upload. The Side-by-Side frame is then split into left and right halves, each written to a separate GPU texture for the left and right eyes. Textures use the RGBA8 tiled layout required by the 3DS GPU, so the CPU performs a linear-to-tiled reorder (with a dedicated, optimized path for MVD). Finally, the top screen’s left and right eye views each sample the corresponding texture.
 
-SBS content is automatically detected and the frame is split into left/right eye images for the parallax barrier. The detection is simple and reliable — if `height == 240 && width >= 640`(its "auto" mode logic), it's SBS. Right-eye alignment always tracks left-eye geometry perfectly. You can also switch other mode: 3D(force 3D) / 2D(force 2D) / auto(this logic).
+Topos detects single-track SBS by its display dimensions in all three output modes. It splits the frame when the height is 240 and the width is at least 640, or when the width is 800 and the height is at most 240. **Auto** follows the 3D slider. **2D** always shows one eye. **3D** keeps both display buffers ready, but with the slider down both show the selected eye.
 
 If you play mono content with the 3D slider turned up, the right eye now correctly mirrors the left instead of going black (a bug in the original).
 
@@ -104,8 +104,9 @@ The main page has the theme, the volume and five groups. Each group shows its mo
 
 - **Theme** — `classic` (the original blue look), `black`, `cloth` or `fibre`.
 - **Playback** — audio track, seek step and seek mode.
-- **Picture** — 3D or 2D, scaling, texture filter and left/right eye order.
+- **Picture** — 3D or 2D, scaling, texture filter and left/right eye order. **Swap 3D eyes** exchanges video views only. It leaves subtitle depth unchanged and has no effect on mono video. **2d eye** selects the eye to show when the 3D slider is down or 2D is forced. Left is the default. With swapping on, left shows the right half of an SBS video and right shows the left half. The same order applies to dual video tracks.
 - **Subtitles** — enable plain-text subtitles, use internal or external ones first, select an embedded track and set the size. **Sarasa size** (14, 16 or 18 px) applies when the font is Sarasa, **system size** (12 to 24 px) when it is the system font. Both are saved and default to 16 px. If only one size was saved by an older version, the Sarasa size is the closest option, rounding ties up.
+- **Subtitles → 3d depth** — move text behind the screen (−2 or −1), onto the screen (0), or towards you (+1 or +2). The default is +1, including when upgrading from an older settings file. A step moves each eye's text horizontally by one pixel in opposite directions. A stereo video and stereo output are both required. Mono video and 2D output keep subtitles centered. Lowering the 3D slider centers the text immediately. Raising it restores the saved depth in 3D playback. This setting applies to embedded and external text subtitles. Text burned into the video stays part of the picture.
 - **System** — folder the file list starts in, font, auto-dim and power saving.
 - **Decoder** — hardware decoding, color conversion, multithreading, model simulation, audio/video playback and **osd**. On classic and black, the OSD switch shows codec, frame rate, CPU and memory details on the bottom screen.
 

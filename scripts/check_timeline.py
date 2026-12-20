@@ -8,6 +8,7 @@ from check_y2r_frame_ref import ROOT, function
 
 SETUP = r"""
 #include <assert.h>
+#define Player_phase() (vid_player.state)
 #include <stdio.h>
 #include "system/util/decoder_clock.h"
 #define DEF_SUCCESS 0
@@ -28,8 +29,7 @@ static struct {
     unsigned seek_video_progress, sub_state, seek_retry_count, state;
     unsigned char video_drain_state;
 } vid_player;
-static bool s_seek_audio_cut_pending;
-static uint16_t s_seek_late_audio_chunks;
+static struct { bool seek_audio_cut_pending; uint16_t seek_late_audio_chunks; } session;
 static double head;
 static unsigned queued_frames, drops, waits, missed, released;
 static void vid_raw_released(void){released++;}
@@ -85,7 +85,7 @@ int main(void) {
         head=9960; queued_frames=1;
         assert(vid_convert_seek_filter(&sk,0,1) && sk.reached_unreported);
         assert(drops==1 && released==1 && vid_player.seek_demux_target_ms==12000);
-        s_seek_audio_cut_pending=true;
+        session.seek_audio_cut_pending=true;
         double cut;
         assert(!vid_decode_seek_filter_audio(11940,1152,48000,&cut));
         assert(vid_decode_seek_filter_audio(11990,1152,48000,&cut) && cut==12000);
@@ -102,12 +102,12 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--cc", default="gcc")
     args = parser.parse_args()
-    worker = "source/vid_worker.c"
+    worker = "source/media/vid_worker.c"
     content = (ROOT / worker).read_text(encoding="utf8")
     end = content.index("} Vid_convert_seek;") + len("} Vid_convert_seek;")
     code = SETUP + content[content.rindex("typedef struct", 0, end):end] + "\n"
     code += function(worker, "vid_convert_seek_filter")
-    code += function("source/vid_decode.c", "vid_decode_seek_filter_audio") + CASES
+    code += function("source/player/vid_decode.c", "vid_decode_seek_filter_audio") + CASES
     with tempfile.TemporaryDirectory() as tmp:
         source = Path(tmp, "timeline.c")
         exe = Path(tmp, "timeline.exe")

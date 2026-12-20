@@ -6,10 +6,6 @@
 
 /* HID owns previews. A commit updates a single target, the decoder takes a
  * copy before demux. Changes during cleanup are retried after 100 ms. */
-void VidSeekEngine_init(void);
-void VidSeekEngine_reset(void);
-bool VidSeekEngine_take(double *target);
-void VidSeekEngine_retry(void);
 void VidSeekEngine_select_bar(bool selected);
 bool VidSeekEngine_bar_selected(void);
 
@@ -22,12 +18,11 @@ typedef struct
 } VidSeekEngineView;
 
 //──UI → Engine────────────────────────────────────────────────────────────────
-//User is dragging; touch_x is the raw touch pixel X coordinate.
-void VidSeekEngine_on_bar_drag(int16_t touch_x);
+//User is dragging; the UI converts its touch geometry to milliseconds.
+void VidSeekEngine_on_bar_drag(double pos_ms);
 
 //User released the bar; commit the previewed position as the seek target.
 void VidSeekEngine_on_bar_commit(void);
-
 
 void VidSeekEngine_on_kbd_lr_preview_fwd(void);
 void VidSeekEngine_on_kbd_lr_preview_back(void);
@@ -43,11 +38,5 @@ bool VidSeekEngine_preview_commit(void);
 //──Engine → UI────────────────────────────────────────────────────────────────
 //Returns the current display state; safe to call every frame from the draw path.
 VidSeekEngineView VidSeekEngine_get_view(void);
-
-/* 结束 playback_not_started：H.264 硬解由 Vid_main 首帧翻帧后调用；其他视频和音频在初始化完成后调用。 */
-void VidSeekEngine_mark_playback_started(void);
-
-/* 入队 DECODE_THREAD_PLAY_REQUEST 之前调用：运行时唯一把 playback_not_started 置回 true。 */
-void VidSeekEngine_mark_playback_not_started(void);
 
 #endif //!defined(DEF_VID_SEEK_ENGINE_H)
