@@ -31,7 +31,6 @@ static void Draw_texture_internal(C2D_Image image, uint32_t abgr8888, float x, f
 
 //Variables.
 static bool util_draw_init = false;
-static bool util_draw_sheet_texture_free[DEF_DRAW_MAX_NUM_OF_SPRITE_SHEETS] = { 0, };
 static bool util_draw_is_3d = false;
 static bool util_draw_is_refresh_needed = false;
 static uint32_t util_draw_rendered_frames = 0;
@@ -39,12 +38,20 @@ static uint32_t util_draw_rendered_frames_cache = 0;
 static uint64_t util_draw_reset_fps_counter_time = 0;
 static Sync_data util_draw_need_refresh_mutex = { 0, };
 static C3D_RenderTarget* util_draw_screen[3] = { 0, };
-static C2D_SpriteSheet util_draw_sheet_texture[DEF_DRAW_MAX_NUM_OF_SPRITE_SHEETS] = { 0, };
-static Draw_image_data util_draw_empty_image = { 0, };
+static C2D_SpriteSheet square_sheet;
+static Draw_image_data util_draw_empty_image;
+
+static void release_square(void)
+{
+	if(square_sheet)
+		C2D_SpriteSheetFree(square_sheet);
+	square_sheet = NULL;
+	util_draw_empty_image = (Draw_image_data){0};
+}
+
 uint32_t Draw_init(bool _3d)
 {
 	uint32_t result = DEF_ERR_OTHER;
-	C2D_Image texture_cache[1] = { 0, };
 
 	if(util_draw_init)
 		goto already_inited;
@@ -98,17 +105,14 @@ uint32_t Draw_init(bool _3d)
 	C2D_TargetClear(util_draw_screen[DRAW_SCREEN_BOTTOM], C2D_Color32f(0, 0, 0, 0));
 	C2D_TargetClear(util_draw_screen[DRAW_SCREEN_TOP_RIGHT], C2D_Color32f(0, 0, 0, 0));
 
-	for (uint32_t i = 0; i < DEF_DRAW_MAX_NUM_OF_SPRITE_SHEETS; i++)
-		util_draw_sheet_texture_free[i] = true;
-
-	result = Draw_load_texture("romfs:/gfx/draw/square.t3x", 0, texture_cache, 0, 1);
-	if(result != DEF_SUCCESS)
+	square_sheet = C2D_SpriteSheetLoad("romfs:/gfx/draw/square.t3x");
+	if(!square_sheet || C2D_SpriteSheetCount(square_sheet) != 1)
 	{
-		DEF_LOG_RESULT(Draw_load_texture, false, result);
+		result = DEF_ERR_OTHER;
+		DEF_LOG_RESULT(C2D_SpriteSheetLoad, false, result);
 		goto error_other;
 	}
-
-	util_draw_empty_image.c2d = texture_cache[0];
+	util_draw_empty_image.c2d = C2D_SpriteSheetGetImage(square_sheet, 0);
 	util_draw_reset_fps_counter_time = osGetTime() + 1000;
 	util_draw_is_3d = _3d;
 
@@ -119,6 +123,7 @@ uint32_t Draw_init(bool _3d)
 	return DEF_ERR_ALREADY_INITIALIZED;
 
 	error_other:
+	release_square();
 	Font_shutdown();
 	C2D_Fini();
 	C3D_Fini();
@@ -179,6 +184,7 @@ uint32_t Draw_reinit(bool _3d)
 
 	error_other:
 	util_draw_init = false;
+	release_square();
 	Font_shutdown();
 	C2D_Fini();
 	C3D_Fini();
@@ -192,13 +198,12 @@ void Draw_exit(void)
 		return;
 
 	util_draw_init = false;
-	for (uint32_t i = 0; i < 128; i++)
-		Draw_free_texture(i);
 
 	//Without calling gspWaitForVBlank() twice before calling C3D_Fini(), it may hang in C3D_Fini().
 	//Not sure why.
 	gspWaitForVBlank();
 	gspWaitForVBlank();
+	release_square();
 	Font_shutdown();
 	C2D_Fini();
 	C3D_Fini();
@@ -552,58 +557,6 @@ Draw_text_align_y y_align, float box_size_x, float box_size_y, Draw_background t
 		return;
 
 	Draw_internal(text->buffer, x, y, text_size_x, text_size_y, abgr8888, x_align, y_align, box_size_x, box_size_y, texture_position, background_image, texture_abgr8888);
-}
-
-uint32_t Draw_load_texture(const char* file_path, uint32_t sheet_map_num, C2D_Image return_image[], uint32_t start_num, uint32_t num_of_array)
-{
-	size_t num_of_images = 0;
-
-	if(!file_path || sheet_map_num >= DEF_DRAW_MAX_NUM_OF_SPRITE_SHEETS || !return_image
-	|| num_of_array == 0 || !util_draw_sheet_texture_free[sheet_map_num])
-		goto invalid_arg;
-
-	util_draw_sheet_texture[sheet_map_num] = C2D_SpriteSheetLoad(file_path);
-	if (!util_draw_sheet_texture[sheet_map_num])
-	{
-		DEF_LOG_RESULT(C2D_SpriteSheetLoad, false, DEF_ERR_OTHER);
-		DEF_LOG_FORMAT("Couldn't load texture file : %s", file_path);
-		goto error_other;
-	}
-
-	num_of_images = C2D_SpriteSheetCount(util_draw_sheet_texture[sheet_map_num]);
-	if (num_of_array < num_of_images)
-		goto out_of_memory;
-
-	for (uint32_t i = 0; i <= (num_of_array - 1); i++)
-		return_image[start_num + i] = C2D_SpriteSheetGetImage(util_draw_sheet_texture[sheet_map_num], i);
-
-	util_draw_sheet_texture_free[sheet_map_num] = false;
-	return DEF_SUCCESS;
-
-	invalid_arg:
-	return DEF_ERR_INVALID_ARG;
-
-	error_other:
-	return DEF_ERR_OTHER;
-
-	out_of_memory:
-	return DEF_ERR_OUT_OF_MEMORY;
-}
-
-void Draw_free_texture(uint32_t sheet_map_num)
-{
-	if(!util_draw_init)
-		return;
-
-	if(sheet_map_num < DEF_DRAW_MAX_NUM_OF_SPRITE_SHEETS)
-	{
-		if (util_draw_sheet_texture[sheet_map_num])
-		{
-			C2D_SpriteSheetFree(util_draw_sheet_texture[sheet_map_num]);
-			util_draw_sheet_texture[sheet_map_num] = NULL;
-		}
-		util_draw_sheet_texture_free[sheet_map_num] = true;
-	}
 }
 
 void Draw_texture(Draw_image_data* image, uint32_t abgr8888, float x, float y, float x_size, float y_size)

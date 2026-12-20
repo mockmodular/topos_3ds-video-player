@@ -161,26 +161,6 @@ void Draw_with_background(const Str_data* text, float x, float y, float text_siz
 Draw_text_align_y y_align, float box_size_x, float box_size_y, Draw_background texture_position, Draw_image_data* background_image, uint32_t texture_abgr8888);
 
 /**
- * @brief Load texture data from .t3x file.
- * @param file_path (in) File path.
- * @param sheet_map_num (in) Internal sheet index.
- * @param return_image (out) Array for texture data, the array will be allocated inside of function.
- * @param start_num (in) Array offset.
- * @param num_of_array (in) Array size.
- * @return On success DEF_SUCCESS, on failure DEF_ERR_*.
- * @warning Thread dangerous (untested).
-*/
-uint32_t Draw_load_texture(const char* file_path, uint32_t sheet_map_num, C2D_Image return_image[], uint32_t start_num, uint32_t num_of_array);
-
-/**
- * @brief Unload texture data.
- * Do nothing if draw API is not initialized.
- * @param sheet_map_num (in) Internal sheet index.
- * @warning Thread dangerous (untested).
-*/
-void Draw_free_texture(uint32_t sheet_map_num);
-
-/**
  * @brief Draw texture.
  * Do nothing if draw API is not initialized.
  * @param image (in/out) Texture data.

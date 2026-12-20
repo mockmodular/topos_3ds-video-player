@@ -1,0 +1,8 @@
+2026-12-20 23:08 GPT
+第二阶段将 128 槽图集改为单张私有图集。保留切换屏幕时的图集，退出和失败时直接回收。3DSX、CIA 编译和横幅检查通过。
+涉及文件
+include/system/draw/draw.h
+include/system/draw/draw_types.h
+source/system/draw/draw.c
+尚未在 3DS 真机验证。
+

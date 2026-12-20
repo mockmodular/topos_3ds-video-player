@@ -6,7 +6,6 @@
 #include "citro3d.h"
 #include "system/util/log_enum_types.h"
 
-#define DEF_DRAW_MAX_NUM_OF_SPRITE_SHEETS	(uint32_t)(128)
 #define DEF_DRAW_MAX_TEXTURE_SIZE			(uint16_t)(1024)
 /* 0: CPU memcpy in Draw_set_texture_data_direct (DMA path has stride issues). */
 #define DEF_DRAW_DMA_ENABLE				0
