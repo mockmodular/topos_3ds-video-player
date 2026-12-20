@@ -1,3 +1,4 @@
+#include "vid_player.h"
 //Includes.
 #include "video_player.h"
 #include "vid_state.h"
@@ -27,11 +28,13 @@
 #define HID_SEEK_BAR_SEL(k)							(bool)(DEF_HID_PHY_PR((k).touch) && VidSeekBar_hit_test((k).touch_x, (k).touch_y))
 #define HID_SEEK_BAR_DESEL(k)						(bool)(DEF_HID_PHY_NP((k).touch))
 
+static bool waiting_home, resume_home;
+
 static void vid_fill_router_state(VidHidRouterState *out)
 {
 	out->player_bottom_off = Vid_player_top_should_fill_black();
-	out->state = vid_player.state;
-	out->panel = vid_player.panel;
+	out->state = Player_view()->state;
+	out->panel = Vid_panel_current();
 }
 
 static void vid_fill_locks(VidHidUiLocks *out)
@@ -41,7 +44,6 @@ static void vid_fill_locks(VidHidUiLocks *out)
 
 static void Vid_process_hid_cmd_queue(void)
 {
-	uint32_t result = DEF_ERR_OTHER;
 	VidCmd cmd;
 	bool any_cmd = false;
 
@@ -59,32 +61,7 @@ static void Vid_process_hid_cmd_queue(void)
 
 			case VID_CMD_FULLSCREEN_TOGGLE_PLAY:
 			case VID_CMD_TOGGLE_PLAY:
-				if(vid_player.state == PLAYER_STATE_IDLE)
-				{
-					if(vid_player.file.name[0] != '\0')
-					{
-						vid_player.user_playback_paused = false;
-						VidSeekEngine_mark_playback_not_started();
-						DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.decode_thread_command_queue, DECODE_THREAD_PLAY_REQUEST,
-						NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_DO_NOT_ADD_IF_EXIST), (result == DEF_SUCCESS), result);
-					}
-				}
-				else if(vid_player.state == PLAYER_STATE_PLAYING
-				|| ((vid_player.sub_state & PLAYER_SUB_STATE_RESUME_LATER) && (vid_player.state == PLAYER_STATE_BUFFERING
-				|| vid_player.state == PLAYER_STATE_PREPARE_SEEKING || vid_player.state == PLAYER_STATE_SEEKING)))
-				{
-					vid_player.user_playback_paused = true;
-					DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.decode_thread_command_queue, DECODE_THREAD_PAUSE_REQUEST,
-					NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_DO_NOT_ADD_IF_EXIST), (result == DEF_SUCCESS), result);
-				}
-				else if(vid_player.state == PLAYER_STATE_PAUSE
-				|| (!(vid_player.sub_state & PLAYER_SUB_STATE_RESUME_LATER) && (vid_player.state == PLAYER_STATE_BUFFERING
-				|| vid_player.state == PLAYER_STATE_PREPARE_SEEKING || vid_player.state == PLAYER_STATE_SEEKING)))
-				{
-					vid_player.user_playback_paused = false;
-					DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.decode_thread_command_queue, DECODE_THREAD_RESUME_REQUEST,
-					NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_DO_NOT_ADD_IF_EXIST), (result == DEF_SUCCESS), result);
-				}
+				Player_toggle();
 				break;
 
 			case VID_CMD_ENTER_FULLSCREEN:
@@ -106,15 +83,14 @@ static void Vid_process_hid_cmd_queue(void)
 
 			case VID_CMD_ABORT:
 				//Stopping returns to the file list. While a file is still being opened
-				//the decode thread decides which panel to show.
-				if(vid_player.state != PLAYER_STATE_PREPARE_PLAYING)
+				//the result event selects the panel.
+				if(Player_view()->state != PLAYER_STATE_PREPARE_PLAYING)
 				{
 					Vid_panel_select_playing_file();
 					Vid_panel_go_files();
 					Util_hid_reset_key_state(HID_KEY_BIT_ALL);
 				}
-				DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.decode_thread_command_queue, DECODE_THREAD_ABORT_REQUEST,
-				NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_SEND_TO_FRONT), (result == DEF_SUCCESS), result);
+				Player_stop();
 				break;
 
 			case VID_CMD_SEEK_BAR_DRAG:
@@ -249,12 +225,13 @@ static void Vid_process_hid_cmd_queue(void)
 
 void Vid_hid(const Hid_info* key)
 {
-	uint32_t result = DEF_ERR_OTHER;
 	Sem_config config = { 0, };
 
 	if(!key)
 		return;
 
+	Player_capture();
+	Vid_panel_poll();
 	Vid_panel_save_when_idle();
 	Vid_watch_tick();
 	Vid_skin_tick();
@@ -264,14 +241,14 @@ void Vid_hid(const Hid_info* key)
 	/* Select：仅在 Player 面板切换底屏亮/灭（两态）；其它面板不改动底屏以免与列表/设置操作混淆。 */
 	if(DEF_HID_PHY_PR(key->select))
 	{
-		if(vid_player.panel == VID_PANEL_PLAYER)
+		if(Vid_panel_current() == VID_PANEL_PLAYER)
 			Vid_toggle_bottom_lcd_player();
 		Util_hid_reset_key_state(HID_KEY_BIT_SELECT);
 		return;
 	}
 
 	/* Player 且底屏息屏：触摸下屏唤醒；单侧左右键/摇杆按住也亮底（左右同时按住不亮底，与 seek 一致） */
-	if(!config.is_bottom_lcd_on && vid_player.panel == VID_PANEL_PLAYER)
+	if(!config.is_bottom_lcd_on && Vid_panel_current() == VID_PANEL_PLAYER)
 	{
 		const bool lr_both    = VID_HID_LR_BOTH_BLOCK_SEEK(*key);
 		const bool lr_wake    = !lr_both && (DEF_HID_PHY_PR(key->d_left) || DEF_HID_PHY_PR(key->d_right)
@@ -292,21 +269,12 @@ void Vid_hid(const Hid_info* key)
 
 	if(aptShouldJumpToHome())
 	{
-		if(vid_player.is_waiting_home_menu)
+		if(waiting_home)
 			return;//Nothing to do.
 
-		vid_player.is_waiting_home_menu = true;
+		waiting_home = true;
 
-		if(vid_player.state == PLAYER_STATE_PREPARE_PLAYING || vid_player.state == PLAYER_STATE_PLAYING
-		|| (vid_player.sub_state & PLAYER_SUB_STATE_RESUME_LATER))
-		{
-			//Only resume video if we are playing, about to start playing or resume flag is set.
-			vid_player.must_resume_after_home_menu = true;
-		}
-
-		//Always pause the video just in case.
-		DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.decode_thread_command_queue, DECODE_THREAD_PAUSE_REQUEST,
-		NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_NONE), (result == DEF_SUCCESS), result);
+		resume_home = Player_home_pause();
 
 		if(Vid_player_top_should_fill_black())
 		{
@@ -317,32 +285,25 @@ void Vid_hid(const Hid_info* key)
 			Vid_exit_full_screen();
 		}
 
-		//Wait for it.
-		while(vid_player.state == PLAYER_STATE_PREPARE_PLAYING || vid_player.state == PLAYER_STATE_PLAYING)
-			Util_sleep(10000);
-
+		Player_capture();
 		Vid_watch_tick();//Saves the position.
 		return;
 	}
 	else
 	{
-		if(vid_player.must_resume_after_home_menu)
-		{
-			//Resume the video.
-			DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.decode_thread_command_queue, DECODE_THREAD_RESUME_REQUEST,
-			NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_NONE), (result == DEF_SUCCESS), result);
-		}
+		if(resume_home)
+			Player_home_resume();
 
-		vid_player.is_waiting_home_menu = false;
-		vid_player.must_resume_after_home_menu = false;
+		waiting_home = false;
+		resume_home = false;
 	}
 
 	if(Util_err_query_show_flag())
 		Util_err_main(key);
 	else
 	{
-		if(vid_player.skin == VID_SKIN_BLACK && config.is_bottom_lcd_on && vid_player.panel == VID_PANEL_PLAYER
-		&& vid_player.state != PLAYER_STATE_IDLE && vid_player.state != PLAYER_STATE_PREPARE_PLAYING)
+		if(vid_player.skin == VID_SKIN_BLACK && config.is_bottom_lcd_on && Vid_panel_current() == VID_PANEL_PLAYER
+		&& Player_view()->state != PLAYER_STATE_IDLE && Player_view()->state != PLAYER_STATE_PREPARE_PLAYING)
 		{
 			if(HID_SEEK_BAR_SEL(*key))
 				vid_player.seek_bar.selected = true;
@@ -351,7 +312,7 @@ void Vid_hid(const Hid_info* key)
 		//Execute commands via enqueue→process queue.
 		/* 自动 5 秒息屏：仅 Player 下屏 chrome/进度条/拖进度中的触摸，或十字键，才清零计时；
 		 * 左右键/摇杆单侧按住期间计时保持清零；左右同时按住不计入（与 seek 一致）。 */
-		if(config.is_bottom_lcd_on && vid_player.panel == VID_PANEL_PLAYER)
+		if(config.is_bottom_lcd_on && Vid_panel_current() == VID_PANEL_PLAYER)
 		{
 			const bool lr_both = VID_HID_LR_BOTH_BLOCK_SEEK(*key);
 			if(!lr_both && (DEF_HID_PHY_PR(key->d_up) || DEF_HID_PHY_PR(key->d_down)

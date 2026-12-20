@@ -1,7 +1,7 @@
 //Includes.
 #include "video_player.h"
 extern void memcpy_asm(uint8_t*, uint8_t*, uint32_t);
-#include "vid_state.h"
+#include "vid_control.h"
 #include "system/util/decoder_demux.h"
 #include "vid_texture.h"
 #include "vid_settings.h"
@@ -9,7 +9,6 @@ extern void memcpy_asm(uint8_t*, uint8_t*, uint32_t);
 #include "vid_screen.h"
 #include "vid_worker.h"
 #include "vid_lifecycle.h"
-#include "vid_panel.h"
 #include "vid_decode.h"
 #include "vid_seek_engine.h"
 
@@ -382,7 +381,8 @@ void Vid_decode_thread(void* arg)
 	bool is_waiting_video_decoder = false;
 	uint32_t result = 0;
 	uint32_t audio_bar_pos = 0;
-	bool abort_on_error = false;
+	bool abort_pending = false;
+	bool open_after_abort = false;
 	bool wait_for_raw_space = false;
 	while (vid_player.thread_run)
 	{
@@ -404,10 +404,16 @@ void Vid_decode_thread(void* arg)
 		wait_for_raw_space = false;
 
 		// Run the normal teardown directly on failure, even with a full command queue.
-		if(abort_on_error)
+		if(abort_pending)
 		{
-			abort_on_error = false;
+			abort_pending = false;
 			event = DECODE_THREAD_ABORT_REQUEST;
+			result = DEF_SUCCESS;
+		}
+		else if(open_after_abort)
+		{
+			open_after_abort = false;
+			event = DECODE_THREAD_PLAY_REQUEST;
 			result = DEF_SUCCESS;
 		}
 		else
@@ -418,22 +424,15 @@ void Vid_decode_thread(void* arg)
 			{
 				case DECODE_THREAD_PLAY_REQUEST:
 				{
-					Vid_file* new_file = (Vid_file*)message;
-
-					if(!new_file)
+					// The mailbox keeps the newest filename while teardown is in progress.
+					// Do not post two more messages to the queue we are consuming.
+					if(vid_player.state != PLAYER_STATE_IDLE && vid_player.state != PLAYER_STATE_PREPARE_PLAYING)
 					{
-						Util_sync_lock(&vid_player.play_request_pending_lock, UINT64_MAX);
-						new_file = vid_player.play_request_pending;
-						vid_player.play_request_pending = NULL;
-						Util_sync_unlock(&vid_player.play_request_pending_lock);
+						open_after_abort = true;
+						abort_pending = true;
+						continue;
 					}
-
-					if(!new_file && !(vid_player.state == PLAYER_STATE_IDLE || vid_player.state == PLAYER_STATE_PREPARE_PLAYING))
-						break;
-
-					bool switch_player_panel_from_files_open = false;
-
-					if(vid_player.state == PLAYER_STATE_IDLE || vid_player.state == PLAYER_STATE_PREPARE_PLAYING)
+					Vid_file* new_file = Player_take_request();
 					{
 						uint8_t num_of_audio_tracks = 0;
 						uint8_t num_of_video_tracks = 0;
@@ -447,12 +446,7 @@ void Vid_decode_thread(void* arg)
 						//Update the file.
 						if(new_file)
 						{
-							switch_player_panel_from_files_open = new_file->request_player_panel_on_ok;
-							snprintf(vid_player.file.name, sizeof(vid_player.file.name), "%s", new_file->name);
-							snprintf(vid_player.file.directory, sizeof(vid_player.file.directory), "%s", new_file->directory);
-							vid_player.file.index = new_file->index;
-							vid_player.file.request_player_panel_on_ok = false;
-
+							Player_set_file(new_file);
 							free(new_file);
 							new_file = NULL;
 						}
@@ -794,42 +788,20 @@ void Vid_decode_thread(void* arg)
 						//Log media info for better debugging.
 						Vid_log_media_info();
 
-						if(switch_player_panel_from_files_open)
-						{
-							vid_player.panel = VID_PANEL_PLAYER;
-							Sem_reset_bottom_lcd_idle_timer();
-						}
+						Player_notify(PLAYER_OPENED);
 
 						break;
 
 						error:
 						/* Same citro2d overlay as file-list open failure (not Util_err). */
-						Util_err_set_show_flag(false);
-						vid_player.panel = VID_PANEL_FILES;
-						Vid_panel_files_show_play_error();
-						Draw_set_refresh_needed(true);
+						Player_notify(PLAYER_ERROR);
 
 						//Log media info for better debugging.
 						Vid_log_media_info();
 
-						DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.decode_thread_command_queue, DECODE_THREAD_ABORT_REQUEST,
-						NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_SEND_TO_FRONT), (result == DEF_SUCCESS), result);
-
+						abort_pending = true;
 						continue;
 					}
-					else
-					{
-						//If currently player state is not idle, abort current playback first.
-						DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.decode_thread_command_queue, DECODE_THREAD_ABORT_REQUEST,
-						NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_NONE), (result == DEF_SUCCESS), result);
-
-						//Then play new one, pass the received new_file again.
-						VidSeekEngine_mark_playback_not_started();
-						DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.decode_thread_command_queue, DECODE_THREAD_PLAY_REQUEST,
-						new_file, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_NONE), (result == DEF_SUCCESS), result);
-					}
-
-					break;
 				}
 
 				case DECODE_THREAD_PAUSE_REQUEST:
@@ -951,9 +923,7 @@ void Vid_decode_thread(void* arg)
 						vid_player.user_playback_paused = true;
 						vid_player.sub_state = PLAYER_SUB_STATE_NONE;
 						natural_eof_session_held = false;
-						memset(vid_player.file.name, 0, sizeof(vid_player.file.name));
-						memset(vid_player.file.directory, 0, sizeof(vid_player.file.directory));
-						vid_player.file.index = 0;
+						Player_set_file(NULL);
 						vid_player.media_current_pos = 0;
 						vid_player.media_duration = 0;
 						vid_player.seek_request_deferred = false;
@@ -1057,9 +1027,7 @@ void Vid_decode_thread(void* arg)
 						Util_hid_reset_key_state(HID_KEY_BIT_ALL);
 						vid_player.state = PLAYER_STATE_IDLE;
 						vid_player.user_playback_paused = true;
-						memset(vid_player.file.name, 0, sizeof(vid_player.file.name));
-						memset(vid_player.file.directory, 0, sizeof(vid_player.file.directory));
-						vid_player.file.index = 0;
+						Player_set_file(NULL);
 						vid_player.media_current_pos = 0;
 						vid_player.media_duration = 0;
 						natural_eof_session_held = false;
@@ -1706,14 +1674,11 @@ void Vid_decode_thread(void* arg)
 		continue;
 
 	playback_error:
-		abort_on_error = true;
+		abort_pending = true;
 		if(!Util_decoder_io_abort_requested(DEF_VID_DECORDER_SESSION_ID))
 		{
 			DEF_LOG_STRING("Playback read, reopen or seek failed.");
-			Util_err_set_show_flag(false);
-			vid_player.panel = VID_PANEL_FILES;
-			Vid_panel_files_show_play_error();
-			Draw_set_refresh_needed(true);
+			Player_notify(PLAYER_ERROR);
 		}
 	}
 

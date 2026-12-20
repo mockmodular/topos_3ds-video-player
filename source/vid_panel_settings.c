@@ -1,3 +1,4 @@
+#include "vid_player.h"
 #include "vid_panel_settings.h"
 #include "system/draw/draw.h"
 #include "vid_panel.h"
@@ -271,7 +272,7 @@ static void set_value(VpSettingId id, int v)
             else {
                 if (id == VP_SETTING_ID_SUB_ENABLE) prefs->enabled = v != 0;
                 else prefs->external = v != 0;
-                VidSub_apply(*prefs, vid_player.media_current_pos);
+                VidSub_apply(*prefs, Player_view()->media_current_pos);
             }
             Draw_set_refresh_needed(true);
             break;

@@ -5,7 +5,7 @@
 
 #include "system/util/hid_types.h"
 
-/* ── 面板枚举（也写入 vid_state.h / Vid_player.panel） ── */
+/* ── 面板枚举 ── */
 typedef enum
 {
     VID_PANEL_PLAYER  = 0,
@@ -14,23 +14,9 @@ typedef enum
     VID_PANEL_MAX,
 } Vid_panel;
 
-/*
- * ── 依赖注入上下文 ──────────────────────────────────────────────────────────
- * vid_panel.c / vid_panel_menu.c 通过此结构体访问播放器状态，
- * 不直接包含 vid_state.h，使 UI 层可整体替换。
- *
- * 由 vid_lifecycle.c 在 Vid_panel_init() 调用前组装并传入。
- */
-typedef struct
-{
-    void      *player;  /* Vid_player* 整体指针，调用方 cast 回 Vid_player*；
-                           用 void* 避免在此头文件中引入 vid_state.h */
-    Vid_panel *panel;   /* &vid_player.panel */
-    void (*open_file_cb)(const char *filename, const char *directory);
-} VidPanelCtx;
-
-/* ── 生命周期 ── */
-void Vid_panel_init(VidPanelCtx ctx);
+Vid_panel Vid_panel_current(void);
+void Vid_panel_init(void);
+void Vid_panel_poll(void);
 void Vid_panel_exit(void);
 bool Vid_panel_prepare_subtitle(int64_t ms);
 void Vid_panel_draw_subtitle(void);

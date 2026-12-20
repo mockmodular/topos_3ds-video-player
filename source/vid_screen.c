@@ -1,3 +1,4 @@
+#include "vid_player.h"
 #include "vid_screen.h"
 
 #include <math.h>
@@ -43,7 +44,7 @@ bool Vid_pixel_perfect_forces_nearest(uint32_t eye_k)
 {
 	if(vid_player.video_scale_mode != VID_SCALE_PIXEL_PERFECT)
 		return false;
-	if(vid_player.is_sbs_3d)
+	if(Player_view()->is_sbs_3d)
 		return false;
 	if(eye_k >= EYE_MAX)
 		eye_k = EYE_LEFT;
@@ -52,7 +53,7 @@ bool Vid_pixel_perfect_forces_nearest(uint32_t eye_k)
 
 void Vid_fit_to_screen(uint16_t screen_width, uint16_t screen_height, Vid_eye eye_index)
 {
-	if(vid_player.is_sbs_3d && eye_index == EYE_RIGHT)
+	if(Player_view()->is_sbs_3d && eye_index == EYE_RIGHT)
 	{
 		vid_player.video_zoom[EYE_RIGHT]     = vid_player.video_zoom[EYE_LEFT];
 		vid_player.video_x_offset[EYE_RIGHT] = vid_player.video_x_offset[EYE_LEFT];
@@ -61,7 +62,7 @@ void Vid_fit_to_screen(uint16_t screen_width, uint16_t screen_height, Vid_eye ey
 	}
 
 	/* Mono 2D + single track: one decoded plane; right eye matches left (e.g. 3D slider on, sem 2D channel). */
-	if(!vid_player.is_sbs_3d && eye_index == EYE_RIGHT && vid_player.num_of_video_tracks == 1)
+	if(!Player_view()->is_sbs_3d && eye_index == EYE_RIGHT && Player_view()->has_video == 1)
 	{
 		vid_player.video_zoom[EYE_RIGHT]     = vid_player.video_zoom[EYE_LEFT];
 		vid_player.video_x_offset[EYE_RIGHT] = vid_player.video_x_offset[EYE_LEFT];
@@ -69,7 +70,7 @@ void Vid_fit_to_screen(uint16_t screen_width, uint16_t screen_height, Vid_eye ey
 		return;
 	}
 
-	if(vid_player.is_sbs_3d)
+	if(Player_view()->is_sbs_3d)
 	{
 		uint32_t vw, vh;
 
@@ -97,7 +98,7 @@ void Vid_fit_to_screen(uint16_t screen_width, uint16_t screen_height, Vid_eye ey
 		if(vw != 0 && vh != 0)
 		{
 			/* vw/vh 已由 Vid_video_presentation_wh 含 SAR，此处不再二次乘 sar。 */
-			if(vid_player.video_scale_mode == VID_SCALE_PIXEL_PERFECT && !vid_player.is_sbs_3d
+			if(vid_player.video_scale_mode == VID_SCALE_PIXEL_PERFECT && !Player_view()->is_sbs_3d
 			&& vid_dims_allow_pixel_perfect(eye_index))
 			{
 				vid_player.video_zoom[eye_index] = 1.0;
@@ -134,7 +135,7 @@ bool Vid_bottom_lcd_lit(void)
 
 bool Vid_player_top_should_fill_black(void)
 {
-	if(vid_player.panel != VID_PANEL_PLAYER)
+	if(Vid_panel_current() != VID_PANEL_PLAYER)
 		return false;
 	return !Vid_bottom_lcd_lit();
 }
@@ -158,7 +159,7 @@ void Vid_toggle_bottom_lcd_player(void)
 void Vid_control_full_screen(void)
 {
 	/* Run on every main-loop iteration, even when eco mode skips drawing. */
-	if(Sem_update_bottom_lcd(vid_player.auto_dim_5s && vid_player.panel == VID_PANEL_PLAYER))
+	if(Sem_update_bottom_lcd(vid_player.auto_dim_5s && Vid_panel_current() == VID_PANEL_PLAYER))
 	{
 		for(uint32_t i = 0; i < EYE_MAX; i++)
 			Vid_fit_to_screen(VID_PLAYER_TOP_FIT_W, VID_PLAYER_TOP_FIT_H, i);

@@ -13,7 +13,7 @@
 #include "system/util/sync.h"
 #include "system/util/thread_types.h"
 #include "system/util/util.h"
-#include "vid_panel.h"
+#include "vid_player.h"
 
 //Defines.
 #define VIDEO_BUFFERS								(uint8_t)(4)
@@ -203,17 +203,6 @@ typedef enum
 
 typedef enum
 {
-	PLAYER_STATE_IDLE,
-	PLAYER_STATE_PREPARE_PLAYING,
-	PLAYER_STATE_PLAYING,
-	PLAYER_STATE_PAUSE,
-	PLAYER_STATE_BUFFERING,
-	PLAYER_STATE_PREPARE_SEEKING,
-	PLAYER_STATE_SEEKING,
-} Vid_player_main_state;
-
-typedef enum
-{
 	PLAYER_SUB_STATE_NONE					= 0,
 	PLAYER_SUB_STATE_HW_DECODING			= (1 << 0),
 	PLAYER_SUB_STATE_HW_CONVERSION			= (1 << 1),
@@ -257,7 +246,6 @@ typedef struct
 	char name[MAX_FILE_NAME_LENGTH];
 	char directory[MAX_PATH_LENGTH];
 	uint32_t index;
-	bool request_player_panel_on_ok;
 } Vid_file;
 
 typedef struct
@@ -352,10 +340,6 @@ typedef struct
 	/* 当前这波 seek 在解码线程「开始执行」的时刻(osGetTime ms)；合并的 deferred 须晚于该时刻 +100ms 才入队。0 表示未起算。 */
 	uint64_t seek_exec_epoch_start_ms;
 
-	/* 文件列表连续打开：合并为一条 PLAY，仅保留最后一次 malloc 的 Vid_file（解码线程取走）。 */
-	Vid_file *play_request_pending;
-	Sync_data play_request_pending_lock;
-
 	//Video.
 	uint8_t num_of_video_tracks;
 	double buffer_progress;
@@ -400,14 +384,9 @@ typedef struct
 	Media_a_info audio_info[DEF_DECODER_MAX_AUDIO_TRACKS];
 
 	//UI.
-	bool is_waiting_home_menu;
-	bool must_resume_after_home_menu;
 
 	//Buttons (底屏进度条命中区；R/L 肩键菜单已移除)。
 	Draw_image_data seek_bar;
-
-	//Panel UI (new three-panel system).
-	Vid_panel panel;
 
 	//Threads and queues.
 	Thread decode_thread;

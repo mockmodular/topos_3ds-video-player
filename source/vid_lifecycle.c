@@ -1,7 +1,7 @@
 //Includes.
 #include "video_player.h"
 extern void memcpy_asm(uint8_t*, uint8_t*, uint32_t);
-#include "vid_state.h"
+#include "vid_control.h"
 #include "vid_panel.h"
 #include "vid_texture.h"
 #include "vid_settings.h"
@@ -94,6 +94,7 @@ void Vid_init(bool draw)
 
 	//Reset everything first.
 	memset(&vid_player, 0x00, sizeof(Vid_player));
+	Player_control_init();
 
 	Sem_get_state(&state);
 	DEF_LOG_RESULT_SMART(result, Util_str_init(&vid_player.status), (result == DEF_SUCCESS), result);
@@ -275,17 +276,7 @@ void Vid_init_audio_data(void)
 
 static void Vid_init_ui_data(void)
 {
-	vid_player.is_waiting_home_menu = false;
-	vid_player.must_resume_after_home_menu = false;
-
-	{
-		VidPanelCtx panel_ctx = {
-			.player       = &vid_player,
-			.panel        = &vid_player.panel,
-			.open_file_cb = NULL,   /* vid_panel.c 内部使用 panel_open_file */
-		};
-		Vid_panel_init(panel_ctx);
-	}
+	Vid_panel_init();
 }
 
 
@@ -305,7 +296,6 @@ void Vid_init_thread(void* arg)
 
 	DEF_LOG_RESULT_SMART(result, Util_sync_create(&vid_player.texture_init_free_lock, SYNC_TYPE_NON_RECURSIVE_MUTEX), (result == DEF_SUCCESS), result);
 	DEF_LOG_RESULT_SMART(result, Util_sync_create(&vid_player.delay_update_lock, SYNC_TYPE_NON_RECURSIVE_MUTEX), (result == DEF_SUCCESS), result);
-	DEF_LOG_RESULT_SMART(result, Util_sync_create(&vid_player.play_request_pending_lock, SYNC_TYPE_NON_RECURSIVE_MUTEX), (result == DEF_SUCCESS), result);
 	DEF_LOG_RESULT_SMART(result, Vid_cmd_init(), (result == DEF_SUCCESS), result);
 
 	vid_player.seek_bar = Draw_get_empty_image();
@@ -420,15 +410,7 @@ void Vid_exit_thread(void* arg)
 	Util_queue_delete(&vid_player.convert_thread_command_queue);
 	Util_queue_delete(&vid_player.audio_decode_thread_command_queue);
 
-	Util_sync_lock(&vid_player.play_request_pending_lock, UINT64_MAX);
-	if(vid_player.play_request_pending)
-	{
-		free(vid_player.play_request_pending);
-		vid_player.play_request_pending = NULL;
-	}
-	Util_sync_unlock(&vid_player.play_request_pending_lock);
-	Util_sync_destroy(&vid_player.play_request_pending_lock);
-
+	Player_control_exit();
 	Util_sync_destroy(&vid_player.texture_init_free_lock);
 	Util_sync_destroy(&vid_player.delay_update_lock);
 

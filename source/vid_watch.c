@@ -1,3 +1,4 @@
+#include "vid_player.h"
 #include "vid_watch.h"
 
 #include <3ds.h>
@@ -208,14 +209,14 @@ void Vid_watch_tick(void)
 {
     static Vid_player_main_state last = PLAYER_STATE_IDLE;
     /* The position first: the decode thread clears it only after it has left the state. */
-    const double pos = vid_player.media_current_pos;
-    const double duration = vid_player.media_duration;
-    const Vid_player_main_state state = vid_player.state;
+    const double pos = Player_view()->media_current_pos;
+    const double duration = Player_view()->media_duration;
+    const Vid_player_main_state state = Player_view()->state;
     const bool playable = state != PLAYER_STATE_IDLE && state != PLAYER_STATE_PREPARE_PLAYING
-        && !vid_player.playback_not_started && duration > 0.0;
+        && !Player_view()->playback_not_started && duration > 0.0;
 
     if (!playable || !Vid_skin_on()) p_close();
-    else if (!s_open) p_open(p_key(vid_player.file.directory, vid_player.file.name), duration, pos);
+    else if (!s_open) p_open(p_key(Player_view()->directory, Player_view()->name), duration, pos);
 
     if (s_open && s_resume_ms > 0.0) {
         if (VidSeekEngine_preview_to(s_resume_ms)) {
@@ -298,9 +299,9 @@ void Vid_watch_sample(const Large_image *picture)
         s_mean.cell = -1;
         return;
     }
-    if (vid_player.state != PLAYER_STATE_PLAYING) return;
+    if (Player_view()->state != PLAYER_STATE_PLAYING) return;
     const u64 now = osGetTime();
-    const double pos = vid_player.media_current_pos, step = Vid_watch_cell_ms(&s_film);
+    const double pos = Player_view()->media_current_pos, step = Vid_watch_cell_ms(&s_film);
     if (!(pos >= 0.0)) return;
     const int cell = (int)(pos / step);
     if (cell >= s_film.cells || (cell == s_mean.cell && (now < s_mean.next || s_mean.n >= 6))) return;

@@ -1,3 +1,4 @@
+#include "vid_player.h"
 #include "vid_panel.h"
 #include "system/font.h"
 #include "vid_panel_fs.h"
@@ -38,8 +39,28 @@
 /* ──────────────────────────────────────────────────────────────────────────────
  * Static state (private to this module)
  * ────────────────────────────────────────────────────────────────────────────*/
-/* 依赖注入上下文（由 Vid_panel_init 写入，之后只读） */
-static VidPanelCtx s_ctx = { 0, };
+static Vid_panel current_panel;
+Vid_panel Vid_panel_current(void)
+{
+    return current_panel;
+}
+
+void Vid_panel_poll(void)
+{
+    switch(Player_poll_event())
+    {
+        case PLAYER_OPENED:
+            Vid_panel_go_player();
+            break;
+        case PLAYER_ERROR:
+            Util_err_set_show_flag(false);
+            Vid_panel_go_files();
+            Vid_panel_files_show_play_error();
+            break;
+        default:
+            break;
+    }
+}
 
 /* Back-reference to previous panel (for Settings "Back" action) */
 static Vid_panel   s_panel_before_setting = VID_PANEL_PLAYER;
@@ -278,11 +299,11 @@ static void p_draw_tabs(void)
     p_rect(0, VP_TAB_Y, VP_SCREEN_W, VP_SCREEN_H - VP_TAB_Y, VP_COL_BG);
 
     for (int i = 0; i < 3; i++) {
-        bool active = vid_player.panel == tab[i].panel;
+        bool active = current_panel == tab[i].panel;
         const char *key = "";
         if (active)
             ;
-        else if (vid_player.panel == VID_PANEL_SETTING)
+        else if (current_panel == VID_PANEL_SETTING)
             key = (tab[i].panel == s_panel_before_setting) ? "start" : "";
         else
             key = (tab[i].panel == VID_PANEL_SETTING) ? "start" : "x";
@@ -392,49 +413,10 @@ static void panel_clamp_scroll(void)
  * ────────────────────────────────────────────────────────────────────────────*/
 static void panel_open_file(const char *filename, const char *directory)
 {
-    Vid_file *file_data = (Vid_file *)malloc(sizeof(Vid_file));
-    if (!file_data) return;
-
-    /* vid_decode.c 把 directory + name 拼成传给 FFmpeg 的路径：
-     *   Util_str_set(&path, file.directory);
-     *   Util_str_add(&path, file.name);
-     * 约定：directory 为 "/Videos/"（无 sdmc:，末尾有 /），name 为 "movie.mp4"。
-     * s_path 常为 "sdmc:/Videos"：去掉 "sdmc:" 前缀并保证末尾 '/'。 */
-    file_data->index = 0;
-    file_data->request_player_panel_on_ok = true;
-    snprintf(file_data->name, sizeof(file_data->name), "%s", filename);
-
-    {
-        const char *dir = directory;
-        /* 去掉 "sdmc:" 前缀，与解码层路径约定一致 */
-        if (strncmp(dir, "sdmc:", 5) == 0)
-            dir += 5;
-
-        int dlen = (int)strlen(dir);
-        if (dlen > 0 && dir[dlen - 1] == '/') {
-            snprintf(file_data->directory, sizeof(file_data->directory), "%s", dir);
-        } else {
-            snprintf(file_data->directory, sizeof(file_data->directory), "%s/", dir);
-        }
+    if (!Player_open(filename, directory)) {
+        Vid_panel_files_show_play_error();
+        Draw_set_refresh_needed(true);
     }
-
-    Util_sync_lock(&vid_player.play_request_pending_lock, UINT64_MAX);
-    if (vid_player.play_request_pending)
-        free(vid_player.play_request_pending);
-    vid_player.play_request_pending = file_data;
-    Util_sync_unlock(&vid_player.play_request_pending_lock);
-
-    vid_player.user_playback_paused = false;
-
-    VidSeekEngine_mark_playback_not_started();
-
-    uint32_t result = DEF_ERR_OTHER;
-    DEF_LOG_RESULT_SMART(result,
-        Util_queue_add(&vid_player.decode_thread_command_queue,
-                       DECODE_THREAD_PLAY_REQUEST,
-                       NULL, QUEUE_OP_TIMEOUT_US,
-                       (Queue_option)(QUEUE_OPTION_SEND_TO_FRONT | QUEUE_OPTION_DO_NOT_ADD_IF_EXIST)),
-        (result == DEF_SUCCESS), result);
 }
 
 static void p_draw_files_play_error_overlay(void)
@@ -529,11 +511,11 @@ static void p_copy(char *out, size_t cap, const char *str, size_t len)
 /* The folder shown in the list is the one the open file came from. */
 static bool p_list_is_playing_folder(void)
 {
-    if (vid_player.state == PLAYER_STATE_IDLE || !vid_player.file.name[0]) return false;
+    if (Player_view()->state == PLAYER_STATE_IDLE || !Player_view()->name[0]) return false;
     const char *dir = strncmp(s_path, "sdmc:", 5) ? s_path : s_path + 5;
     size_t len = strlen(dir);
     while (len && dir[len - 1] == '/') len--;
-    return !strncmp(vid_player.file.directory, dir, len) && !strcmp(&vid_player.file.directory[len], "/");
+    return !strncmp(Player_view()->directory, dir, len) && !strcmp(&Player_view()->directory[len], "/");
 }
 
 static void draw_files_panel(void)
@@ -557,7 +539,7 @@ static void draw_files_panel(void)
         const FsEntry *e = &s_listing.entries[i];
         const float y  = (float)(VP_LIST_Y + (i - s_scroll_off) * VP_ROW_H);
         const float cy = y + VP_ROW_H * 0.5f;
-        const bool playing = here && e->type == FS_FILE && !strcmp(e->name, vid_player.file.name);
+        const bool playing = here && e->type == FS_FILE && !strcmp(e->name, Player_view()->name);
         const char *ext = "";
 
         const bool on = i == s_selected || i == s_flash_row;
@@ -669,9 +651,8 @@ static void draw_setting_panel(void)
  * Public API
  * ────────────────────────────────────────────────────────────────────────────*/
 
-void Vid_panel_init(VidPanelCtx ctx)
+void Vid_panel_init(void)
 {
-    s_ctx = ctx;
     p_num_init();
     vid_panel_settings_init();
 
@@ -684,10 +665,7 @@ void Vid_panel_init(VidPanelCtx ctx)
     panel_reload_listing();
 
     s_panel_before_setting = VID_PANEL_PLAYER;
-    if (s_ctx.panel)
-        *s_ctx.panel = VID_PANEL_PLAYER;
-    else
-        vid_player.panel = VID_PANEL_PLAYER;
+    current_panel = VID_PANEL_PLAYER;
 
     s_files_play_err_ok = Draw_get_empty_image();
     s_files_play_err_ok.selected = false;
@@ -726,7 +704,7 @@ void Vid_panel_exit(void)
 void Vid_panel_draw_overlay(void)
 {
     if (!s_quick_menu_open) return;
-    if (vid_player.panel != VID_PANEL_SETTING) return;
+    if (current_panel != VID_PANEL_SETTING) return;
 
     C2D_DrawRectSolid(0, 0, VP_Z_NOTE, VP_SCREEN_W, VP_SCREEN_H, VP_COL_BG);
     p_text_z("software created by", VP_MARGIN, VP_NOTE_CY, VP_Z_NOTE, VP_FONT_BODY, VP_COL_DIM, VP_LEFT);
@@ -735,22 +713,22 @@ void Vid_panel_draw_overlay(void)
 
 void Vid_panel_toggle_quick_menu(void)
 {
-    if (vid_player.panel != VID_PANEL_SETTING)
+    if (current_panel != VID_PANEL_SETTING)
         return;
     s_quick_menu_open = !s_quick_menu_open;
 }
 
 static const char *p_player_status(const VidSeekEngineView *sv, char *buf, size_t cap)
 {
-    if (vid_player.state == PLAYER_STATE_PREPARE_PLAYING) return "opening...";
-    if (vid_player.state == PLAYER_STATE_BUFFERING) {
-        double percent = vid_player.buffer_progress;
+    if (Player_view()->state == PLAYER_STATE_PREPARE_PLAYING) return "opening...";
+    if (Player_view()->state == PLAYER_STATE_BUFFERING) {
+        double percent = Player_view()->buffer_progress;
         snprintf(buf, cap, "buffering %d%%", (isfinite(percent) && percent > 0) ? (int)Util_min_d(percent, 100.0) : 0);
         return buf;
     }
     if (sv->is_seeking) return "seeking...";
-    if (vid_player.state == PLAYER_STATE_PAUSE)
-        return (sv->duration_ms > 0.0 && vid_player.media_current_pos >= sv->duration_ms - 1.0) ? "ended" : "paused";
+    if (Player_view()->state == PLAYER_STATE_PAUSE)
+        return (sv->duration_ms > 0.0 && Player_view()->media_current_pos >= sv->duration_ms - 1.0) ? "ended" : "paused";
     return "";
 }
 
@@ -766,7 +744,7 @@ static void draw_player_panel(void)
     const u64 now = osGetTime();
     char name[FS_NAME_LEN], fit[FS_NAME_LEN], buf[64];
 
-    if (vid_player.state == PLAYER_STATE_IDLE) {
+    if (Player_view()->state == PLAYER_STATE_IDLE) {
         s_seek_x = -1;
         if (!osd) {
             /* The same instrument, not lit. */
@@ -781,13 +759,13 @@ static void draw_player_panel(void)
 
     const VidSeekEngineView sv = VidSeekEngine_get_view();
     const char *ext;
-    p_copy(name, sizeof(name), vid_player.file.name, p_split_ext(vid_player.file.name, &ext));
+    p_copy(name, sizeof(name), Player_view()->name, p_split_ext(Player_view()->name, &ext));
     Font_file_text(true);
     p_text(Font_fit(name, VP_FONT_TITLE, VP_RIGHT - VP_MARGIN, fit, sizeof(fit)), VP_MARGIN,
            osd ? VP_PLAYER_OSD_TITLE_CY : VP_PLAYER_TITLE_CY, VP_FONT_TITLE, VP_COL_TEXT, VP_LEFT);
     Font_file_text(false);
 
-    const bool paused = vid_player.state == PLAYER_STATE_PREPARE_PLAYING || vid_player.user_playback_paused;
+    const bool paused = Player_view()->state == PLAYER_STATE_PREPARE_PLAYING || Player_view()->user_playback_paused;
     const bool preview = sv.is_drag_active && sv.duration_ms > 0.0;
     const bool hours = sv.duration_ms >= 3600e3;
     const bool volume_msg = now < s_volume_until, sub_msg = now < s_sub_until;
@@ -816,13 +794,13 @@ static void draw_player_panel(void)
         } else {
             if (sub_msg)
                 snprintf(buf, sizeof(buf), "subtitles %s", vid_player.subtitles.enabled ? "on" : "off");
-            else if (vid_player.state == PLAYER_STATE_PREPARE_PLAYING)
+            else if (Player_view()->state == PLAYER_STATE_PREPARE_PLAYING)
                 snprintf(buf, sizeof(buf), "%s", ext);
-            else if (vid_player.num_of_video_tracks == 0)
+            else if (Player_view()->has_video == 0)
                 snprintf(buf, sizeof(buf), "%s  audio", ext);
             else
-                snprintf(buf, sizeof(buf), "%s  %s  %u fps", ext, vid_player.is_sbs_3d ? "3d" : "2d",
-                         (unsigned)(Util_max_d(vid_player.video_info[EYE_LEFT].framerate, 0.0) + 0.5));
+                snprintf(buf, sizeof(buf), "%s  %s  %u fps", ext, Player_view()->is_sbs_3d ? "3d" : "2d",
+                         (unsigned)(Util_max_d(Player_view()->framerate, 0.0) + 0.5));
             p_text(buf, VP_MARGIN, VP_PLAYER_META_CY, VP_FONT_SMALL, sub_msg ? VP_COL_TEXT : VP_COL_FAINT, VP_LEFT);
         }
 
@@ -830,7 +808,7 @@ static void draw_player_panel(void)
         p_clock(sv.display_pos_ms, hours, '\0', buf, sizeof(buf));
         p_num(buf, VP_PLAYER_TIME_X, VP_PLAYER_TIME_Y, 1.0f, (paused && !preview) ? VP_COL_DIM : VP_COL_TEXT);
         if (preview) {
-            const double delta = sv.display_pos_ms - vid_player.media_current_pos;
+            const double delta = sv.display_pos_ms - Player_view()->media_current_pos;
             p_clock(fabs(delta) + 500.0, false, delta < 0.0 ? '-' : '+', buf, sizeof(buf));
             p_num(buf, VP_RIGHT + 4 - p_num(buf, 0, 0, 0.5f, 0), VP_PLAYER_TIME_Y + VID_NUMERAL_CAP / 2, 0.5f, VP_COL_TEXT);
         } else
@@ -840,11 +818,11 @@ static void draw_player_panel(void)
 
     /* 亮刻度和红针 = 实际播放头；白针 = 预览 / 跳转目标。 */
     if (sv.duration_ms > 0.0) {
-        const float head   = p_ratio(vid_player.media_current_pos, sv.duration_ms) * VP_PROGRESS_TOTAL_W;
+        const float head   = p_ratio(Player_view()->media_current_pos, sv.duration_ms) * VP_PROGRESS_TOTAL_W;
         const float target = p_ratio(sv.display_pos_ms, sv.duration_ms) * VP_PROGRESS_TOTAL_W;
         const float top = VP_PROGRESS_Y - VP_NEEDLE_TOP, bottom = VP_PROGRESS_Y + VP_NEEDLE_BOTTOM;
         p_time_scale(VP_PROGRESS_X_MIN, VP_PROGRESS_TOTAL_W, VP_PROGRESS_Y, sv.duration_ms,
-                     vid_player.media_current_pos, VP_COL_TEXT, VP_COL_LINE);
+                     Player_view()->media_current_pos, VP_COL_TEXT, VP_COL_LINE);
         p_needle(VP_PROGRESS_X_MIN + head, top, bottom, VP_COL_ACCENT);
         if (sv.is_drag_active || sv.is_seeking)
             p_needle(VP_PROGRESS_X_MIN + target, top - 4, bottom, VP_COL_TEXT);
@@ -866,9 +844,9 @@ bool Vid_panel_prepare_top_time(void)
 {
     static bool last_paused = true;
     const u64 now = osGetTime();
-    const bool paused = vid_player.user_playback_paused;
+    const bool paused = Player_view()->user_playback_paused;
 
-    if (vid_player.state == PLAYER_STATE_IDLE || vid_player.state == PLAYER_STATE_PREPARE_PLAYING) {
+    if (Player_view()->state == PLAYER_STATE_IDLE || Player_view()->state == PLAYER_STATE_PREPARE_PLAYING) {
         last_paused = paused;
         s_top_until = 0;
         return false;
@@ -906,10 +884,10 @@ void Vid_panel_draw_top_time(bool right_eye)
     p_clock(sv.display_pos_ms, hours, '\0', buf, sizeof(buf));
     p_num(buf, x, 16, 0.5f, p_alpha(VP_COL_TEXT, a));
     if (sv.duration_ms > 0.0) {
-        const float head = p_ratio(vid_player.media_current_pos, sv.duration_ms) * w;
+        const float head = p_ratio(Player_view()->media_current_pos, sv.duration_ms) * w;
         p_clock(sv.duration_ms - sv.display_pos_ms, hours, '-', buf, sizeof(buf));
         p_text(buf, x + w, 28, VP_FONT_SMALL, p_alpha(VP_COL_TEXT, a), VP_RIGHT_ALIGN);
-        p_time_scale(x, w, base, sv.duration_ms, vid_player.media_current_pos, p_alpha(VP_COL_TEXT, a),
+        p_time_scale(x, w, base, sv.duration_ms, Player_view()->media_current_pos, p_alpha(VP_COL_TEXT, a),
                      p_alpha(VP_COL_TEXT, 0.4f * a));
         p_needle(x + head, base - 17, base + 4, p_alpha(VP_COL_ACCENT, a));
         if (sv.is_drag_active || sv.is_seeking)
@@ -958,7 +936,7 @@ void Vid_panel_save_when_idle(void)
 void Vid_panel_toggle_subtitles(void)
 {
     vid_player.subtitles.enabled = !vid_player.subtitles.enabled;
-    VidSub_apply(vid_player.subtitles, vid_player.media_current_pos);
+    VidSub_apply(vid_player.subtitles, Player_view()->media_current_pos);
     Vid_panel_save_soon();
     s_sub_until = osGetTime() + VP_MESSAGE_MS;
     s_volume_until = 0;
@@ -967,7 +945,7 @@ void Vid_panel_toggle_subtitles(void)
 void Vid_panel_draw_bottom(void)
 {
 
-    switch (vid_player.panel) {
+    switch (current_panel) {
         case VID_PANEL_FILES:
             Font_file_text(true);
             draw_files_panel();
@@ -985,7 +963,7 @@ void Vid_panel_select_playing_file(void)
 {
     if (!p_list_is_playing_folder()) return;
     for (int i = 0; i < s_listing.count; i++) {
-        if (s_listing.entries[i].type == FS_DIR || strcmp(s_listing.entries[i].name, vid_player.file.name)) continue;
+        if (s_listing.entries[i].type == FS_DIR || strcmp(s_listing.entries[i].name, Player_view()->name)) continue;
         Vid_ui_list_select(i);
         return;
     }
@@ -996,7 +974,7 @@ void Vid_panel_go_files(void)
     s_seek_x          = -1;
     s_quick_menu_open = false;
     VidSeekEngine_cancel_kbd_preview();
-    vid_player.panel  = VID_PANEL_FILES;
+    current_panel  = VID_PANEL_FILES;
     s_cursor_y = -1.0f;
     Sem_reset_bottom_lcd_idle_timer();
     Draw_set_refresh_needed(true);
@@ -1006,7 +984,7 @@ void Vid_panel_go_player(void)
 {
     s_quick_menu_open = false;
     VidSeekEngine_cancel_kbd_preview();
-    vid_player.panel = VID_PANEL_PLAYER;
+    current_panel = VID_PANEL_PLAYER;
     Sem_reset_bottom_lcd_idle_timer();
     Draw_set_refresh_needed(true);
 }
@@ -1014,9 +992,9 @@ void Vid_panel_go_player(void)
 void Vid_panel_toggle_player_files(void)
 {
     s_seek_x = -1;
-    if (vid_player.panel == VID_PANEL_FILES)
+    if (current_panel == VID_PANEL_FILES)
         Vid_panel_go_player();
-    else if (vid_player.panel == VID_PANEL_PLAYER)
+    else if (current_panel == VID_PANEL_PLAYER)
         Vid_panel_go_files();
 }
 
@@ -1026,8 +1004,8 @@ void Vid_panel_go_settings(void)
     s_quick_menu_open      = false;
     VidSeekEngine_cancel_kbd_preview();
     s_slider_row           = -1;
-    s_panel_before_setting = vid_player.panel;
-    vid_player.panel       = VID_PANEL_SETTING;
+    s_panel_before_setting = current_panel;
+    current_panel       = VID_PANEL_SETTING;
     s_cursor_y = -1.0f;
     Sem_reset_bottom_lcd_idle_timer();
     Draw_set_refresh_needed(true);
@@ -1035,7 +1013,7 @@ void Vid_panel_go_settings(void)
 
 void Vid_panel_leave_settings(void)
 {
-    if (vid_player.panel != VID_PANEL_SETTING)
+    if (current_panel != VID_PANEL_SETTING)
         return;
     s_quick_menu_open = false;
     s_slider_row = -1;
@@ -1048,7 +1026,7 @@ void Vid_panel_leave_settings(void)
 
 void Vid_panel_back(void)
 {
-    switch (vid_player.panel) {
+    switch (current_panel) {
         case VID_PANEL_SETTING:
             /* B：关掉信息层 -> 回到上一级 -> 离开设置 */
             if (s_quick_menu_open)
@@ -1069,7 +1047,7 @@ void Vid_panel_back(void)
         }
         default:
             VidSeekEngine_cancel_kbd_preview();
-            vid_player.panel = VID_PANEL_PLAYER;
+            current_panel = VID_PANEL_PLAYER;
             Sem_reset_bottom_lcd_idle_timer();
             Draw_set_refresh_needed(true);
             break;
@@ -1102,7 +1080,7 @@ static bool hit_play(int px, int py)
 static void p_tap_tab(int px)
 {
     Vid_panel target = px < VP_TAB_SPLIT_1 ? VID_PANEL_FILES : px < VP_TAB_SPLIT_2 ? VID_PANEL_PLAYER : VID_PANEL_SETTING;
-    if (target == vid_player.panel) return;
+    if (target == current_panel) return;
     if (target == VID_PANEL_FILES) Vid_panel_go_files();
     else if (target == VID_PANEL_PLAYER) Vid_panel_go_player();
     else Vid_panel_go_settings();
@@ -1112,12 +1090,12 @@ static void p_tap_tab(int px)
 static int vp_player_hit_chrome_controls(int px, int py)
 {
     return py < VP_HEADER_H || hit_tabs(py) || vp_progress_hit(px, py) || hit_play(px, py)
-        || vid_player.state == PLAYER_STATE_IDLE;
+        || Player_view()->state == PLAYER_STATE_IDLE;
 }
 
 bool Vid_panel_player_touch_resets_auto_dim(int px, int py)
 {
-    if (vid_player.panel != VID_PANEL_PLAYER)
+    if (current_panel != VID_PANEL_PLAYER)
         return false;
     if (Vid_skin_on() || s_seek_x >= 0)
         return true;
@@ -1148,7 +1126,7 @@ void Vid_panel_list_press(int px, int py)
     s_touch_state = 1;   /* tentative tap */
     s_press_row   = -1;
 
-    if (vid_player.panel == VID_PANEL_FILES) {
+    if (current_panel == VID_PANEL_FILES) {
         s_fs_touch_y0 = py;
         s_fs_scroll0  = s_scroll_off;
         if (px >= VP_SCROLLBAR_X
@@ -1156,7 +1134,7 @@ void Vid_panel_list_press(int px, int py)
             s_fs_drag = 3;  /* direct scrollbar drag */
         else
             s_fs_drag = 1;  /* tentative: may become content drag */
-    } else if (vid_player.panel == VID_PANEL_SETTING) {
+    } else if (current_panel == VID_PANEL_SETTING) {
         if (s_quick_menu_open) { /* 整页提示：点哪里都关闭 */
             s_quick_menu_open = false;
             s_touch_x0    = s_touch_y0 = -1;
@@ -1172,7 +1150,7 @@ void Vid_panel_list_press(int px, int py)
             s_slider_row = row;
             set_slide(px);
         }
-    } else if (vid_player.panel == VID_PANEL_PLAYER) {
+    } else if (current_panel == VID_PANEL_PLAYER) {
         /* 点空白处（非标题/标签/播放键/进度条）：与 Select 相同，切换底屏亮/灭 */
         if (!vp_player_hit_chrome_controls(px, py)) {
             (void)Vid_cmd_push((VidCmd){ .id = VID_CMD_ENTER_FULLSCREEN });
@@ -1182,7 +1160,7 @@ void Vid_panel_list_press(int px, int py)
             return;
         }
         /* Start a seek drag if the press is within the progress bar slop zone */
-        if (vp_progress_hit(px, py) && vid_player.state != PLAYER_STATE_IDLE && vid_player.media_duration > 0.0) {
+        if (vp_progress_hit(px, py) && Player_view()->state != PLAYER_STATE_IDLE && Player_view()->media_duration > 0.0) {
             s_seek_x = vp_progress_seek_x(px);
             (void)Vid_cmd_push((VidCmd){ .id   = VID_CMD_SEEK_BAR_DRAG,
                                          .iarg = (int32_t)s_seek_x });
@@ -1193,7 +1171,7 @@ void Vid_panel_list_press(int px, int py)
 /* Called on physical press-down: flash the row under the finger immediately */
 void Vid_panel_list_press_flash(int px, int py)
 {
-    if (vid_player.panel != VID_PANEL_FILES || vid_player.skin == VID_SKIN_CLASSIC) return;
+    if (current_panel != VID_PANEL_FILES || vid_player.skin == VID_SKIN_CLASSIC) return;
     /* Ignore the scrollbar column; row_from_y() ignores header and tabs */
     if (px >= VP_SCROLLBAR_X)
     { s_press_row = -1; return; }
@@ -1229,7 +1207,7 @@ void Vid_panel_list_scroll(int px, int py)
         return;
     }
     /* Player panel: update seek drag while held */
-    if (vid_player.panel == VID_PANEL_PLAYER && s_seek_x >= 0) {
+    if (current_panel == VID_PANEL_PLAYER && s_seek_x >= 0) {
         s_seek_x = vp_progress_seek_x(px);
         (void)Vid_cmd_push((VidCmd){ .id   = VID_CMD_SEEK_BAR_DRAG,
                                      .iarg = (int32_t)s_seek_x });
@@ -1237,7 +1215,7 @@ void Vid_panel_list_scroll(int px, int py)
     }
 
     /* Files panel: handle content drag and scrollbar drag */
-    if (vid_player.panel == VID_PANEL_FILES) {
+    if (current_panel == VID_PANEL_FILES) {
         if (s_fs_drag == 3) {
             fs_scroll_to_bar(py);
         } else if (s_fs_drag == 1) {
@@ -1253,7 +1231,7 @@ void Vid_panel_list_scroll(int px, int py)
     }
 
     /* Settings panel: a slider follows the finger; anything else is no longer a tap */
-    if (vid_player.panel == VID_PANEL_SETTING) {
+    if (current_panel == VID_PANEL_SETTING) {
         if (s_slider_row >= 0) set_slide(px);
         else if (abs(px - s_touch_x0) > VP_SCROLL_THRESH * 2 || abs(py - s_touch_y0) > VP_SCROLL_THRESH * 2)
             s_touch_state = 2;
@@ -1289,7 +1267,7 @@ void Vid_panel_list_release(int px, int py)
     s_press_row   = -1;
 
     /* Chrome button taps per panel */
-    if (vid_player.panel == VID_PANEL_PLAYER) {
+    if (current_panel == VID_PANEL_PLAYER) {
         /* Commit seek on release (whether it was a tap or a drag) */
         if (s_seek_x >= 0) {
             (void)Vid_cmd_push((VidCmd){ .id = VID_CMD_SEEK_BAR_COMMIT });
@@ -1298,14 +1276,14 @@ void Vid_panel_list_release(int px, int py)
         }
         if (!was_tap) return;
         if (hit_tabs(tap_y)) { p_tap_tab(tap_x); return; }
-        if (vid_player.state == PLAYER_STATE_IDLE) {
+        if (Player_view()->state == PLAYER_STATE_IDLE) {
             if (tap_y >= VP_HEADER_H) Vid_panel_go_files();
             return;
         }
         if (hit_play(tap_x, tap_y))
             (void)Vid_cmd_push((VidCmd){ .id = VID_CMD_TOGGLE_PLAY });
         return;
-    } else if (vid_player.panel == VID_PANEL_FILES) {
+    } else if (current_panel == VID_PANEL_FILES) {
         int was_fs_drag = s_fs_drag;
         s_fs_drag = 0;
 
@@ -1345,7 +1323,7 @@ void Vid_panel_list_release(int px, int py)
             s_flash_until = (u64)osGetTime() + VP_FLASH_MS_TAP;
         }
         return;
-    } else if (vid_player.panel == VID_PANEL_SETTING) {
+    } else if (current_panel == VID_PANEL_SETTING) {
         const bool slid = s_slider_row >= 0;
         s_slider_row = -1;
         if (slid || !was_tap) return;
@@ -1378,7 +1356,7 @@ void Vid_panel_list_release(int px, int py)
 
 void Vid_panel_confirm(void)
 {
-    if (vid_player.panel != VID_PANEL_FILES) return;
+    if (current_panel != VID_PANEL_FILES) return;
     if (s_selected < 0 || s_selected >= s_listing.count) return;
 
     s_flash_row   = s_selected;
@@ -1395,7 +1373,7 @@ void Vid_panel_confirm(void)
 
 void Vid_panel_nav_select(int delta)
 {
-    if (vid_player.panel != VID_PANEL_FILES) return;
+    if (current_panel != VID_PANEL_FILES) return;
     if (s_listing.count == 0) return;
 
     s_selected += delta;
@@ -1420,18 +1398,18 @@ void Vid_panel_nav_page(int dir) { Vid_panel_nav_select(dir * (p_visible_rows() 
  * ─────────────────────────────────────────────────────────────────────────*/
 void Vid_panel_settings_kbd_nav(int delta)
 {
-    if (vid_player.panel == VID_PANEL_SETTING && !s_quick_menu_open) vid_panel_settings_move_selection(delta);
+    if (current_panel == VID_PANEL_SETTING && !s_quick_menu_open) vid_panel_settings_move_selection(delta);
 }
 
 void Vid_panel_settings_kbd_adjust(int delta)
 {
-    if (vid_player.panel == VID_PANEL_SETTING && !s_quick_menu_open)
+    if (current_panel == VID_PANEL_SETTING && !s_quick_menu_open)
         vid_panel_settings_adjust(vid_panel_settings_get_selected(), delta);
 }
 
 void Vid_panel_settings_kbd_use(void)
 {
-    if (vid_player.panel != VID_PANEL_SETTING) return;
+    if (current_panel != VID_PANEL_SETTING) return;
     if (s_quick_menu_open) s_quick_menu_open = false;
     else vid_panel_settings_use(vid_panel_settings_get_selected());
 }
@@ -1439,17 +1417,7 @@ void Vid_panel_settings_kbd_use(void)
 /* Codec / res / decode / CPU / SBS / preview thumbnail — only when OSD on */
 static void p_draw_status(const VidStatusStyle *style)
 {
-    /* 底屏坐标偏移（与 vid_draw.c 保持一致：x-=40, y-=240） */
-    const double video_x = vid_player.video_x_offset[EYE_LEFT] - 40.0;
-    const double video_y = vid_player.video_y_offset[EYE_LEFT] - 240.0;
-    const uint8_t draw = vid_player.next_draw_index[EYE_LEFT];
-    const uint8_t index = draw > 0 ? (uint8_t)(draw - 1) : (uint8_t)(VIDEO_BUFFERS - 1);
-    const Large_image *image = &vid_player.large_image[index][EYE_LEFT];
-    const double zoom = vid_player.video_zoom[EYE_LEFT];
-
-    Vid_panel_player_draw_status(style, video_x, video_y,
-        image->image_width  * vid_player.video_info[EYE_LEFT].sar_width  * zoom,
-        image->image_height * vid_player.video_info[EYE_LEFT].sar_height * zoom, index);
+    Vid_panel_player_draw_status(style);
 }
 
 /* ── 统一底屏渲染入口 ──────────────────────────────────────────────────────────
@@ -1474,14 +1442,14 @@ void Vid_panel_draw_bottom_screen(bool     is_bottom_lcd_on,
     else if (vid_player.skin == VID_SKIN_CLASSIC)
     {
         Draw_screen_ready(DRAW_SCREEN_BOTTOM, DEF_DRAW_BLACK);
-        if (vid_player.panel == VID_PANEL_PLAYER && vid_player.osd)
+        if (current_panel == VID_PANEL_PLAYER && vid_player.osd)
             p_draw_status(&vid_classic_status);
         Vid_classic_draw_bottom();
         if (is_err_shown)
             Util_err_draw();
         p_draw_files_play_error_overlay();
     }
-    else if (vid_player.panel != VID_PANEL_PLAYER)
+    else if (current_panel != VID_PANEL_PLAYER)
     {
         /* FILES / SETTING 面板 */
         Draw_screen_ready(DRAW_SCREEN_BOTTOM, DEF_DRAW_BLACK);
@@ -1544,7 +1512,7 @@ const char *Vid_ui_status(char *buf, size_t cap)
 {
     const VidSeekEngineView sv = VidSeekEngine_get_view();
     /* Between the request and the first picture the state is already "playing". */
-    if (vid_player.state != PLAYER_STATE_IDLE && vid_player.playback_not_started) return "opening...";
+    if (Player_view()->state != PLAYER_STATE_IDLE && Player_view()->playback_not_started) return "opening...";
     return p_player_status(&sv, buf, cap);
 }
 
@@ -1633,6 +1601,6 @@ int Vid_ui_list_playing(void)
 {
     if (!p_list_is_playing_folder()) return -1;
     for (int i = 0; i < s_listing.count; i++)
-        if (s_listing.entries[i].type == FS_FILE && !strcmp(s_listing.entries[i].name, vid_player.file.name)) return i;
+        if (s_listing.entries[i].type == FS_FILE && !strcmp(s_listing.entries[i].name, Player_view()->name)) return i;
     return -1;
 }

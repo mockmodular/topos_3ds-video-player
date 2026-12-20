@@ -1,21 +1,7 @@
-/*
- * vid_panel_menu.c
- *
- * 播放器底屏 UI 绘制层 —— Player 面板：
- *   - 状态栏 / 编解码信息 / CPU+内存诊断
- *
- * 所有对 vid_player 的访问通过模块初始化时注入的 VidPanelCtx 完成，
- * 不直接 include vid_state.h，使本文件可整体替换。
- */
-
 #include "vid_panel_menu.h"
-#include "vid_panel.h"
-#include "vid_state.h"
-#include "vid_seek_engine.h"
-#include "vid_screen.h"
-#include "vid_texture.h"
-#include "vid_sync.h"
-#include "vid_worker.h"
+#include "vid_player.h"
+#include "system/font.h"
+#include "system/util/util.h"
 
 #include <inttypes.h>
 #include <stdio.h>
@@ -51,50 +37,38 @@ void Vid_panel_player_invalidate_cpu_bar_layout(void)
 /* ─────────────────────────────────────────────────────────────────────────────
  * 状态栏 + 编解码信息 + CPU/内存诊断区（PLAYER 面板底屏上部）
  * ───────────────────────────────────────────────────────────────────────────*/
-void Vid_panel_player_draw_status(const VidStatusStyle *style,
-                                   double   video_x_offset_bottom,
-                                   double   video_y_offset_bottom,
-                                   double   image_width_left,
-                                   double   image_height_left,
-                                   uint8_t  image_index_left)
+void Vid_panel_player_draw_status(const VidStatusStyle *style)
 {
+	const PlayerView *view = Player_view();
 	char text[96];
 	Draw_image_data background = Draw_get_empty_image();
 
 	// ——— VIDEO / AUDIO：各占一行，与顶栏一致左对齐 ————————————————————————
 	snprintf(text, sizeof(text), "v:%s",
-		vid_player.video_info[EYE_LEFT].short_format_name);
+		view->video_codec);
 	Font_osd(text, style->x, ROW_Y(0), 0.5f, style->text, FONT_LEFT);
 
 	snprintf(text, sizeof(text), "a:%s",
-		vid_player.audio_info[vid_player.active_audio_track].short_format_name);
+		view->audio_codec);
 	Font_osd(text, style->x, ROW_Y(1), 0.5f, style->text, FONT_LEFT);
 
 	// ——— 分辨率、帧率、SBS、3D 同一行；列左缘间距 step ————————
 	// AV1: show visible width/height (decoder context), not 128-padded codec_*.
 	{
-		Media_v_info* vi      = &vid_player.video_info[EYE_LEFT];
-		uint32_t rw = vi->codec_width;
-		uint32_t rh = vi->codec_height;
-
-		if(vi->is_av1_codec && vi->width > 0 && vi->height > 0)
-		{
-			rw = vi->width;
-			rh = vi->height;
-		}
+		uint32_t rw = view->width, rh = view->height;
 		/* 无视频/未打开文件时为 0x0；有流后为例如 400x240 */
 		snprintf(text, sizeof(text), "%" PRIu32 "x%" PRIu32, rw, rh);
 		Font_osd(text, COL_X(0), ROW_Y(2), 0.5f, style->text, FONT_LEFT);
 
 		{
 			unsigned fps_i = 0;
-			if(vi->framerate > 0.0)
-				fps_i = (unsigned)(vi->framerate + 0.5);
+			if(view->framerate > 0.0)
+				fps_i = (unsigned)(view->framerate + 0.5);
 			snprintf(text, sizeof(text), "fps%uhz", fps_i);
 			Font_osd(text, COL_X(1), ROW_Y(2), 0.5f, style->text, FONT_LEFT);
 		}
 
-		snprintf(text, sizeof(text), "sbs:%d", (int)vid_player.is_sbs_3d);
+		snprintf(text, sizeof(text), "sbs:%d", (int)view->is_sbs_3d);
 		Font_osd(text, COL_X(2), ROW_Y(2), 0.5f, style->text, FONT_LEFT);
 
 		snprintf(text, sizeof(text), "3d:%d", (int)Draw_is_3d_mode());
@@ -111,11 +85,9 @@ void Vid_panel_player_draw_status(const VidStatusStyle *style,
 			(cached_cpu_flags & AV_CPU_FLAG_ARMV5TE) ? "a5"  : "--";
 		/* HW/MVD：硬解 H.264。SW/Y2R：软解 + Y2R（2D/SBS/HEVC 等）；不再对 SBS 单独写「Y2R」以免误判为无软解 */
 		const char* dec_tag =
-			(vid_player.sub_state & PLAYER_SUB_STATE_HW_DECODING) ? "hw/mvd" :
-			(vid_player.sub_state & PLAYER_SUB_STATE_HW_CONVERSION) ?
-				(vid_player.use_hw_color_conversion == VID_HW_CONV_NEON_Y2R ? "neony2r" : "sw/y2r") : "sw/cpu";
+			view->hardware_decode ? "hw/mvd" : view->hardware_conversion ? "sw/y2r" : "sw/cpu";
 		const char* tex_tag =
-			Vid_effective_use_linear_texture_filter(EYE_LEFT) ? "linear" : "near";
+			Player_linear_filter() ? "linear" : "near";
 
 		snprintf(text, sizeof(text), "dec:%s", dec_tag);
 		Font_osd(text, COL_X(0), ROW_Y(3), 0.5f, style->detail, FONT_LEFT);
@@ -124,8 +96,8 @@ void Vid_panel_player_draw_status(const VidStatusStyle *style,
 		Font_osd(text, COL_X(1), ROW_Y(3), 0.5f, style->detail, FONT_LEFT);
 
 		snprintf(text, sizeof(text), "sar:%d/%d",
-			(int)vid_player.video_info[EYE_LEFT].sar_width,
-			(int)vid_player.video_info[EYE_LEFT].sar_height);
+			(int)view->sar_width,
+			(int)view->sar_height);
 		Font_osd(text, COL_X(2), ROW_Y(3), 0.5f, style->detail, FONT_LEFT);
 
 		snprintf(text, sizeof(text), "asm:%s", asm_tag);
@@ -202,15 +174,5 @@ void Vid_panel_player_draw_status(const VidStatusStyle *style,
 		}
 	}
 
-	// video preview thumbnail
-	if(vid_player.state != PLAYER_STATE_IDLE)
-	{
-		if(Util_sync_lock(&vid_player.texture_init_free_lock, 0) == DEF_SUCCESS)
-		{
-			Vid_large_texture_draw(&vid_player.large_image[image_index_left][EYE_LEFT],
-				video_x_offset_bottom + 4.0, video_y_offset_bottom,
-				image_width_left, image_height_left);
-			Util_sync_unlock(&vid_player.texture_init_free_lock);
-		}
-	}
+	Player_draw_thumbnail();
 }

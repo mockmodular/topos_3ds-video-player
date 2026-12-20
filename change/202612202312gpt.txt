@@ -1,0 +1,24 @@
+2026-12-20 23:12 GPT
+第三阶段分离面板导航、媒体元数据、打开请求、暂停和停止。使用单一待打开文件和解码器结果通知，切片时保留最后一次打开请求。移除未使用的面板注入结构。3DSX、底屏、播放流程、音轨测试通过。
+涉及文件
+include/vid_control.h
+include/vid_panel.h
+include/vid_panel_menu.h
+include/vid_player.h
+include/vid_state.h
+source/vid_classic.c
+source/vid_control.c
+source/vid_decode.c
+source/vid_draw.c
+source/vid_input.c
+source/vid_lifecycle.c
+source/vid_panel.c
+source/vid_panel_menu.c
+source/vid_panel_settings.c
+source/vid_screen.c
+source/vid_skin.c
+source/vid_skin_cloth.c
+source/vid_skin_fibre.c
+source/vid_watch.c
+尚未在 3DS 真机验证。
+

@@ -24,16 +24,4 @@ typedef struct {
 /** osd 等导致状态区需重配时调用：下次绘制时重新判定 2/4 核 CPU 条布局（非每帧）。 */
 void Vid_panel_player_invalidate_cpu_bar_layout(void);
 
-/*
- * 状态栏 + 编解码信息 + CPU/内存诊断 + 视频缩略图
- *
- * image_index_left       : 当前帧缓冲索引（左眼）
- * video_x/y_offset_bottom: 底屏缩略图绘制偏移
- * image_width/height_left: 缩略图尺寸
- */
-void Vid_panel_player_draw_status(const VidStatusStyle *style,
-                                   double   video_x_offset_bottom,
-                                   double   video_y_offset_bottom,
-                                   double   image_width_left,
-                                   double   image_height_left,
-                                   uint8_t  image_index_left);
+void Vid_panel_player_draw_status(const VidStatusStyle *style);

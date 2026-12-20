@@ -1,3 +1,4 @@
+#include "vid_player.h"
 #include "vid_classic.h"
 
 #include <3ds.h>
@@ -184,16 +185,16 @@ static void p_draw_files(void)
 static void p_draw_player(void)
 {
     const VidSeekEngineView v = VidSeekEngine_get_view();
-    const bool idle = vid_player.state == PLAYER_STATE_IDLE, hours = v.duration_ms >= 3600e3;
+    const bool idle = Player_view()->state == PLAYER_STATE_IDLE, hours = v.duration_ms >= 3600e3;
     const float cy = BAR_Y + BAR_H * 0.5f;
     char now[24], all[24], text[64];
 
     p_strips();
     Font_file_text(!idle);
-    p_title(idle ? "no video open" : vid_player.file.name, idle ? COL_DIM : COL_TEXT);
+    p_title(idle ? "no video open" : Player_view()->name, idle ? COL_DIM : COL_TEXT);
     Font_file_text(false);
     p_button(BTN_TOP_RIGHT, "setting", "(s)", true);
-    const bool paused = vid_player.state == PLAYER_STATE_PREPARE_PLAYING || vid_player.user_playback_paused;
+    const bool paused = Player_view()->state == PLAYER_STATE_PREPARE_PLAYING || Player_view()->user_playback_paused;
     p_button(BTN_FOOT_LEFT, idle || paused ? "play" : "pause", "(a)", !idle);
     p_button(BTN_FOOT_RIGHT, "file", "(x)", true);
 
@@ -204,7 +205,7 @@ static void p_draw_player(void)
 
     Vid_ui_rect(BAR_X, BAR_Y, BAR_W, BAR_H, COL_LINE);
     if (!idle && v.duration_ms > 0.0) {
-        const float at = Vid_ui_part(vid_player.media_current_pos, v.duration_ms) * BAR_W;
+        const float at = Vid_ui_part(Player_view()->media_current_pos, v.duration_ms) * BAR_W;
         Vid_ui_rect(BAR_X, BAR_Y, at, BAR_H, COL_FILL);
         p_head(BAR_X + at, cy);
         if (v.is_drag_active || v.is_seeking) /* where it will go on */
@@ -320,7 +321,7 @@ void Vid_classic_draw_error(void)
 
 void Vid_classic_draw_bottom(void)
 {
-    switch (vid_player.panel) {
+    switch (Vid_panel_current()) {
         case VID_PANEL_FILES:
             Font_file_text(true);
             p_draw_files();
@@ -347,12 +348,12 @@ void Vid_classic_draw_top_idle(void)
 
 static bool p_on_progress(int x, int y)
 {
-    return abs(y - (BAR_Y + BAR_H / 2)) <= BAR_HIT && x >= 0 && vid_player.state != PLAYER_STATE_IDLE && vid_player.media_duration > 0.0;
+    return abs(y - (BAR_Y + BAR_H / 2)) <= BAR_HIT && x >= 0 && Player_view()->state != PLAYER_STATE_IDLE && Player_view()->media_duration > 0.0;
 }
 
 bool Vid_classic_touch_is_control(int x, int y)
 {
-    return y <= TOP_H || y >= FOOT_Y - 1 || p_on_progress(x, y) || vid_player.state == PLAYER_STATE_IDLE;
+    return y <= TOP_H || y >= FOOT_Y - 1 || p_on_progress(x, y) || Player_view()->state == PLAYER_STATE_IDLE;
 }
 
 /* The corners, with the part of the strip around the button. */
@@ -366,7 +367,7 @@ static Button p_button_at(int x, int y)
 static void p_seek_to(int x)
 {
     const double part = (double)(x - BAR_X) / BAR_W;
-    (void)VidSeekEngine_preview_to((part < 0.0 ? 0.0 : part > 1.0 ? 1.0 : part) * vid_player.media_duration);
+    (void)VidSeekEngine_preview_to((part < 0.0 ? 0.0 : part > 1.0 ? 1.0 : part) * Player_view()->media_duration);
 }
 
 static void p_scroll_to(int y)
@@ -383,7 +384,7 @@ void Vid_classic_press(int x, int y)
 {
     memset(&s_touch, 0, sizeof(s_touch));
     s_touch.row = s_touch.option = -1;
-    if (vid_player.panel == VID_PANEL_SETTING && Vid_ui_about_open()) {
+    if (Vid_panel_current() == VID_PANEL_SETTING && Vid_ui_about_open()) {
         Vid_panel_toggle_quick_menu();
         return;
     }
@@ -392,7 +393,7 @@ void Vid_classic_press(int x, int y)
     s_touch.button = p_button_at(x, y);
 
     if (s_touch.button != BTN_NONE) s_touch.on = ON_BUTTON;
-    else if (vid_player.panel == VID_PANEL_PLAYER) {
+    else if (Vid_panel_current() == VID_PANEL_PLAYER) {
         if (p_on_progress(x, y)) {
             s_touch.on = ON_PROGRESS;
             p_seek_to(x);
@@ -400,7 +401,7 @@ void Vid_classic_press(int x, int y)
             (void)Vid_cmd_push((VidCmd){ .id = VID_CMD_ENTER_FULLSCREEN });
             return; /* no release follows */
         }
-    } else if (y >= LIST_Y && y < LIST_Y + LIST_H && vid_player.panel == VID_PANEL_FILES) {
+    } else if (y >= LIST_Y && y < LIST_Y + LIST_H && Vid_panel_current() == VID_PANEL_FILES) {
         s_touch.scroll = Vid_ui_list_scroll();
         if (x >= SCROLL_X && Vid_ui_list()->count > VID_CLASSIC_ROWS) {
             s_touch.on = ON_SCROLL;
@@ -409,7 +410,7 @@ void Vid_classic_press(int x, int y)
             s_touch.on  = ON_ROW;
             s_touch.row = s_touch.scroll + (y - LIST_Y) / ROW_H;
         }
-    } else if (y >= LIST_Y && y < HINT_Y && vid_player.panel == VID_PANEL_SETTING) {
+    } else if (y >= LIST_Y && y < HINT_Y && Vid_panel_current() == VID_PANEL_SETTING) {
         const int row = (y - LIST_Y) / SET_H;
         const VpSettingRowDesc *d = vid_panel_settings_row(row);
         if (d) {
@@ -440,7 +441,7 @@ void Vid_classic_move(int x, int y)
         case ON_SLIDER:   p_slide_to(x); break;
         case ON_SCROLL:   p_scroll_to(y); break;
         case ON_ROW:
-            if (s_touch.moved && vid_player.panel == VID_PANEL_FILES) Vid_ui_list_set_scroll(s_touch.scroll + (s_touch.y - y) / ROW_H);
+            if (s_touch.moved && Vid_panel_current() == VID_PANEL_FILES) Vid_ui_list_set_scroll(s_touch.scroll + (s_touch.y - y) / ROW_H);
             break;
         default: break;
     }
@@ -449,13 +450,13 @@ void Vid_classic_move(int x, int y)
 
 static void p_press_button(Button button)
 {
-    if (vid_player.panel == VID_PANEL_SETTING) {
+    if (Vid_panel_current() == VID_PANEL_SETTING) {
         if (button == BTN_TOP_RIGHT) Vid_panel_leave_settings();
         else if (button == BTN_FOOT_LEFT) Vid_panel_back();
         else Vid_panel_toggle_quick_menu();
     } else if (button == BTN_TOP_RIGHT) Vid_panel_go_settings();
     else if (button == BTN_FOOT_RIGHT) Vid_panel_toggle_player_files();
-    else if (vid_player.panel == VID_PANEL_FILES) Vid_panel_back();
+    else if (Vid_panel_current() == VID_PANEL_FILES) Vid_panel_back();
     else (void)Vid_cmd_push((VidCmd){ .id = VID_CMD_TOGGLE_PLAY });
 }
 
@@ -470,7 +471,7 @@ void Vid_classic_release(void)
     }
     if (s_touch.moved) return;
     if (s_touch.on == ON_BUTTON) p_press_button(s_touch.button);
-    else if (s_touch.on == ON_ROW && vid_player.panel == VID_PANEL_FILES) {
+    else if (s_touch.on == ON_ROW && Vid_panel_current() == VID_PANEL_FILES) {
         if (s_touch.row == Vid_ui_list_selected()) Vid_ui_list_open(s_touch.row);
         else Vid_ui_list_select(s_touch.row);
     } else if (s_touch.on == ON_ROW) {

@@ -1,3 +1,4 @@
+#include "vid_player.h"
 #include "vid_skin.h"
 
 #include <3ds.h>
@@ -50,7 +51,7 @@ static void p_push(VidCmdId id) { (void)Vid_cmd_push((VidCmd){ .id = id }); }
 
 static bool p_film_open(void)
 {
-    return vid_player.state != PLAYER_STATE_IDLE && !vid_player.playback_not_started && vid_player.media_duration > 0.0;
+    return Player_view()->state != PLAYER_STATE_IDLE && !Player_view()->playback_not_started && Player_view()->media_duration > 0.0;
 }
 
 /* ── Position ── */
@@ -217,9 +218,9 @@ static int p_cloth_row_at(int y)
 {
     int n, fit;
     float closed, o;
-    if (vid_player.panel == VID_PANEL_FILES) {
+    if (Vid_panel_current() == VID_PANEL_FILES) {
         n = Vid_ui_list()->count; fit = VID_CLOTH_SHELF_N; closed = VID_CLOTH_SHELF_H; o = vid_skin.shelf_o;
-    } else if (vid_player.panel == VID_PANEL_SETTING) {
+    } else if (Vid_panel_current() == VID_PANEL_SETTING) {
         n = fit = Vid_skin_set_count(); closed = VID_CLOTH_SET_H; o = vid_skin.set_o;
     } else {
         const VidWatch *w = Vid_watch_current();
@@ -235,12 +236,12 @@ static int p_cloth_row_at(int y)
 /* Follow the finger: rows are evenly spread over the screen, so the open one stays under it. */
 static void p_cloth_drag(void)
 {
-    const int n = vid_player.panel == VID_PANEL_FILES ? Vid_ui_list()->count
-                : vid_player.panel == VID_PANEL_SETTING ? Vid_skin_set_count() : 0;
+    const int n = Vid_panel_current() == VID_PANEL_FILES ? Vid_ui_list()->count
+                : Vid_panel_current() == VID_PANEL_SETTING ? Vid_skin_set_count() : 0;
     const float dy = (float)(s_touch.ly - s_touch.y);
     const int x = s_touch.lx < 0 ? 0 : s_touch.lx >= VP_SCREEN_W ? VP_SCREEN_W - 1 : s_touch.lx;
 
-    if (vid_player.panel == VID_PANEL_PLAYER) {
+    if (Vid_panel_current() == VID_PANEL_PLAYER) {
         const VidWatch *w = Vid_watch_current();
         if (!w) return;
         const float row = Vid_skin_clamp(floorf((float)s_touch.row + 0.5f + dy * (float)w->rows / 240.0f), 0.0f,
@@ -252,14 +253,14 @@ static void p_cloth_drag(void)
         p_seek(t, UINT64_MAX);
         return;
     }
-    if (vid_player.panel == VID_PANEL_SETTING && s_touch.across && s_touch.row == Vid_skin_set_selected()) {
+    if (Vid_panel_current() == VID_PANEL_SETTING && s_touch.across && s_touch.row == Vid_skin_set_selected()) {
         const VpSettingRowDesc *d = p_set_row();
         if (d && d->kind == VP_SETTING_ROW_SLIDER) p_set_pick_at(x);
         return;
     }
     const float per_px = (float)(n < 12 ? n : 12) / 240.0f;
     const int row = (int)floorf((float)s_touch.row + 0.5f + dy * per_px);
-    if (vid_player.panel == VID_PANEL_FILES) Vid_ui_list_select(row < 0 ? 0 : row >= n ? n - 1 : row);
+    if (Vid_panel_current() == VID_PANEL_FILES) Vid_ui_list_select(row < 0 ? 0 : row >= n ? n - 1 : row);
     else p_set_select(row);
 }
 
@@ -281,12 +282,12 @@ static void p_turn(float by);
 
 static void p_fibre_drag(void)
 {
-    if (vid_player.panel == VID_PANEL_PLAYER) {
+    if (Vid_panel_current() == VID_PANEL_PLAYER) {
         const float a = p_clock_angle((float)s_touch.lx - VID_FIBRE_CX, (float)s_touch.ly - VID_FIBRE_CY);
         const float by = p_wrap_angle(a - s_touch.angle);
         s_touch.angle = a;
         if (s_touch.ring)
-            p_seek(p_position() + (double)(by / TAU) * vid_player.media_duration, UINT64_MAX);
+            p_seek(p_position() + (double)(by / TAU) * Player_view()->media_duration, UINT64_MAX);
         else if (hypotf((float)s_touch.x - VID_FIBRE_CX, (float)s_touch.y - VID_FIBRE_CY) < 50.0f) {
             p_turn(by);
             if (vid_skin.due) vid_skin.due = UINT64_MAX;
@@ -294,7 +295,7 @@ static void p_fibre_drag(void)
         return;
     }
     const int to = (int)floorf(s_touch.o - (float)(s_touch.ly - s_touch.y) / 45.0f + 0.5f);
-    if (vid_player.panel == VID_PANEL_FILES) p_list_move(to - Vid_ui_list_selected());
+    if (Vid_panel_current() == VID_PANEL_FILES) p_list_move(to - Vid_ui_list_selected());
     else p_set_select(to);
 }
 
@@ -309,13 +310,13 @@ static void p_touch_down(int x, int y)
         s_touch.row = p_cloth_row_at(y);
         return;
     }
-    s_touch.o = vid_player.panel == VID_PANEL_FILES ? vid_skin.shelf_o : vid_skin.set_o;
-    if (vid_player.panel != VID_PANEL_PLAYER) return;
+    s_touch.o = Vid_panel_current() == VID_PANEL_FILES ? vid_skin.shelf_o : vid_skin.set_o;
+    if (Vid_panel_current() != VID_PANEL_PLAYER) return;
     const float dx = (float)x - VID_FIBRE_CX, dy = (float)y - VID_FIBRE_CY, r = hypotf(dx, dy);
     s_touch.angle = p_clock_angle(dx, dy);
     if (r >= 50.0f && r < 130.0f && p_film_open()) {
         s_touch.ring = true;
-        p_seek((double)(s_touch.angle / TAU) * vid_player.media_duration, UINT64_MAX);
+        p_seek((double)(s_touch.angle / TAU) * Player_view()->media_duration, UINT64_MAX);
     }
 }
 
@@ -326,7 +327,7 @@ static void p_touch_move(int x, int y)
     if (!s_touch.moved) {
         const int dx = s_touch.lx - s_touch.x, dy = s_touch.ly - s_touch.y;
         /* Cloth: holding still also picks up the needle, to look before going there. */
-        const bool held = p_cloth() && vid_player.panel == VID_PANEL_PLAYER && osGetTime() - s_touch.since > 240;
+        const bool held = p_cloth() && Vid_panel_current() == VID_PANEL_PLAYER && osGetTime() - s_touch.since > 240;
         if (dx * dx + dy * dy < MOVE_PX * MOVE_PX && !held) return;
         s_touch.moved  = true;
         s_touch.across = dx * dx > dy * dy;
@@ -337,8 +338,8 @@ static void p_touch_move(int x, int y)
 
 static void p_cloth_tap(void)
 {
-    if (vid_player.panel == VID_PANEL_PLAYER) p_push(VID_CMD_TOGGLE_PLAY);
-    else if (vid_player.panel == VID_PANEL_FILES) {
+    if (Vid_panel_current() == VID_PANEL_PLAYER) p_push(VID_CMD_TOGGLE_PLAY);
+    else if (Vid_panel_current() == VID_PANEL_FILES) {
         if (s_touch.row == Vid_ui_list_selected()) p_list_open(false);
         else Vid_ui_list_select(s_touch.row);
     } else if (s_touch.row != Vid_skin_set_selected()) p_set_select(s_touch.row);
@@ -352,12 +353,12 @@ static void p_cloth_tap(void)
 static void p_fibre_tap(void)
 {
     const int x = s_touch.x, y = s_touch.y;
-    if (vid_player.panel == VID_PANEL_PLAYER) {
+    if (Vid_panel_current() == VID_PANEL_PLAYER) {
         if (hypotf((float)x - VID_FIBRE_CX, (float)y - VID_FIBRE_CY) < 50.0f) p_push(VID_CMD_TOGGLE_PLAY);
         else if (x > 220 && y > 200) (void)p_undo();
         return;
     }
-    const bool files = vid_player.panel == VID_PANEL_FILES;
+    const bool files = Vid_panel_current() == VID_PANEL_FILES;
     if (!files && x > 280 && y > 205) { vid_skin.about = true; return; }
     if (y < 30 && x > 200) { /* name of the folder or of the page */
         if (files) p_list_up();
@@ -398,7 +399,7 @@ static void p_touch_up(void)
     if (!s_touch.down) return;
     s_touch.down = false;
     vid_skin.numbers_right = false;
-    if (vid_player.panel == VID_PANEL_PLAYER && (s_touch.moved || s_touch.ring)) {
+    if (Vid_panel_current() == VID_PANEL_PLAYER && (s_touch.moved || s_touch.ring)) {
         p_commit();
         return;
     }
@@ -411,7 +412,7 @@ static void p_touch_up(void)
 
 static void p_turn(float by)
 {
-    if (vid_player.panel == VID_PANEL_PLAYER) {
+    if (Vid_panel_current() == VID_PANEL_PLAYER) {
         if (by != 0.0f) p_seek(p_position() + (double)(by / TAU) * Vid_skin_turn_ms(), UINT64_MAX);
         return;
     }
@@ -420,7 +421,7 @@ static void p_turn(float by)
     while (fabsf(s_pad.sum) >= PI / 3.0f) {
         const int dir = s_pad.sum > 0.0f ? 1 : -1;
         s_pad.sum -= (float)dir * PI / 3.0f;
-        if (vid_player.panel == VID_PANEL_FILES) p_list_move(dir);
+        if (Vid_panel_current() == VID_PANEL_FILES) p_list_move(dir);
         else p_set_select(Vid_skin_set_selected() + dir);
     }
 }
@@ -463,14 +464,14 @@ static void p_pad(const Hid_info *k)
 
 static void p_arrow(int dx, int dy)
 {
-    if (vid_player.panel == VID_PANEL_PLAYER) {
+    if (Vid_panel_current() == VID_PANEL_PLAYER) {
         if (p_cloth()) {
             const VidWatch *w = Vid_watch_current();
             if (dx) p_line(dx);
             else if (w) p_seek(p_position() + (double)dy * w->unit_ms, KEY_WAIT_MS);
         } else if (dx) p_seek(p_position() + dx * vid_player.seek_duration * 1000.0, KEY_WAIT_MS);
         else p_push(dy < 0 ? VID_CMD_VOLUME_UP : VID_CMD_VOLUME_DOWN);
-    } else if (vid_player.panel == VID_PANEL_FILES) {
+    } else if (Vid_panel_current() == VID_PANEL_FILES) {
         if (dy) p_list_move(dy);
         else if (dx < 0) p_list_up();
         else {
@@ -514,13 +515,13 @@ static void p_film_key(const Hid_info *k)
     else if (DEF_HID_PHY_PR(k->l) || DEF_HID_PHY_PR(k->r)) {
         const int dir = DEF_HID_PHY_PR(k->r) ? 1 : -1;
         if (p_cloth()) p_next_film(dir);
-        else p_seek(p_position() + dir * vid_player.media_duration / 12.0, KEY_WAIT_MS);
+        else p_seek(p_position() + dir * Player_view()->media_duration / 12.0, KEY_WAIT_MS);
     }
 }
 
 static void p_list_key(const Hid_info *k)
 {
-    const bool playing = vid_player.state != PLAYER_STATE_IDLE;
+    const bool playing = Player_view()->state != PLAYER_STATE_IDLE;
     if (DEF_HID_PHY_PR(k->a)) p_list_open(false);
     else if (DEF_HID_PHY_PR(k->b)) p_list_up();
     else if (DEF_HID_PHY_PR(k->x)) {
@@ -553,7 +554,7 @@ void Vid_skin_hid(const Hid_info *k)
         Sem_reset_bottom_lcd_idle_timer();
         Draw_set_refresh_needed(true);
     }
-    if (vid_player.panel == VID_PANEL_FILES && Vid_panel_files_play_error_is_visible()) {
+    if (Vid_panel_current() == VID_PANEL_FILES && Vid_panel_files_play_error_is_visible()) {
         Vid_panel_files_play_error_hid(k);
         return;
     }
@@ -578,7 +579,7 @@ void Vid_skin_hid(const Hid_info *k)
             if (p_repeat(keys[i], i)) { p_arrow(arrow[i][0], arrow[i][1]); break; }
     }
 
-    switch (vid_player.panel) {
+    switch (Vid_panel_current()) {
         case VID_PANEL_FILES:   p_list_key(k); break;
         case VID_PANEL_SETTING: p_set_key(k);  break;
         default:                p_film_key(k); break;
@@ -592,17 +593,17 @@ void Vid_skin_tick(void)
     if (!Vid_skin_on()) return;
 
     /* Nothing to show on the film panel: go where a film can be chosen. */
-    if (vid_player.panel == VID_PANEL_PLAYER && vid_player.state == PLAYER_STATE_IDLE && now >= s_opening_until)
+    if (Vid_panel_current() == VID_PANEL_PLAYER && Player_view()->state == PLAYER_STATE_IDLE && now >= s_opening_until)
         Vid_panel_go_files();
     if (p_film_open() && s_opening_until) s_opening_until = 0;
 
-    if (vid_player.panel != last_panel) { /* a finger or the pad belongs to the panel it started on */
-        last_panel = vid_player.panel;
+    if (Vid_panel_current() != last_panel) { /* a finger or the pad belongs to the panel it started on */
+        last_panel = Vid_panel_current();
         s_touch.down = false;
         s_pad.on = false;
         vid_skin.numbers_right = false;
-        if (vid_player.panel != VID_PANEL_SETTING) vid_skin.about = false;
-        if (vid_player.panel != VID_PANEL_PLAYER) p_cancel();
+        if (Vid_panel_current() != VID_PANEL_SETTING) vid_skin.about = false;
+        if (Vid_panel_current() != VID_PANEL_PLAYER) p_cancel();
         vid_skin.woke = now;
     }
     if (vid_skin.due && !VidSeekEngine_get_view().is_drag_active) vid_skin.due = 0;
@@ -648,14 +649,14 @@ void Vid_skin_frame(bool has_picture)
     const bool first = skin != vid_player.skin;
     skin = vid_player.skin;
     if (first) {
-        s->shown = s->before = vid_player.panel;
+        s->shown = s->before = Vid_panel_current();
         s->changed = 0;
         s->extra = false;
         generation = Vid_ui_list_generation();
     }
-    if (vid_player.panel != s->shown) {
+    if (Vid_panel_current() != s->shown) {
         s->before  = s->shown;
-        s->shown   = vid_player.panel;
+        s->shown   = Vid_panel_current();
         s->changed = now;
         s->reread  = false;
         if (s->shown == VID_PANEL_FILES) s->shelf_o = (float)Vid_ui_list_selected();
@@ -681,12 +682,12 @@ void Vid_skin_frame(bool has_picture)
     } /* else it stays: the closed film is still seen while it is folded */
     had_film = w != NULL;
 
-    const bool dim = s->shown == VID_PANEL_PLAYER && vid_player.state == PLAYER_STATE_PLAYING && !v.is_drag_active
+    const bool dim = s->shown == VID_PANEL_PLAYER && Player_view()->state == PLAYER_STATE_PLAYING && !v.is_drag_active
         && !Vid_ui_volume_shown() && now - s->woke > VID_SKIN_DIM_MS;
     s->light = p_step(s->light, dim ? 0.0f : 1.0f, 6.0f, 0.8f);
 
-    if (vid_player.state == PLAYER_STATE_IDLE || !vid_player.num_of_video_tracks) s_has_picture = false;
-    else if (has_picture && !vid_player.playback_not_started) s_has_picture = true;
+    if (Player_view()->state == PLAYER_STATE_IDLE || !Player_view()->has_video) s_has_picture = false;
+    else if (has_picture && !Player_view()->playback_not_started) s_has_picture = true;
     s->cover = first ? (s_has_picture ? 1.0f : 0.0f) : p_step(s->cover, s_has_picture ? 1.0f : 0.0f, 0.95f, 1.6f);
     if (Vid_ui_volume_shown() || Vid_ui_subtitle_shown()) Draw_set_refresh_needed(true);
 }

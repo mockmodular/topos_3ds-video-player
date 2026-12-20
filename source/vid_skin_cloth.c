@@ -1,3 +1,4 @@
+#include "vid_player.h"
 /* Cloth skin, drawing only. Input is in vid_skin.c, the row geometry in vid_skin_state.h. */
 #include "vid_skin.h"
 
@@ -238,7 +239,7 @@ static u32 p_ground(const VidWatch *w, double ms)
         else {
             now[i] += (want - now[i]) * t;
             /* While a film plays the next picture is near enough. */
-            if (vid_player.state != PLAYER_STATE_PLAYING) Draw_set_refresh_needed(true);
+            if (Player_view()->state != PLAYER_STATE_PLAYING) Draw_set_refresh_needed(true);
         }
     }
     return Vid_skin_rgba((int)now[0], (int)now[1], (int)now[2], 1.0f);
@@ -323,7 +324,7 @@ static void p_film_text(const VidWatch *w, const VidSeekEngineView *v, float y, 
     else if (vid_skin.undo_ms >= 0.0)
         first = "b: go back to";
     else if (!first[0]) {
-        Vid_ui_title(vid_player.file.name, title, sizeof(title));
+        Vid_ui_title(Player_view()->name, title, sizeof(title));
         first = title;
     }
     if (vid_skin.undo_ms >= 0.0)

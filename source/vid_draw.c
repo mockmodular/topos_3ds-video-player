@@ -43,6 +43,7 @@ void Vid_main(void)
 	Sem_config config = { 0, };
 	Vid_eye screen_pos_to_eye[SCREEN_POS_MAX] = { EYE_LEFT, EYE_RIGHT, EYE_LEFT, };
 
+	Player_capture();
 	Vid_control_full_screen();
 	Sem_get_config(&config);
 

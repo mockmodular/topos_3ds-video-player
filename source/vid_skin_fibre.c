@@ -1,3 +1,4 @@
+#include "vid_player.h"
 /*
  * Fibre skin, drawing only. Input is in vid_skin.c.
  *
@@ -368,7 +369,7 @@ static int p_film_title(float y, u32 color)
     char title[FS_NAME_LEN], line[FS_NAME_LEN];
     const char *rest = title;
     int n = 0;
-    Vid_ui_title(vid_player.file.name, title, sizeof(title));
+    Vid_ui_title(Player_view()->name, title, sizeof(title));
     for (; n < 4 && *rest; n++, y += 17.0f) {
         const float dy = fmaxf(0.0f, fabsf(CY - y) - 8.0f);
         const float room = 310.0f - 10.0f - CX - sqrtf(116.0f * 116.0f - fminf(dy * dy, 115.0f * 115.0f));
@@ -394,7 +395,7 @@ static void p_film_text(const Film *f, float alpha)
     const double pos = isfinite(v->display_pos_ms) && v->display_pos_ms > 0.0 ? v->display_pos_ms : 0.0;
     const unsigned sec = (unsigned)(pos / 1000.0);
     const u32 hue = Vid_skin_hue(f->u, 0.82f, 0.165f, centre);
-    const bool paused = vid_player.state == PLAYER_STATE_PAUSE && !v->is_drag_active;
+    const bool paused = Player_view()->state == PLAYER_STATE_PAUSE && !v->is_drag_active;
     char buf[64], status[48];
 
     /* Centre */
