@@ -1,3 +1,4 @@
+#include "vid_pipeline.h"
 //Includes.
 #include "video_player.h"
 extern void memcpy_asm(uint8_t*, uint8_t*, uint32_t);
@@ -59,7 +60,7 @@ static void vid_decode_seek_clear_state(void)
 {
 	s_seek_progress_ts = 0;
 	s_seek_audio_cut_pending = false;
-	__atomic_store_n(&vid_player.seek_first_frame_pending, false, __ATOMIC_RELEASE);
+	Vid_set_preview_pending(false);
 }
 
 
@@ -87,10 +88,10 @@ static void vid_decode_seek_wave_complete(void)
 	s_seek_progress_ts = 0;
 	if(Vid_has_video(vid_player.num_of_video_tracks, vid_player.video_frametime))
 	{
-		__atomic_store_n(&vid_player.seek_first_frame_pending, true, __ATOMIC_RELEASE);
+		Vid_set_preview_pending(true);
 		vid_player.sub_state = (Vid_player_sub_state)(vid_player.sub_state | PLAYER_SUB_STATE_POST_SEEK_BUFFERING);
 		Player_transition(PLAYER_STATE_BUFFERING);
-		LightEvent_Signal(&vid_player.convert_wakeup_event);
+		Vid_wake_converter();
 	}
 	else
 	{
@@ -121,10 +122,10 @@ static void vid_decode_start_seek_wave(void)
 	if(vid_player.num_of_audio_tracks > 0)
 	{
 		vid_player.audio_flush_requested = true;
-		Vid_queue_add_control(&vid_player.audio_decode_thread_command_queue, AUDIO_DECODE_THREAD_SEEK_REQUEST, QUEUE_OPTION_SEND_TO_FRONT);
+		Vid_queue_add_control(Vid_channel(VID_AUDIO), AUDIO_DECODE_THREAD_SEEK_REQUEST, QUEUE_OPTION_SEND_TO_FRONT);
 	}
 	else
-		Vid_queue_add_control(&vid_player.read_packet_thread_command_queue, READ_PACKET_THREAD_SEEK_REQUEST, QUEUE_OPTION_DO_NOT_ADD_IF_EXIST);
+		Vid_queue_add_control(Vid_channel(VID_READER), READ_PACKET_THREAD_SEEK_REQUEST, QUEUE_OPTION_DO_NOT_ADD_IF_EXIST);
 }
 
 /* A seek to target_ms requested by the user. */
@@ -195,11 +196,8 @@ static void vid_decode_enter_seeking(void)
 
 	/* Every position now means "the target". The audio clock too: the speaker is empty,
 	 * and the first sample it gets will be the one at the target. */
-	vid_player.last_decoded_audio_pos = target_ms;
-	vid_player.audio_current_pos = target_ms;
-	for(uint32_t i = 0; i < EYE_MAX; i++)
-		vid_player.video_current_pos[i] = target_ms;
-	vid_player.media_current_pos = target_ms;
+	Vid_clock_reset(target_ms);
+
 
 	s_next_audio_ms = vid_player.seek_demux_pos_ms;
 	s_seek_audio_progress = -1;
@@ -306,7 +304,7 @@ static void vid_request_packet_refill(bool* reader_active, bool is_eof)
 	if(Util_decoder_get_available_packet_num(DEF_VID_DECORDER_SESSION_ID) >= VID_PACKET_LOW_WATER_MARK)
 		return;
 
-	uint32_t result = Util_queue_add(&vid_player.read_packet_thread_command_queue,
+	uint32_t result = Util_queue_add(Vid_channel(VID_READER),
 		READ_PACKET_THREAD_READ_PACKET_REQUEST, NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_DO_NOT_ADD_IF_EXIST);
 	*reader_active = (result == DEF_SUCCESS);
 }
@@ -325,18 +323,13 @@ void Vid_decode_thread(void* arg)
 	bool abort_pending = false;
 	bool open_after_abort = false;
 	bool wait_for_raw_space = false;
-	while (vid_player.thread_run)
+	while (Vid_pipeline_running())
 	{
 		uint64_t timeout_us = DEF_THREAD_ACTIVE_SLEEP_TIME;
 		void* message = NULL;
 		Vid_command event = NONE_REQUEST;
 		Vid_notification notification = NONE_NOTIFICATION;
 
-		if(vid_player.state == PLAYER_STATE_IDLE)
-		{
-			while (vid_player.thread_suspend)
-				Util_sleep(DEF_THREAD_INACTIVE_SLEEP_TIME);
-		}
 
 		// The controller is the sole command consumer. A raw release also signals
 		// its receive event, so a wake without a command just rechecks capacity.
@@ -358,7 +351,7 @@ void Vid_decode_thread(void* arg)
 			result = DEF_SUCCESS;
 		}
 		else
-			result = Util_queue_get(&vid_player.decode_thread_command_queue, (uint32_t*)&event, &message, timeout_us);
+			result = Util_queue_get(Vid_channel(VID_CONTROL), (uint32_t*)&event, &message, timeout_us);
 		if(result == DEF_SUCCESS)
 		{
 			switch (event)
@@ -402,7 +395,7 @@ void Vid_decode_thread(void* arg)
 							break;
 						}
 
-						Vid_init_debug_view_data();
+						vid_player.previous_ts = 0;
 						Vid_init_media_data();
 						Vid_init_video_data();
 						Vid_init_audio_data();
@@ -674,7 +667,7 @@ void Vid_decode_thread(void* arg)
 
 
 						//Set media duration.
-						vid_player.media_duration = DEF_UTIL_S_TO_MS_D(Vid_get_media_duration(vid_player.video_info[EYE_LEFT].duration, vid_player.video_info[EYE_RIGHT].duration, vid_player.audio_info[vid_player.active_audio_track].duration));
+						Vid_timeline_open(DEF_UTIL_S_TO_MS_D(Vid_get_media_duration(vid_player.video_info[EYE_LEFT].duration, vid_player.video_info[EYE_RIGHT].duration, vid_player.audio_info[vid_player.active_audio_track].duration)));
 
 						//Can't play with no audio and no video.
 						if(vid_player.num_of_audio_tracks == 0 && vid_player.num_of_video_tracks == 0)
@@ -720,10 +713,10 @@ void Vid_decode_thread(void* arg)
 						vid_request_packet_refill(&is_read_packet_thread_active, is_eof);
 
 						//Start converting color, this thread keeps running unless we send abort request.
-						DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.convert_thread_command_queue, CONVERT_THREAD_CONVERT_REQUEST,
+						DEF_LOG_RESULT_SMART(result, Util_queue_add(Vid_channel(VID_CONVERT), CONVERT_THREAD_CONVERT_REQUEST,
 						NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_NONE), (result == DEF_SUCCESS), result);
 						if(result == DEF_SUCCESS)
-							LightEvent_Signal(&vid_player.convert_wakeup_event);
+							Vid_wake_converter();
 
 						if(!Vid_has_video(vid_player.num_of_video_tracks, vid_player.video_frametime))
 							Util_watch_add(WATCH_HANDLE_VIDEO_PLAYER, &audio_bar_pos, sizeof(audio_bar_pos));
@@ -798,8 +791,7 @@ void Vid_decode_thread(void* arg)
 					vid_player.sub_state = (Vid_player_sub_state)(
 						vid_player.sub_state & PLAYER_SUB_STATE_PERSIST_AFTER_NATURAL_EOF_MASK);
 					natural_eof_session_held = true;
-					if(vid_player.media_duration > 0.0)
-						vid_player.media_current_pos = vid_player.media_duration;
+					Vid_timeline_update(true);
 
 					VidSeekEngine_reset();
 
@@ -819,8 +811,7 @@ void Vid_decode_thread(void* arg)
 						vid_player.sub_state = PLAYER_SUB_STATE_NONE;
 						natural_eof_session_held = false;
 						Player_set_file(NULL);
-						vid_player.media_current_pos = 0;
-						vid_player.media_duration = 0;
+						Vid_timeline_open(0);
 						VidSeekEngine_reset();
 						vid_player.seek_demux_target_ms = 0;
 						vid_decode_seek_clear_state();
@@ -828,8 +819,7 @@ void Vid_decode_thread(void* arg)
 						if(event == DECODE_THREAD_SHUTDOWN_REQUEST)
 						{
 							//Exit the threads.
-							vid_player.thread_run = false;
-							LightEvent_Signal(&vid_player.convert_wakeup_event);
+							Vid_pipeline_stop();
 							continue;
 						}
 
@@ -842,31 +832,31 @@ void Vid_decode_thread(void* arg)
 					/* Control messages are retried until queued; wait only if one was actually sent.
 					 * abort_sent is separate from result: result is overwritten by every
 					 * (timed-out) Util_queue_get() inside the wait loops. */
-					abort_sent = Vid_queue_add_control(&vid_player.read_packet_thread_command_queue, READ_PACKET_THREAD_ABORT_REQUEST, QUEUE_OPTION_NONE);
+					abort_sent = Vid_queue_add_control(Vid_channel(VID_READER), READ_PACKET_THREAD_ABORT_REQUEST, QUEUE_OPTION_NONE);
 					while(abort_sent == DEF_SUCCESS)
 					{
-						result = Util_queue_get(&vid_player.decode_thread_notification_queue, (uint32_t*)&notification, NULL, QUEUE_OP_TIMEOUT_US);
+						result = Util_queue_get(Vid_channel(VID_NOTICES), (uint32_t*)&notification, NULL, QUEUE_OP_TIMEOUT_US);
 						if(result == DEF_SUCCESS && notification == READ_PACKET_THREAD_FINISHED_ABORTING_NOTIFICATION)
 							break;
 					}
 
 				/* Wait for video decoding thread (also flush queues). It comes before the convert thread,
 				 * since it may be in the middle of a seek and still send a clear cache request there. */
-				abort_sent = Vid_queue_add_control(&vid_player.decode_video_thread_command_queue, DECODE_VIDEO_THREAD_ABORT_REQUEST, QUEUE_OPTION_NONE);
+				abort_sent = Vid_queue_add_control(Vid_channel(VID_VIDEO), DECODE_VIDEO_THREAD_ABORT_REQUEST, QUEUE_OPTION_NONE);
 				while(abort_sent == DEF_SUCCESS)
 				{
-					result = Util_queue_get(&vid_player.decode_thread_notification_queue, (uint32_t*)&notification, NULL, QUEUE_OP_TIMEOUT_US);
+					result = Util_queue_get(Vid_channel(VID_NOTICES), (uint32_t*)&notification, NULL, QUEUE_OP_TIMEOUT_US);
 					if(result == DEF_SUCCESS && notification == DECODE_VIDEO_THREAD_FINISHED_ABORTING_NOTIFICATION)
 						break;
 				}
 
 					//Wait for convert thread (also flush queues and free the decoded frames).
-					abort_sent = Vid_queue_add_control(&vid_player.convert_thread_command_queue, CONVERT_THREAD_ABORT_REQUEST, QUEUE_OPTION_NONE);
+					abort_sent = Vid_queue_add_control(Vid_channel(VID_CONVERT), CONVERT_THREAD_ABORT_REQUEST, QUEUE_OPTION_NONE);
 					if(abort_sent == DEF_SUCCESS)
-						LightEvent_Signal(&vid_player.convert_wakeup_event);
+						Vid_wake_converter();
 					while(abort_sent == DEF_SUCCESS)
 					{
-						result = Util_queue_get(&vid_player.decode_thread_notification_queue, (uint32_t*)&notification, NULL, QUEUE_OP_TIMEOUT_US);
+						result = Util_queue_get(Vid_channel(VID_NOTICES), (uint32_t*)&notification, NULL, QUEUE_OP_TIMEOUT_US);
 						if(result == DEF_SUCCESS && notification == CONVERT_THREAD_FINISHED_ABORTING_NOTIFICATION)
 							break;
 					}
@@ -875,10 +865,10 @@ void Vid_decode_thread(void* arg)
 				if(vid_player.num_of_audio_tracks > 0)
 				{
 					vid_player.audio_flush_requested = true;
-					abort_sent = Vid_queue_add_control(&vid_player.audio_decode_thread_command_queue, AUDIO_DECODE_THREAD_ABORT_REQUEST, QUEUE_OPTION_SEND_TO_FRONT);
+					abort_sent = Vid_queue_add_control(Vid_channel(VID_AUDIO), AUDIO_DECODE_THREAD_ABORT_REQUEST, QUEUE_OPTION_SEND_TO_FRONT);
 					while(abort_sent == DEF_SUCCESS)
 					{
-						result = Util_queue_get(&vid_player.decode_thread_notification_queue, (uint32_t*)&notification, NULL, QUEUE_OP_TIMEOUT_US);
+						result = Util_queue_get(Vid_channel(VID_NOTICES), (uint32_t*)&notification, NULL, QUEUE_OP_TIMEOUT_US);
 						if(result == DEF_SUCCESS && notification == AUDIO_DECODE_THREAD_FINISHED_ABORTING_NOTIFICATION)
 							break;
 					}
@@ -920,8 +910,7 @@ void Vid_decode_thread(void* arg)
 						Player_transition(PLAYER_STATE_IDLE);
 						vid_player.user_playback_paused = true;
 						Player_set_file(NULL);
-						vid_player.media_current_pos = 0;
-						vid_player.media_duration = 0;
+						Vid_timeline_open(0);
 						natural_eof_session_held = false;
 						VidSeekEngine_reset();
 						vid_player.seek_demux_target_ms = 0;
@@ -933,8 +922,7 @@ void Vid_decode_thread(void* arg)
 					if(event == DECODE_THREAD_SHUTDOWN_REQUEST)
 					{
 						//Exit the threads.
-						vid_player.thread_run = false;
-						LightEvent_Signal(&vid_player.convert_wakeup_event);
+						Vid_pipeline_stop();
 						continue;
 					}
 
@@ -970,7 +958,7 @@ void Vid_decode_thread(void* arg)
 
 		VidSeekEngine_retry();
 
-		result = Util_queue_get(&vid_player.decode_thread_notification_queue, (uint32_t*)&notification, NULL,
+		result = Util_queue_get(Vid_channel(VID_NOTICES), (uint32_t*)&notification, NULL,
 		((is_waiting_video_decoder && event == NONE_REQUEST) ? VID_DECODE_WAIT_VIDEO_DECODER_US : 0));
 		if(result == DEF_SUCCESS)
 		{
@@ -1006,7 +994,7 @@ void Vid_decode_thread(void* arg)
 						break;
 
 					//No old audio is left anywhere: move the demuxer (read_packet uses seek_demux_pos_ms).
-					Vid_queue_add_control(&vid_player.read_packet_thread_command_queue, READ_PACKET_THREAD_SEEK_REQUEST, QUEUE_OPTION_DO_NOT_ADD_IF_EXIST);
+					Vid_queue_add_control(Vid_channel(VID_READER), READ_PACKET_THREAD_SEEK_REQUEST, QUEUE_OPTION_DO_NOT_ADD_IF_EXIST);
 
 					break;
 				}
@@ -1041,7 +1029,7 @@ void Vid_decode_thread(void* arg)
 					else
 					{
 						//If there are video tracks, clear the video cache first.
-						DEF_LOG_RESULT_SMART(result, Vid_queue_add_control(&vid_player.decode_video_thread_command_queue, DECODE_VIDEO_THREAD_CLEAR_CACHE_REQUEST,
+						DEF_LOG_RESULT_SMART(result, Vid_queue_add_control(Vid_channel(VID_VIDEO), DECODE_VIDEO_THREAD_CLEAR_CACHE_REQUEST,
 						QUEUE_OPTION_DO_NOT_ADD_IF_EXIST), (result == DEF_SUCCESS), result);
 					}
 
@@ -1090,7 +1078,7 @@ void Vid_decode_thread(void* arg)
 					vid_player.sub_state = (Vid_player_sub_state)(vid_player.sub_state & ~PLAYER_SUB_STATE_POST_SEEK_BUFFERING);
 
 					Player_finish_wait();
-					LightEvent_Signal(&vid_player.convert_wakeup_event);
+					Vid_wake_converter();
 					VidSeekEngine_retry();
 
 					break;
@@ -1107,7 +1095,7 @@ void Vid_decode_thread(void* arg)
 					Util_speaker_pause(DEF_VID_SPEAKER_SESSION_ID);
 					vid_player.sub_state = (Vid_player_sub_state)(vid_player.sub_state | PLAYER_SUB_STATE_RESUME_LATER);
 					Player_transition(PLAYER_STATE_BUFFERING);
-					LightEvent_Signal(&vid_player.convert_wakeup_event);
+					Vid_wake_converter();
 					break;
 				}
 
@@ -1192,9 +1180,7 @@ void Vid_decode_thread(void* arg)
 						goto playback_error;
 
 				// Preserve the visible picture. Reject a delayed pre-seek draw commit.
-				Util_sync_lock(&vid_player.delay_update_lock, UINT64_MAX);
 				Vid_reset_texture_queue(true);
-				Util_sync_unlock(&vid_player.delay_update_lock);
 
 				//After clearing cache start seeking.
 				vid_decode_enter_seeking();
@@ -1262,14 +1248,7 @@ void Vid_decode_thread(void* arg)
 			is_speaker_full = (vid_player.num_of_audio_tracks > 0
 				&& (Util_speaker_get_available_buffer_num(DEF_VID_SPEAKER_SESSION_ID) + 1) >= DEF_SPEAKER_MAX_BUFFERS);
 
-			//Update audio position (same helper the draw thread uses before A/V sync).
-			Vid_refresh_audio_current_pos();
-
-			// Preserve the end position across decoder delay and padded final audio packets.
-			if(natural_eof_session_held && vid_player.media_duration > 0)
-				vid_player.media_current_pos = vid_player.media_duration;
-			else
-				vid_player.media_current_pos = Vid_get_current_media_pos(vid_player.video_current_pos[EYE_LEFT], vid_player.video_current_pos[EYE_RIGHT], vid_player.audio_current_pos);
+			Vid_timeline_update(natural_eof_session_held);
 
 			//If file does NOT have normal videos, update bar pos to see if the position has changed
 			//so that we can update the screen when it gets changed.
@@ -1277,7 +1256,7 @@ void Vid_decode_thread(void* arg)
 			{
 				//We want to update screen every 100ms hence divide by 100.
 				//(audio_bar_pos has been registerd in watch list.)
-				audio_bar_pos = (uint32_t)(vid_player.media_current_pos / 100);
+				audio_bar_pos = (uint32_t)(Vid_timeline().position / 100);
 			}
 
 			if(num_of_cached_packets == 0 && is_eof)
@@ -1315,7 +1294,7 @@ void Vid_decode_thread(void* arg)
 						{
 							//Mark first: the video thread may finish before Util_queue_add() returns.
 							__atomic_store_n(&vid_player.video_drain_state, VID_DRAIN_REQUESTED, __ATOMIC_SEQ_CST);
-							if(Util_queue_add(&vid_player.decode_video_thread_command_queue, DECODE_VIDEO_THREAD_DRAIN_REQUEST,
+							if(Util_queue_add(Vid_channel(VID_VIDEO), DECODE_VIDEO_THREAD_DRAIN_REQUEST,
 							NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_DO_NOT_ADD_IF_EXIST) != DEF_SUCCESS)
 								__atomic_store_n(&vid_player.video_drain_state, VID_DRAIN_NONE, __ATOMIC_SEQ_CST);//Retry next loop.
 						}
@@ -1347,7 +1326,7 @@ void Vid_decode_thread(void* arg)
 				if(vid_player.state == PLAYER_STATE_BUFFERING)
 				{
 					//Notify we've done buffering (can't buffer anymore).
-					DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.decode_thread_notification_queue, DECODE_THREAD_FINISHED_BUFFERING_NOTIFICATION,
+					DEF_LOG_RESULT_SMART(result, Util_queue_add(Vid_channel(VID_NOTICES), DECODE_THREAD_FINISHED_BUFFERING_NOTIFICATION,
 					NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_NONE), (result == DEF_SUCCESS), result);
 					Util_sleep(10000);
 					continue;
@@ -1357,7 +1336,7 @@ void Vid_decode_thread(void* arg)
 				&& (vid_player.state == PLAYER_STATE_PLAYING || vid_player.state == PLAYER_STATE_PAUSE))
 				{
 					//We've finished playing.
-					DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.decode_thread_command_queue, DECODE_THREAD_PLAY_NEXT_REQUEST,
+					DEF_LOG_RESULT_SMART(result, Util_queue_add(Vid_channel(VID_CONTROL), DECODE_THREAD_PLAY_NEXT_REQUEST,
 					NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_NONE), (result == DEF_SUCCESS), result);
 					continue;
 				}
@@ -1380,7 +1359,7 @@ void Vid_decode_thread(void* arg)
 				if(vid_player.state == PLAYER_STATE_BUFFERING)
 				{
 					//Notify we've done buffering (can't buffer anymore).
-					DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.decode_thread_notification_queue, DECODE_THREAD_FINISHED_BUFFERING_NOTIFICATION,
+					DEF_LOG_RESULT_SMART(result, Util_queue_add(Vid_channel(VID_NOTICES), DECODE_THREAD_FINISHED_BUFFERING_NOTIFICATION,
 					NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_NONE), (result == DEF_SUCCESS), result);
 				}
 
@@ -1396,7 +1375,7 @@ void Vid_decode_thread(void* arg)
 				if(vid_player.state == PLAYER_STATE_BUFFERING)
 				{
 					// Low memory or full ring: resume now so consumption can restart.
-					Util_queue_add(&vid_player.decode_thread_notification_queue, DECODE_THREAD_FINISHED_BUFFERING_NOTIFICATION,
+					Util_queue_add(Vid_channel(VID_NOTICES), DECODE_THREAD_FINISHED_BUFFERING_NOTIFICATION,
 						NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_DO_NOT_ADD_IF_EXIST);
 				}
 				else
@@ -1472,7 +1451,7 @@ void Vid_decode_thread(void* arg)
 
 									//Count it first: the audio thread may finish it before Util_queue_add() returns.
 									__atomic_add_fetch(&vid_player.audio_chunks_in_flight, 1, __ATOMIC_SEQ_CST);
-									result = Util_queue_add(&vid_player.audio_decode_thread_command_queue,
+									result = Util_queue_add(Vid_channel(VID_AUDIO),
 										AUDIO_DECODE_THREAD_DECODE_REQUEST, audio_data, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_NONE);
 									if(result != DEF_SUCCESS)
 									{
@@ -1516,10 +1495,10 @@ void Vid_decode_thread(void* arg)
 						is_waiting_video_decoder = true;
 						//Decode the next frame.
 						//Too noisy.
-						// DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.decode_video_thread_command_queue, DECODE_VIDEO_THREAD_DECODE_REQUEST,
+						// DEF_LOG_RESULT_SMART(result, Util_queue_add(Vid_channel(VID_VIDEO), DECODE_VIDEO_THREAD_DECODE_REQUEST,
 						// packet_info, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_NONE), (result == DEF_SUCCESS), result);
 
-						result = Util_queue_add(&vid_player.decode_video_thread_command_queue, DECODE_VIDEO_THREAD_DECODE_REQUEST,
+						result = Util_queue_add(Vid_channel(VID_VIDEO), DECODE_VIDEO_THREAD_DECODE_REQUEST,
 						packet_info, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_NONE);
 						if(result != DEF_SUCCESS)
 						{
@@ -1562,11 +1541,11 @@ void Vid_read_packet_thread(void* arg)
 	DEF_LOG_STRING("Thread started.");
 	uint32_t result = DEF_ERR_OTHER;
 
-	while (vid_player.thread_run)
+	while (Vid_pipeline_running())
 	{
 		Vid_command event = NONE_REQUEST;
 
-		result = Util_queue_get(&vid_player.read_packet_thread_command_queue, (uint32_t*)&event, NULL, DEF_THREAD_ACTIVE_SLEEP_TIME);
+		result = Util_queue_get(Vid_channel(VID_READER), (uint32_t*)&event, NULL, DEF_THREAD_ACTIVE_SLEEP_TIME);
 		if(result == DEF_SUCCESS)
 		{
 			switch (event)
@@ -1582,10 +1561,10 @@ void Vid_read_packet_thread(void* arg)
 						/* Check before reading: never overshoot high water. */
 						if(Util_decoder_get_available_packet_num(DEF_VID_DECORDER_SESSION_ID) >= VID_PACKET_HIGH_WATER_MARK
 						|| Util_decoder_io_abort_requested(DEF_VID_DECORDER_SESSION_ID)
-						|| Util_queue_check_event_exist(&vid_player.read_packet_thread_command_queue, READ_PACKET_THREAD_SEEK_REQUEST)
-						|| Util_queue_check_event_exist(&vid_player.read_packet_thread_command_queue, READ_PACKET_THREAD_ABORT_REQUEST))
+						|| Util_queue_check_event_exist(Vid_channel(VID_READER), READ_PACKET_THREAD_SEEK_REQUEST)
+						|| Util_queue_check_event_exist(Vid_channel(VID_READER), READ_PACKET_THREAD_ABORT_REQUEST))
 						{
-							Util_queue_add(&vid_player.decode_thread_notification_queue, READ_PACKET_THREAD_FINISHED_READING_NOTIFICATION,
+							Util_queue_add(Vid_channel(VID_NOTICES), READ_PACKET_THREAD_FINISHED_READING_NOTIFICATION,
 								NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_NONE);
 							break;
 						}
@@ -1593,7 +1572,7 @@ void Vid_read_packet_thread(void* arg)
 						if(result == DEF_ERR_END_OF_FILE)
 						{
 							//Notify we've reached EOF.
-							DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.decode_thread_notification_queue, READ_PACKET_THREAD_FINISHED_READING_EOF_NOTIFICATION,
+							DEF_LOG_RESULT_SMART(result, Util_queue_add(Vid_channel(VID_NOTICES), READ_PACKET_THREAD_FINISHED_READING_EOF_NOTIFICATION,
 							NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_NONE), (result == DEF_SUCCESS), result);
 
 							break;
@@ -1608,7 +1587,7 @@ void Vid_read_packet_thread(void* arg)
 							else
 							{
 								DEF_LOG_RESULT(Util_decoder_read_packet, false, result);
-								Vid_queue_add_control(&vid_player.decode_thread_notification_queue,
+								Vid_queue_add_control(Vid_channel(VID_NOTICES),
 									Util_decoder_io_abort_requested(DEF_VID_DECORDER_SESSION_ID)
 										? READ_PACKET_THREAD_FINISHED_READING_NOTIFICATION : READ_PACKET_THREAD_FAILED_NOTIFICATION,
 									QUEUE_OPTION_NONE);
@@ -1633,7 +1612,7 @@ void Vid_read_packet_thread(void* arg)
 					// an expensive throwaway seek in the old context.
 					if(vid_player.num_of_video_tracks > 0)
 					{
-						Vid_queue_add_control(&vid_player.decode_thread_notification_queue,
+						Vid_queue_add_control(Vid_channel(VID_NOTICES),
 							READ_PACKET_THREAD_QUIESCED_NOTIFICATION, QUEUE_OPTION_NONE);
 						break;
 					}
@@ -1641,7 +1620,7 @@ void Vid_read_packet_thread(void* arg)
 						DEF_VID_DECORDER_SESSION_ID);
 					if(result == DEF_SUCCESS)
 						Util_decoder_clear_cache_packet(DEF_VID_DECORDER_SESSION_ID);
-					Vid_queue_add_control(&vid_player.decode_thread_notification_queue,
+					Vid_queue_add_control(Vid_channel(VID_NOTICES),
 						result == DEF_SUCCESS ? READ_PACKET_THREAD_FINISHED_SEEKING_NOTIFICATION
 							: READ_PACKET_THREAD_FAILED_NOTIFICATION, QUEUE_OPTION_NONE);
 
@@ -1655,13 +1634,13 @@ void Vid_read_packet_thread(void* arg)
 					//Flush the command queue.
 					while(true)
 					{
-						result = Util_queue_get(&vid_player.read_packet_thread_command_queue, (uint32_t*)&event, NULL, 0);
+						result = Util_queue_get(Vid_channel(VID_READER), (uint32_t*)&event, NULL, 0);
 						if(result != DEF_SUCCESS)
 							break;
 					}
 
 					//Notify we've done aborting.
-					Vid_queue_add_control(&vid_player.decode_thread_notification_queue, READ_PACKET_THREAD_FINISHED_ABORTING_NOTIFICATION, QUEUE_OPTION_NONE);
+					Vid_queue_add_control(Vid_channel(VID_NOTICES), READ_PACKET_THREAD_FINISHED_ABORTING_NOTIFICATION, QUEUE_OPTION_NONE);
 
 					break;
 				}
@@ -1671,11 +1650,6 @@ void Vid_read_packet_thread(void* arg)
 			}
 		}
 
-		if(vid_player.state == PLAYER_STATE_IDLE)
-		{
-			while (vid_player.thread_suspend)
-				Util_sleep(DEF_THREAD_INACTIVE_SLEEP_TIME);
-		}
 	}
 
 	DEF_LOG_STRING("Thread exit.");
@@ -1691,7 +1665,9 @@ static void vid_audio_play_chunk(const Vid_audio_decoded_data* audio_data)
 	uint32_t sample_rate = vid_player.audio_info[audio_data->packet_index].sample_rate;
 	Converter_audio_parameters parameters = { 0, };
 
-	parameters.converted = NULL;
+	if(!sample_rate || !out_ch)
+		return;
+
 	parameters.source = audio_data->audio;
 	parameters.in_ch = vid_player.audio_info[audio_data->packet_index].ch;
 	parameters.in_sample_rate = sample_rate;
@@ -1718,11 +1694,12 @@ static void vid_audio_play_chunk(const Vid_audio_decoded_data* audio_data)
 
 	if(parameters.out_samples > skip_samples)
 	{
-		/* Queue unscaled PCM; volume is applied by the NDSP output mixer. */
-		while(!vid_player.audio_flush_requested && vid_player.thread_run)
+		/* Queue unscaled PCM, with the end PTS of the untrimmed chunk. */
+		double queued_end_pos = audio_data->pos + (double)parameters.out_samples * 1000.0 / sample_rate;
+		while(!vid_player.audio_flush_requested && Vid_pipeline_running())
 		{
-			result = Util_speaker_add_buffer(DEF_VID_SPEAKER_SESSION_ID, ((const uint8_t*)parameters.converted + (skip_samples * out_ch * 2)),
-			((parameters.out_samples - skip_samples) * out_ch * 2));
+			result = Vid_clock_enqueue((const uint8_t*)parameters.converted + (skip_samples * out_ch * 2),
+			((parameters.out_samples - skip_samples) * out_ch * 2), queued_end_pos);
 			if(result != DEF_ERR_TRY_AGAIN)
 				break;
 
@@ -1732,18 +1709,6 @@ static void vid_audio_play_chunk(const Vid_audio_decoded_data* audio_data)
 			Util_sleep(5000);
 		}
 
-		/* Audio clock input: END time of the audio now queued in NDSP, i.e. this
-		 * chunk's start PTS plus its duration. Vid_refresh_audio_current_pos
-		 * subtracts the not-yet-played queue (which includes this chunk). */
-		if(result == DEF_SUCCESS && !vid_player.audio_flush_requested)
-		{
-			double queued_end_pos = audio_data->pos;
-
-			if(sample_rate > 0)
-				queued_end_pos += ((double)parameters.out_samples * 1000.0 / sample_rate);
-
-			vid_player.last_decoded_audio_pos = queued_end_pos;
-		}
 	}
 
 	free(parameters.converted);
@@ -1755,12 +1720,12 @@ void Vid_audio_decode_thread(void* arg)
 	DEF_LOG_STRING("Thread started.");
 	uint32_t result = DEF_ERR_OTHER;
 
-	while (vid_player.thread_run)
+	while (Vid_pipeline_running())
 	{
 		Vid_command event = NONE_REQUEST;
 		void* message = NULL;
 
-		result = Util_queue_get(&vid_player.audio_decode_thread_command_queue,
+		result = Util_queue_get(Vid_channel(VID_AUDIO),
 		                        (uint32_t*)&event, &message, DEF_THREAD_ACTIVE_SLEEP_TIME);
 		if(result == DEF_SUCCESS)
 		{
@@ -1792,7 +1757,7 @@ void Vid_audio_decode_thread(void* arg)
 					Vid_command queued_event = NONE_REQUEST;
 					void* queued_msg = NULL;
 
-					if(Util_queue_get(&vid_player.audio_decode_thread_command_queue,
+					if(Util_queue_get(Vid_channel(VID_AUDIO),
 					(uint32_t*)&queued_event, &queued_msg, 0) != DEF_SUCCESS)
 						break;
 
@@ -1820,9 +1785,9 @@ void Vid_audio_decode_thread(void* arg)
 
 				//decode_thread waits for the reply in both cases.
 				if(event == AUDIO_DECODE_THREAD_SEEK_REQUEST)
-					Vid_queue_add_control(&vid_player.decode_thread_notification_queue, AUDIO_DECODE_THREAD_FINISHED_SEEKING_NOTIFICATION, QUEUE_OPTION_NONE);
+					Vid_queue_add_control(Vid_channel(VID_NOTICES), AUDIO_DECODE_THREAD_FINISHED_SEEKING_NOTIFICATION, QUEUE_OPTION_NONE);
 				else
-					Vid_queue_add_control(&vid_player.decode_thread_notification_queue, AUDIO_DECODE_THREAD_FINISHED_ABORTING_NOTIFICATION, QUEUE_OPTION_NONE);
+					Vid_queue_add_control(Vid_channel(VID_NOTICES), AUDIO_DECODE_THREAD_FINISHED_ABORTING_NOTIFICATION, QUEUE_OPTION_NONE);
 				break;
 			}
 			default:
@@ -1832,11 +1797,6 @@ void Vid_audio_decode_thread(void* arg)
 			message = NULL;
 		}
 
-		if(vid_player.state == PLAYER_STATE_IDLE)
-		{
-			while (vid_player.thread_suspend)
-				Util_sleep(DEF_THREAD_INACTIVE_SLEEP_TIME);
-		}
 	}
 
 	DEF_LOG_STRING("Thread exit.");

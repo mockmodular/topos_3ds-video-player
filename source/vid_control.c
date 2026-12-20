@@ -1,4 +1,6 @@
+#include "vid_pipeline.h"
 #include "vid_control.h"
+#include "vid_sync.h"
 #include "video_player.h"
 #include "system/util/speaker.h"
 #include "vid_seek_engine.h"
@@ -56,7 +58,7 @@ void Player_set_file(const Vid_file *file)
 
 static bool command(uint32_t event, Queue_option flags)
 {
-    return Util_queue_add(&vid_player.decode_thread_command_queue, event, NULL,
+    return Util_queue_add(Vid_channel(VID_CONTROL), event, NULL,
                           QUEUE_OP_TIMEOUT_US, flags) == DEF_SUCCESS;
 }
 
@@ -80,7 +82,7 @@ bool Player_open(const char *filename, const char *directory)
 
     // Never wait for a queue slot while holding the mailbox lock.
     LightLock_Lock(&control_lock);
-    bool ok = pending || Util_queue_add(&vid_player.decode_thread_command_queue,
+    bool ok = pending || Util_queue_add(Vid_channel(VID_CONTROL),
         DECODE_THREAD_PLAY_REQUEST, NULL, 0, QUEUE_OPTION_SEND_TO_FRONT) == DEF_SUCCESS;
     if(ok)
     {
@@ -206,9 +208,10 @@ void Player_capture(void)
     view->state = __atomic_load_n(&vid_player.state, __ATOMIC_ACQUIRE);
     view->user_playback_paused = vid_player.user_playback_paused;
     view->playback_not_started = vid_player.playback_not_started;
-    view->media_current_pos = vid_player.media_current_pos;
-    view->media_duration = vid_player.media_duration;
-    view->buffer_progress = vid_player.buffer_progress;
+    VidTimeline time = Vid_timeline();
+    view->media_current_pos = time.position;
+    view->media_duration = time.duration;
+    view->buffer_progress = time.progress;
 
 }
 
@@ -222,7 +225,7 @@ void Player_draw_thumbnail(void)
     if(vid_player.state == PLAYER_STATE_IDLE ||
        Util_sync_lock(&vid_player.texture_init_free_lock, 0) != DEF_SUCCESS)
         return;
-    uint8_t draw = __atomic_load_n(&vid_player.next_draw_index[EYE_LEFT], __ATOMIC_ACQUIRE);
+    uint8_t draw = Vid_frame_read_slot(EYE_LEFT);
     uint8_t index = draw ? draw - 1 : VIDEO_BUFFERS - 1;
     Large_image *image = &vid_player.large_image[index][EYE_LEFT];
     const Media_v_info *vi = &vid_player.video_info[EYE_LEFT];
@@ -267,7 +270,7 @@ bool Player_apply_pause(bool paused)
             Util_speaker_resume(DEF_VID_SPEAKER_SESSION_ID);
         Player_transition(paused ? PLAYER_STATE_PAUSE : PLAYER_STATE_PLAYING);
         if(!paused)
-            LightEvent_Signal(&vid_player.convert_wakeup_event);
+            Vid_wake_converter();
     }
     else if(paused)
         vid_player.sub_state &= ~PLAYER_SUB_STATE_RESUME_LATER;

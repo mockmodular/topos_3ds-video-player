@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "system/draw/draw.h"
+#include "system/util/util.h"
 #include "system/util/err_types.h"
 #include "system/util/file.h"
 #include "vid_seek_engine.h"

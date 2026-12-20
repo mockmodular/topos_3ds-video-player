@@ -1,3 +1,4 @@
+#include "vid_pipeline.h"
 //Includes.
 #include "vid_worker.h"
 
@@ -287,14 +288,14 @@ void Vid_update_decoding_statistics_every_100ms(void)
 			available_buffer = (uint16_t)(Util_max(raw_l, raw_r) + Vid_texture_depth(EYE_LEFT));
 
 			if(available_buffer >= VID_FIXED_RESTART_PLAYBACK_THRESHOLD)
-				vid_player.buffer_progress = 100;//Done.
+				Vid_timeline_progress(100);//Done.
 			else if(available_buffer == 0)
-				vid_player.buffer_progress = 0;
+				Vid_timeline_progress(0);
 			else
-				vid_player.buffer_progress = (((double)available_buffer / VID_FIXED_RESTART_PLAYBACK_THRESHOLD) * 100);
+				Vid_timeline_progress((((double)available_buffer / VID_FIXED_RESTART_PLAYBACK_THRESHOLD) * 100));
 		}
 		else
-			vid_player.buffer_progress = 0;//Not applicable.
+			Vid_timeline_progress(0);//Not applicable.
 	}
 }
 
@@ -302,12 +303,6 @@ double Vid_get_media_duration(double video_track_0_duration, double video_track_
 {
 	//Use the longest duration as duration for this file.
 	return Util_max_d(Util_max_d(video_track_0_duration, video_track_1_duration), audio_track_duration);
-}
-
-double Vid_get_current_media_pos(double video_track_0_pos, double video_track_1_pos, double audio_track_pos)
-{
-	//Use the most advanced position as current position.
-	return Util_max_d(Util_max_d(video_track_0_pos, video_track_1_pos), audio_track_pos);
 }
 
 bool Vid_has_video(uint8_t num_of_video_tracks, double video_frametimes[EYE_MAX])
@@ -388,89 +383,24 @@ void Vid_log_media_info(void)
 	DEF_LOG_STRING(" ");//New line.
 }
 
-void frame_worker_thread_start(const void* frame_handle)
-{
-	uint8_t index = UINT8_MAX;
-
-	if(!frame_handle)
-		return;
-
-	Util_sync_lock(&vid_player.delay_update_lock, UINT64_MAX);
-	//Search for stopwatch index using frame handle.
-	for(uint8_t i = 0; i < DEBUG_GRAPH_TEMP_ELEMENTS; i++)
-	{
-		if(vid_player.frame_list[i] == frame_handle)
-		{
-			index = i;
-			break;
-		}
-	}
-
-	//Not registerd, find free space and register.
-	if(index == UINT8_MAX)
-	{
-		for(uint8_t i = 0; i < DEBUG_GRAPH_TEMP_ELEMENTS; i++)
-		{
-			if(!vid_player.frame_list[i])
-			{
-				index = i;
-				vid_player.frame_list[i] = frame_handle;
-				break;
-			}
-		}
-	}
-	Util_sync_unlock(&vid_player.delay_update_lock);
-
-	//No free spaces were found.
-	if(index == UINT8_MAX)
-		return;
-}
-
-void frame_worker_thread_end(const void* frame_handle)
-{
-	if(!frame_handle)
-		return;
-
-	Util_sync_lock(&vid_player.delay_update_lock, UINT64_MAX);
-	for(uint8_t i = 0; i < DEBUG_GRAPH_TEMP_ELEMENTS; i++)
-	{
-		if(vid_player.frame_list[i] == frame_handle)
-		{
-			vid_player.frame_list[i] = NULL;
-			break;
-		}
-	}
-	Util_sync_unlock(&vid_player.delay_update_lock);
-}
-
-void dav1d_worker_task_start(const void* frame_handle)
-{
-	frame_worker_thread_start(frame_handle);
-}
-
-void dav1d_worker_task_end(const void* frame_handle)
-{
-	frame_worker_thread_end(frame_handle);
-}
-
 // Only one consumer per command queue. Both raw capacity and commands
 // wake the same wait, without consuming/reordering queued decode requests.
 // ONESHOT retains an early signal. Always recheck the ring after waking.
 static bool vid_video_wait_for_space(void)
 {
-	Queue_data* queue = &vid_player.decode_video_thread_command_queue;
+	Queue_data* queue = Vid_channel(VID_VIDEO);
 	if(!Util_queue_check_event_exist(queue, DECODE_VIDEO_THREAD_CLEAR_CACHE_REQUEST)
 	&& !Util_queue_check_event_exist(queue, DECODE_VIDEO_THREAD_ABORT_REQUEST))
 		LightEvent_WaitTimeout(&queue->receive_wait_event, VID_RAW_SPACE_TIMEOUT_US * 1000);
 
-	return vid_player.thread_run && !Util_queue_check_event_exist(queue, DECODE_VIDEO_THREAD_CLEAR_CACHE_REQUEST)
+	return Vid_pipeline_running() && !Util_queue_check_event_exist(queue, DECODE_VIDEO_THREAD_CLEAR_CACHE_REQUEST)
 		&& !Util_queue_check_event_exist(queue, DECODE_VIDEO_THREAD_ABORT_REQUEST);
 }
 
 static void vid_raw_released(void)
 {
-	LightEvent_Signal(&vid_player.decode_video_thread_command_queue.receive_wait_event);
-	LightEvent_Signal(&vid_player.decode_thread_command_queue.receive_wait_event);
+	LightEvent_Signal(&Vid_channel(VID_VIDEO)->receive_wait_event);
+	LightEvent_Signal(&Vid_channel(VID_CONTROL)->receive_wait_event);
 }
 
 void Vid_decode_video_thread(void* arg)
@@ -479,18 +409,13 @@ void Vid_decode_video_thread(void* arg)
 	DEF_LOG_STRING("Thread started.");
 	uint32_t result = DEF_ERR_OTHER;
 
-	while (vid_player.thread_run)
+	while (Vid_pipeline_running())
 	{
 		void* message = NULL;
 		Vid_command event = NONE_REQUEST;
 
-		if(vid_player.state == PLAYER_STATE_IDLE)
-		{
-			while (vid_player.thread_suspend)
-				Util_sleep(DEF_THREAD_INACTIVE_SLEEP_TIME);
-		}
 
-		result = Util_queue_get(&vid_player.decode_video_thread_command_queue, (uint32_t*)&event, &message, DEF_THREAD_ACTIVE_SLEEP_TIME);
+		result = Util_queue_get(Vid_channel(VID_VIDEO), (uint32_t*)&event, &message, DEF_THREAD_ACTIVE_SLEEP_TIME);
 		if(result == DEF_SUCCESS)
 		{
 			switch (event)
@@ -524,7 +449,7 @@ void Vid_decode_video_thread(void* arg)
 						//so that decode thread can read the next packet.
 						//(The decode thread waits for this whether or not the prepare worked,
 						//so a full queue is retried instead of dropping it.)
-						Vid_queue_add_control(&vid_player.decode_thread_notification_queue, DECODE_VIDEO_THREAD_FINISHED_COPYING_PACKET_NOTIFICATION, QUEUE_OPTION_NONE);
+						Vid_queue_add_control(Vid_channel(VID_NOTICES), DECODE_VIDEO_THREAD_FINISHED_COPYING_PACKET_NOTIFICATION, QUEUE_OPTION_NONE);
 
 						/* DEF_ERR_TRY_AGAIN: a previous packet is still in the decoder (or nothing is
 						 * cached); decoding below handles both. Any other failure: nothing to decode. */
@@ -548,7 +473,7 @@ void Vid_decode_video_thread(void* arg)
 								{
 									if(result == DEF_ERR_DECODER_TRY_AGAIN)//Got a frame.
 									{
-										LightEvent_Signal(&vid_player.convert_wakeup_event);
+										Vid_wake_converter();
 
 									}
 									else if(result == DEF_ERR_TRY_AGAIN)//Buffer is full.
@@ -566,7 +491,7 @@ void Vid_decode_video_thread(void* arg)
 							if(result == DEF_SUCCESS)
 							{
 								//A decoded frame is ready: wake the convert thread instead of letting it poll.
-								LightEvent_Signal(&vid_player.convert_wakeup_event);
+								Vid_wake_converter();
 
 							}
 							else if(result != DEF_ERR_NEED_MORE_INPUT)
@@ -581,12 +506,12 @@ void Vid_decode_video_thread(void* arg)
 							DEF_LOG_RESULT(Util_decoder_ready_video_packet, false, ready_result);
 
 						if(result == DEF_ERR_MVD_OUTPUT_FAILED)
-							Vid_queue_add_control(&vid_player.decode_thread_notification_queue,
+							Vid_queue_add_control(Vid_channel(VID_NOTICES),
 								DECODE_VIDEO_THREAD_OUTPUT_FAILED_NOTIFICATION, QUEUE_OPTION_DO_NOT_ADD_IF_EXIST);
 						else if(result == DEF_ERR_OUT_OF_MEMORY || result == DEF_ERR_OUT_OF_LINEAR_MEMORY)
 						{
 							//Request to increase amount of RAM to keep.
-							DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.decode_thread_command_queue, DECODE_THREAD_INCREASE_KEEP_RAM_REQUEST,
+							DEF_LOG_RESULT_SMART(result, Util_queue_add(Vid_channel(VID_CONTROL), DECODE_THREAD_INCREASE_KEEP_RAM_REQUEST,
 							NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_DO_NOT_ADD_IF_EXIST), (result == DEF_SUCCESS), result);
 						}
 					}
@@ -615,7 +540,7 @@ void Vid_decode_video_thread(void* arg)
 								if(result == DEF_SUCCESS)
 								{
 									stalled_since = 0;
-									LightEvent_Signal(&vid_player.convert_wakeup_event);
+									Vid_wake_converter();
 									continue;
 								}
 								else if(result == DEF_ERR_TRY_AGAIN)//Raw buffer full: wait for the convert thread.
@@ -656,7 +581,7 @@ void Vid_decode_video_thread(void* arg)
 						uint8_t expected = VID_DRAIN_REQUESTED;
 						__atomic_compare_exchange_n(&vid_player.video_drain_state, &expected, VID_DRAIN_DONE,
 							false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
-						LightEvent_Signal(&vid_player.convert_wakeup_event);
+						Vid_wake_converter();
 					}
 					break;
 				}
@@ -684,10 +609,10 @@ void Vid_decode_video_thread(void* arg)
 
 					//Request the same to convert thread.
 					//(The seek waits for the reply to this, so it must not be lost.)
-					DEF_LOG_RESULT_SMART(result, Vid_queue_add_control(&vid_player.convert_thread_command_queue, CONVERT_THREAD_CLEAR_CACHE_REQUEST,
+					DEF_LOG_RESULT_SMART(result, Vid_queue_add_control(Vid_channel(VID_CONVERT), CONVERT_THREAD_CLEAR_CACHE_REQUEST,
 					QUEUE_OPTION_NONE), (result == DEF_SUCCESS), result);
 					if(result == DEF_SUCCESS)
-						LightEvent_Signal(&vid_player.convert_wakeup_event);
+						Vid_wake_converter();
 
 					break;
 				}
@@ -702,7 +627,7 @@ void Vid_decode_video_thread(void* arg)
 					{
 						void* queued_msg = NULL;
 
-						result = Util_queue_get(&vid_player.decode_video_thread_command_queue, (uint32_t*)&event, &queued_msg, 0);
+						result = Util_queue_get(Vid_channel(VID_VIDEO), (uint32_t*)&event, &queued_msg, 0);
 						if(result != DEF_SUCCESS)
 							break;
 
@@ -710,7 +635,7 @@ void Vid_decode_video_thread(void* arg)
 					}
 
 					//Notify we've done aborting.
-					Vid_queue_add_control(&vid_player.decode_thread_notification_queue, DECODE_VIDEO_THREAD_FINISHED_ABORTING_NOTIFICATION, QUEUE_OPTION_NONE);
+					Vid_queue_add_control(Vid_channel(VID_NOTICES), DECODE_VIDEO_THREAD_FINISHED_ABORTING_NOTIFICATION, QUEUE_OPTION_NONE);
 
 					break;
 				}
@@ -753,7 +678,7 @@ static bool vid_convert_seek_filter(Vid_convert_seek* seek, uint8_t packet_index
 
 	if(seek->missed)
 	{
-		LightEvent_WaitTimeout(&vid_player.convert_wakeup_event, VID_CONVERT_STARVED_WAIT_NS);
+		Vid_wait_converter(VID_CONVERT_STARVED_WAIT_NS);
 		return false;
 	}
 
@@ -769,7 +694,7 @@ static bool vid_convert_seek_filter(Vid_convert_seek* seek, uint8_t packet_index
 	{
 		if(__atomic_load_n(&vid_player.video_drain_state, __ATOMIC_ACQUIRE) != VID_DRAIN_DONE)
 		{
-			LightEvent_WaitTimeout(&vid_player.convert_wakeup_event, VID_CONVERT_STARVED_WAIT_NS);
+			Vid_wait_converter(VID_CONVERT_STARVED_WAIT_NS);
 			return false;
 		}
 		// Drain may have appended more frames after the caller counted them.
@@ -803,7 +728,7 @@ static bool vid_convert_seek_filter(Vid_convert_seek* seek, uint8_t packet_index
 		&& vid_player.seek_demux_pos_ms > 0 && vid_player.seek_retry_count < VID_SEEK_MAX_RETRIES)
 		{
 			seek->missed = true;
-			Vid_queue_add_control(&vid_player.decode_thread_notification_queue, CONVERT_THREAD_SEEK_TARGET_MISSED_NOTIFICATION, QUEUE_OPTION_NONE);
+			Vid_queue_add_control(Vid_channel(VID_NOTICES), CONVERT_THREAD_SEEK_TARGET_MISSED_NOTIFICATION, QUEUE_OPTION_NONE);
 			return false;
 		}
 	}
@@ -846,23 +771,18 @@ void Vid_convert_thread(void* arg)
 	/* Reuse the container; decoded pixels remain owned by FFmpeg references. */
 	AVFrame* direct_frame = av_frame_alloc();
 
-	while (vid_player.thread_run)
+	while (Vid_pipeline_running())
 	{
 		uint16_t num_of_cached_raw_images = 0;
 		uint64_t timeout_us = DEF_THREAD_ACTIVE_SLEEP_TIME;
 		Vid_command event = NONE_REQUEST;
 
-		if(vid_player.state == PLAYER_STATE_IDLE)
-		{
-			while (vid_player.thread_suspend)
-				Util_sleep(DEF_THREAD_INACTIVE_SLEEP_TIME);
-		}
 
 		// Once started, wait on the converter event for data, control or state changes.
 		if(should_convert)
 			timeout_us = 0;
 
-		result = Util_queue_get(&vid_player.convert_thread_command_queue, (uint32_t*)&event, NULL, timeout_us);
+		result = Util_queue_get(Vid_channel(VID_CONVERT), (uint32_t*)&event, NULL, timeout_us);
 		if(result == DEF_SUCCESS)
 		{
 			switch (event)
@@ -903,7 +823,7 @@ void Vid_convert_thread(void* arg)
 					next_video_ms = 0;
 
 					//Notify we've done clearing cache.
-					DEF_LOG_RESULT_SMART(result, Vid_queue_add_control(&vid_player.decode_thread_notification_queue, CONVERT_THREAD_FINISHED_CLEARING_CACHE,
+					DEF_LOG_RESULT_SMART(result, Vid_queue_add_control(Vid_channel(VID_NOTICES), CONVERT_THREAD_FINISHED_CLEARING_CACHE,
 					QUEUE_OPTION_NONE), (result == DEF_SUCCESS), result);
 
 					break;
@@ -917,7 +837,7 @@ void Vid_convert_thread(void* arg)
 					//Flush the command queue.
 					while(true)
 					{
-						result = Util_queue_get(&vid_player.convert_thread_command_queue, (uint32_t*)&event, NULL, 0);
+						result = Util_queue_get(Vid_channel(VID_CONVERT), (uint32_t*)&event, NULL, 0);
 						if(result != DEF_SUCCESS)
 							break;
 					}
@@ -932,7 +852,7 @@ void Vid_convert_thread(void* arg)
 					}
 
 					//Notify we've done aborting.
-					Vid_queue_add_control(&vid_player.decode_thread_notification_queue, CONVERT_THREAD_FINISHED_ABORTING_NOTIFICATION, QUEUE_OPTION_NONE);
+					Vid_queue_add_control(Vid_channel(VID_NOTICES), CONVERT_THREAD_FINISHED_ABORTING_NOTIFICATION, QUEUE_OPTION_NONE);
 
 					break;
 				}
@@ -948,7 +868,7 @@ void Vid_convert_thread(void* arg)
 		if(vid_player.state == PLAYER_STATE_IDLE || vid_player.state == PLAYER_STATE_PREPARE_PLAYING
 		|| vid_player.state == PLAYER_STATE_PREPARE_SEEKING || vid_player.state == PLAYER_STATE_PAUSE)
 		{
-			LightEvent_WaitTimeout(&vid_player.convert_wakeup_event, DEF_THREAD_ACTIVE_SLEEP_TIME * 1000);
+			Vid_wait_converter(DEF_THREAD_ACTIVE_SLEEP_TIME * 1000);
 			continue;
 		}
 
@@ -966,10 +886,10 @@ void Vid_convert_thread(void* arg)
 				&& vid_player.video_frametime[packet_index] > 0 && !Vid_texture_depth(packet_index)
 				&& Vid_audio_low())
 				{
-					Util_queue_add(&vid_player.decode_thread_notification_queue, CONVERT_THREAD_OUT_OF_BUFFER_NOTIFICATION,
+					Util_queue_add(Vid_channel(VID_NOTICES), CONVERT_THREAD_OUT_OF_BUFFER_NOTIFICATION,
 						NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_DO_NOT_ADD_IF_EXIST);
 				}
-				LightEvent_WaitTimeout(&vid_player.convert_wakeup_event, VID_CONVERT_STARVED_WAIT_NS);
+				Vid_wait_converter(VID_CONVERT_STARVED_WAIT_NS);
 				continue;
 			}
 			else if(vid_player.state == PLAYER_STATE_SEEKING && vid_player.video_frametime[packet_index] != 0
@@ -981,7 +901,7 @@ void Vid_convert_thread(void* arg)
 			else
 			{
 				uint8_t buffer_health = Vid_texture_depth(packet_index);
-				uint8_t next_store_index = __atomic_load_n(&vid_player.next_store_index[packet_index], __ATOMIC_RELAXED);
+				uint8_t next_store_index = Vid_frame_write_slot(packet_index);
 				uint8_t* yuv_video = NULL;
 				uint8_t* video = NULL;
 				C3D_Tex* direct_left = NULL;
@@ -998,7 +918,7 @@ void Vid_convert_thread(void* arg)
 					s64 wait_ns = (vid_player.video_frametime[packet_index] > 0.0)
 						? (s64)(vid_player.video_frametime[packet_index] * 1000000.0)
 						: (1000000000LL / 60);
-					LightEvent_WaitTimeout(&vid_player.convert_wakeup_event, wait_ns);
+					Vid_wait_converter(wait_ns);
 
 					continue;
 				}
@@ -1032,7 +952,7 @@ void Vid_convert_thread(void* arg)
 				if(result == DEF_SUCCESS)
 				{
 					// The raw slot is vacant even if the pixels are still owned by conversion.
-					LightEvent_Signal(&vid_player.decode_video_thread_command_queue.receive_wait_event);
+					LightEvent_Signal(&Vid_channel(VID_VIDEO)->receive_wait_event);
 					// Never feed AV_NOPTS_VALUE or NaN into the UI or A/V clock.
 					if(!isfinite(pos))
 					{
@@ -1042,12 +962,9 @@ void Vid_convert_thread(void* arg)
 							pos = next_video_ms;
 					}
 					next_video_ms = pos + vid_player.video_frametime[packet_index];
-					vid_player.video_current_pos[packet_index] = (pos - (vid_player.video_frametime[packet_index] * buffer_health));
+					Vid_timeline_video(packet_index, pos - vid_player.video_frametime[packet_index] * buffer_health);
 
-					//Update current media position.
-					vid_player.media_current_pos = Vid_get_current_media_pos(vid_player.video_current_pos[EYE_LEFT], vid_player.video_current_pos[EYE_RIGHT], vid_player.audio_current_pos);
-
-			if(!(vid_player.sub_state & PLAYER_SUB_STATE_HW_DECODING))
+					if(!(vid_player.sub_state & PLAYER_SUB_STATE_HW_DECODING))
 				{
 					if(direct_frame && direct_frame->buf[0])
 					{
@@ -1341,41 +1258,25 @@ void Vid_convert_thread(void* arg)
 
 				if(result == DEF_SUCCESS)
 				{
-					vid_player.video_buffer_pts[next_store_index][packet_index] = pos;
-					if(vid_player.is_sbs_3d)
-						vid_player.video_buffer_pts[next_store_index][EYE_RIGHT] = pos;
-
-					//Update buffer index.
-					if((next_store_index + 1) < VIDEO_BUFFERS)
-						next_store_index++;
-					else
-						next_store_index = 0;
-
-					/* Publish the slot only after its texture and PTS writes. The CPU
-					 * Morton paths store through uint32_t*, which the compiler may
-					 * otherwise reorder past this uint8_t index store. */
-					__atomic_store_n(&vid_player.next_store_index[packet_index], next_store_index, __ATOMIC_RELEASE);
-					//Mirror store index for right eye in SBS 3D mode.
-					if(vid_player.is_sbs_3d)
-						__atomic_store_n(&vid_player.next_store_index[EYE_RIGHT], next_store_index, __ATOMIC_RELEASE);
+					Vid_publish_frame(next_store_index, packet_index, pos, vid_player.is_sbs_3d);
 
 					//Seeking: the first frame to show is ready.
 					if(seek.reached_unreported)
 					{
 						seek.reached_unreported = false;
-						Vid_queue_add_control(&vid_player.decode_thread_notification_queue, CONVERT_THREAD_SEEK_TARGET_REACHED_NOTIFICATION, QUEUE_OPTION_NONE);
+						Vid_queue_add_control(Vid_channel(VID_NOTICES), CONVERT_THREAD_SEEK_TARGET_REACHED_NOTIFICATION, QUEUE_OPTION_NONE);
 					}
 
 				}
 				else
 				{
 					if(result == DEF_ERR_MVD_OUTPUT_FAILED)
-						Vid_queue_add_control(&vid_player.decode_thread_notification_queue,
+						Vid_queue_add_control(Vid_channel(VID_NOTICES),
 							DECODE_VIDEO_THREAD_OUTPUT_FAILED_NOTIFICATION, QUEUE_OPTION_DO_NOT_ADD_IF_EXIST);
 					else if(result == DEF_ERR_OUT_OF_MEMORY || result == DEF_ERR_OUT_OF_LINEAR_MEMORY)
 					{
 						//Request to increase amount of RAM to keep.
-						DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.decode_thread_command_queue, DECODE_THREAD_INCREASE_KEEP_RAM_REQUEST,
+						DEF_LOG_RESULT_SMART(result, Util_queue_add(Vid_channel(VID_CONTROL), DECODE_THREAD_INCREASE_KEEP_RAM_REQUEST,
 						NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_DO_NOT_ADD_IF_EXIST), (result == DEF_SUCCESS), result);
 					}
 
@@ -1388,7 +1289,7 @@ void Vid_convert_thread(void* arg)
 				free(yuv_video);
 				free(video);
 				// Recheck the linear-memory reserve after returning the pixels.
-				LightEvent_Signal(&vid_player.decode_thread_command_queue.receive_wait_event);
+				LightEvent_Signal(&Vid_channel(VID_CONTROL)->receive_wait_event);
 				yuv_video = NULL;
 				video = NULL;
 
@@ -1404,13 +1305,13 @@ void Vid_convert_thread(void* arg)
 			if(num_of_cached_raw_images + Vid_texture_depth(packet_index) >= VID_FIXED_RESTART_PLAYBACK_THRESHOLD)
 			{
 				//Notify we've finished buffering.
-				DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.decode_thread_notification_queue, CONVERT_THREAD_FINISHED_BUFFERING_NOTIFICATION,
+				DEF_LOG_RESULT_SMART(result, Util_queue_add(Vid_channel(VID_NOTICES), CONVERT_THREAD_FINISHED_BUFFERING_NOTIFICATION,
 				NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_DO_NOT_ADD_IF_EXIST), (result == DEF_SUCCESS), result);
 			}
-			LightEvent_WaitTimeout(&vid_player.convert_wakeup_event, DEF_THREAD_ACTIVE_SLEEP_TIME * 1000);
+			Vid_wait_converter(DEF_THREAD_ACTIVE_SLEEP_TIME * 1000);
 		}
 		else
-			LightEvent_WaitTimeout(&vid_player.convert_wakeup_event, DEF_THREAD_ACTIVE_SLEEP_TIME * 1000);
+			Vid_wait_converter(DEF_THREAD_ACTIVE_SLEEP_TIME * 1000);
 	}
 
 	av_frame_free(&direct_frame);

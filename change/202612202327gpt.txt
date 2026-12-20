@@ -1,0 +1,33 @@
+2026-12-20 23:27 GPT
+第六阶段。将纹理队列、音频时钟与时间轴、同步调度和线程生命周期分开。关闭先停止并等待线程，再释放队列。补充模块依赖检查和创建失败回滚测试。3DSX 编译通过，主机回归覆盖双眼帧、跳转、时钟、缓冲、100 次重启和模拟 MVD 两部影片 6632 帧逐帧一致性。
+涉及文件
+include/vid_lifecycle.h
+include/vid_picture.h
+include/vid_pipeline.h
+include/vid_screen.h
+include/vid_state.h
+include/vid_sync.h
+include/vid_watch.h
+include/vid_worker.h
+scripts/check_module_boundaries.py
+scripts/check_packet_refill.py
+scripts/check_pipeline.py
+scripts/check_playback_flow.py
+scripts/check_player_controls.py
+scripts/check_timeline.py
+source/system/menu.c
+source/vid_clock.c
+source/vid_control.c
+source/vid_decode.c
+source/vid_draw.c
+source/vid_frames.c
+source/vid_lifecycle.c
+source/vid_pipeline.c
+source/vid_screen.c
+source/vid_seek_engine.c
+source/vid_skin.c
+source/vid_sync.c
+source/vid_watch.c
+source/vid_worker.c
+尚未在 3DS 真机验证。
+

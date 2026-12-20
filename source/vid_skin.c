@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "system/draw/draw.h"
+#include "system/util/util.h"
 #include "system/sem.h"
 #include "system/util/hid.h"
 #include "vid_cmd.h"

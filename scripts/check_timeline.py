@@ -39,7 +39,7 @@ static void vid_raw_released(void){released++;}
 #define Util_decoder_video_get_available_raw_image_num(i,s) queued_frames
 #define Util_decoder_mvd_skip_image(p,s) ((void)(p),drops++)
 #define Util_decoder_video_skip_image(p,i,s) ((void)(p),drops++)
-#define LightEvent_WaitTimeout(e,t) waits++
+#define Vid_wait_converter(t) waits++
 #define Vid_queue_add_control(q,e,o) missed++
 """
 CASES = r"""

@@ -1,5 +1,6 @@
 #include "vid_player.h"
 #include "vid_screen.h"
+#include "vid_state.h"
 
 #include <math.h>
 #include <stdbool.h>
@@ -62,7 +63,7 @@ void Vid_fit_to_screen(uint16_t screen_width, uint16_t screen_height, Vid_eye ey
 	}
 
 	/* Mono 2D + single track: one decoded plane; right eye matches left (e.g. 3D slider on, sem 2D channel). */
-	if(!vid_player.is_sbs_3d && eye_index == EYE_RIGHT && Player_view()->has_video == 1)
+	if(!vid_player.is_sbs_3d && eye_index == EYE_RIGHT && vid_player.num_of_video_tracks == 1)
 	{
 		vid_player.video_zoom[EYE_RIGHT]     = vid_player.video_zoom[EYE_LEFT];
 		vid_player.video_x_offset[EYE_RIGHT] = vid_player.video_x_offset[EYE_LEFT];

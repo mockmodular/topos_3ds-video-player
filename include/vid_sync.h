@@ -13,17 +13,27 @@ uint8_t Vid_texture_depth(uint8_t eye);
 // Timeout only covers missed signals and changes to available memory.
 #define VID_RAW_SPACE_TIMEOUT_US 20000ULL
 bool Vid_audio_low(void);
-/** Recompute audio_current_pos from the speaker queue now (cheap, lock-free).
- *  Returns false if there is no audio in the speaker queue: the clock stands still
- *  (no audio track, or the audio ended before the video) and must not steer the video. */
-bool Vid_refresh_audio_current_pos(void);
-/** How long (ms) to wait before flipping to the next frame when playback (re)starts now. */
-double Vid_get_first_flip_delay(Vid_eye eye_index);
-double Vid_video_delay(Vid_eye eye_index);
-/** Queue a control message (abort request / abort reply) that must not be lost.
- *  A full queue is retried (each try already waits QUEUE_OP_TIMEOUT_US) instead of
- *  giving up; other errors (queue deleted) are returned so the caller does not wait
- *  for a reply to a message that was never sent. */
-uint32_t Vid_queue_add_control(Queue_data* queue, uint32_t event_id, Queue_option option);
+void Vid_frames_init(void);
+uint32_t Vid_frame_generation(void);
+uint8_t Vid_frame_read_slot(uint8_t eye);
+uint8_t Vid_frame_write_slot(uint8_t eye);
+void Vid_publish_frame(uint8_t slot, uint8_t eye, double pts, bool stereo);
+double Vid_front_pts(uint8_t eye);
+void Vid_set_preview_pending(bool pending);
+bool Vid_preview_pending(void);
+
+void Vid_clock_init(void);
+void Vid_clock_reset(double position);
+uint32_t Vid_clock_enqueue(const uint8_t *pcm, uint32_t bytes, double end);
+bool Vid_clock_sample(double *position);
+typedef struct { double position, duration, progress; } VidTimeline;
+VidTimeline Vid_timeline(void);
+void Vid_timeline_open(double duration);
+void Vid_timeline_update(bool ended);
+void Vid_timeline_video(uint8_t eye, double position);
+void Vid_timeline_progress(double percent);
+double Vid_get_first_flip_delay(Vid_eye eye);
+double Vid_next_flip(double now, double previous, double frame, double delay);
+double Vid_schedule_frame(Vid_eye eye, double now);
 
 #endif //!defined(DEF_VID_SYNC_HPP)

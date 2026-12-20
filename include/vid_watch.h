@@ -3,7 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "vid_state.h"
+#include "vid_picture.h"
 
 /*
  * What has been watched of each film, and the colour it had there.

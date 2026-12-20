@@ -1,3 +1,5 @@
+#include "vid_pipeline.h"
+#include "vid_sync.h"
 #include "vid_seek_engine.h"
 #include "vid_seekbar.h"
 #include "vid_state.h"
@@ -32,13 +34,14 @@ void VidSeekEngine_reset(void)
 
 static bool playable(void)
 {
-    return vid_player.media_duration > 0 && !vid_player.playback_not_started &&
+    return Vid_timeline().duration > 0 && !vid_player.playback_not_started &&
            vid_player.state != PLAYER_STATE_IDLE && vid_player.state != PLAYER_STATE_PREPARE_PLAYING;
 }
 
 static double clamp_time(double ms)
 {
-    return ms < 0 ? 0 : ms > vid_player.media_duration ? vid_player.media_duration : ms;
+    double duration = Vid_timeline().duration;
+    return ms < 0 ? 0 : ms > duration ? duration : ms;
 }
 
 static bool busy(void)
@@ -50,7 +53,7 @@ static void post_locked(void)
 {
     if(!request.pending || request.posted || !playable() || vid_player.state == PLAYER_STATE_PREPARE_SEEKING)
         return;
-    if(Util_queue_add(&vid_player.decode_thread_command_queue, DECODE_THREAD_SEEK_REQUEST,
+    if(Util_queue_add(Vid_channel(VID_CONTROL), DECODE_THREAD_SEEK_REQUEST,
         NULL, 0, QUEUE_OPTION_SEND_TO_FRONT | QUEUE_OPTION_DO_NOT_ADD_IF_EXIST) == DEF_SUCCESS)
         request.posted = true;
 }
@@ -160,7 +163,7 @@ static void step(int direction)
             bool use_target = request.pending || busy() ||
                 (vid_player.state == PLAYER_STATE_BUFFERING &&
                  (vid_player.sub_state & PLAYER_SUB_STATE_POST_SEEK_BUFFERING));
-            request.preview = use_target ? request.target : vid_player.media_current_pos;
+            request.preview = use_target ? request.target : Vid_timeline().position;
         }
         request.preview = clamp_time(request.preview + delta);
         request.direction = direction;
@@ -174,7 +177,7 @@ static void step(int direction)
 
 void VidSeekEngine_on_bar_drag(int16_t x)
 {
-    preview(PREVIEW_TOUCH, VidSeekBar_touch_x_to_pos(x, vid_player.media_duration));
+    preview(PREVIEW_TOUCH, VidSeekBar_touch_x_to_pos(x, Vid_timeline().duration));
 }
 
 void VidSeekEngine_on_bar_commit(void) { commit(PREVIEW_TOUCH); }
@@ -188,11 +191,12 @@ VidSeekEngineView VidSeekEngine_get_view(void)
 {
     VidSeekEngineView view;
     LightLock_Lock(&lock);
-    view.duration_ms = vid_player.media_duration;
+    VidTimeline time = Vid_timeline();
+    view.duration_ms = time.duration;
     view.is_seeking = busy() || request.pending;
     view.is_drag_active = request.selected || request.kind != PREVIEW_NONE;
     view.display_pos_ms = view.is_drag_active ? request.preview :
-                          view.is_seeking ? request.target : vid_player.media_current_pos;
+                          view.is_seeking ? request.target : time.position;
     LightLock_Unlock(&lock);
     return view;
 }

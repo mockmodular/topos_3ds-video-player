@@ -52,7 +52,19 @@ static struct {
  double video_buffer_pts[4][2];
  bool convert_frame_in_flight,thread_run;
  Queue_data decode_thread_command_queue,decode_video_thread_command_queue;
-} vid_player;
+} vid_player, frames;
+#define Vid_pipeline_running() vid_player.thread_run
+enum { VID_CONTROL, VID_VIDEO, EYE_RIGHT=1 };
+#define Vid_channel(c) ((c)==VID_CONTROL? &vid_player.decode_thread_command_queue : &vid_player.decode_video_thread_command_queue)
+#define DEF_UTIL_S_TO_MS_D(x) (1000.0*(x))
+#define DEF_AV_SYNC_MS 12.0
+#define DEF_VID_MAIN_LOOP_PERIOD_MS (1000.0/60.0)
+static double current_ms,end_ms,video_ms[2];
+static struct { double position; } timeline;
+#define EYE_LEFT 0
+static unsigned reject;
+static unsigned mock_pcm(const uint8_t *p, unsigned bytes) {assert(p && bytes);return reject;}
+
 static unsigned speaker_bytes,sw_count,hw,space,urgent,waits;
 #define Util_speaker_get_available_buffer_size(s) speaker_bytes
 #define Util_decoder_video_get_available_raw_image_num(i,s) sw_count
@@ -68,16 +80,21 @@ for src, names in [
     ("system/util/util", ["__wrap_free", "__wrap__free_r"]),
     ("system/util/speaker", ["Util_speaker_add_buffer"]),
     ("system/util/decoder_demux", ["DecoderDemux_audio_stream_num", "DecoderDemux_select_audio"]),
-    ("vid_sync", ["Vid_reset_texture_queue", "Vid_commit_texture_draw", "Vid_texture_depth", "Vid_audio_low"]),
+    ("vid_frames", ["Vid_reset_texture_queue", "Vid_commit_texture_draw", "Vid_texture_depth", "Vid_publish_frame", "Vid_frame_read_slot", "Vid_frame_write_slot", "Vid_front_pts"]),
+    ("vid_clock", ["Vid_audio_low", "Vid_clock_reset", "Vid_clock_enqueue", "refresh_locked", "Vid_clock_sample"]),
+    ("vid_sync", ["Vid_next_flip"]),
     ("vid_decode", ["vid_decode_has_pending_video", "vid_decode_wait_for_capacity"]),
     ("vid_worker", ["vid_raw_released", "vid_video_wait_for_space"]),
 ]:
     if src.endswith("/speaker"):
         code += "#define free reclaim\n"
+    if src == "vid_clock":
+        code += "#define Util_speaker_add_buffer(s,p,n) mock_pcm(p,n)\n"
     for name in names:
         code += function("source/" + src + ".c", name)
 
 code += r'''
+#undef Util_speaker_add_buffer
 int main(void){
  __wrap_free(NULL);__wrap__free_r(NULL,NULL);assert(!locks && !frees);
  __wrap_free(malloc(4));assert(locks==1);
@@ -109,33 +126,33 @@ int main(void){
  for(unsigned i=0;i<4;i++){
   uint8_t next=(i+1)%4, released[2]={next,next}, image[2]={i,i};
   for(int eye=0;eye<2;eye++){
-   vid_player.next_draw_index[eye]=i;
-   vid_player.next_store_index[eye]=next;
-   vid_player.video_buffer_pts[i][eye]=345;
+   frames.next_draw_index[eye]=i;
+   frames.next_store_index[eye]=next;
+   frames.video_buffer_pts[i][eye]=345;
   }
-  unsigned old=vid_player.texture_generation;
+  unsigned old=frames.texture_generation;
   Vid_reset_texture_queue(true);
-  vid_player.seek_first_frame_pending=true;
+  frames.seek_first_frame_pending=true;
   assert(!Vid_commit_texture_draw(old,released,image));
   for(int eye=0;eye<2;eye++){
-   assert(!Vid_texture_depth(eye) && image[eye]==(i+3)%4 && vid_player.video_buffer_pts[i][eye]==-1);
-   vid_player.next_store_index[eye]=next;
+   assert(!Vid_texture_depth(eye) && image[eye]==(i+3)%4 && frames.video_buffer_pts[i][eye]==-1);
+   frames.next_store_index[eye]=next;
   }
   assert(!Vid_commit_texture_draw(old,released,image));
-  assert(vid_player.seek_first_frame_pending && Vid_texture_depth(0)==1);
-  assert(Vid_commit_texture_draw(vid_player.texture_generation,released,image));
-  assert(!vid_player.seek_first_frame_pending && !Vid_texture_depth(0) && !Vid_texture_depth(1));
-  old=vid_player.texture_generation;
+  assert(frames.seek_first_frame_pending && Vid_texture_depth(0)==1);
+  assert(Vid_commit_texture_draw(frames.texture_generation,released,image));
+  assert(!frames.seek_first_frame_pending && !Vid_texture_depth(0) && !Vid_texture_depth(1));
+  old=frames.texture_generation;
   Vid_reset_texture_queue(false);
   assert(!Vid_commit_texture_draw(old,released,image) && !Vid_texture_depth(0) && image[0]==3);
  }
  puts("PASS: delayed draw after seek/close, both eyes, wraparound and paused preview");
  vid_player.num_of_video_tracks=1;
  for(int i=0;i<4;i++)for(int j=0;j<4;j++){
-  vid_player.next_draw_index[0]=i;vid_player.next_store_index[0]=(i+j)%4;
+  frames.next_draw_index[0]=i;frames.next_store_index[0]=(i+j)%4;
   assert(Vid_texture_depth(0)==j && vid_decode_has_pending_video()==(j!=0));
  }
- vid_player.next_draw_index[0]=vid_player.next_store_index[0]=0;
+ frames.next_draw_index[0]=frames.next_store_index[0]=0;
  sw_count=1;assert(vid_decode_has_pending_video());vid_player.sub_state=1;
  assert(!vid_decode_has_pending_video());hw=1;assert(vid_decode_has_pending_video());
  hw=0;vid_player.convert_frame_in_flight=true;assert(vid_decode_has_pending_video());
@@ -145,6 +162,25 @@ int main(void){
  vid_player.audio_info[0].ch=1;speaker_bytes=48000;assert(Vid_audio_low());speaker_bytes++;assert(!Vid_audio_low());
  puts("PASS: wraparound, raw/in-flight/texture visibility and 500 ms audio threshold");
 
+ Vid_reset_texture_queue(false);
+ Vid_publish_frame(0,0,34.5,true);
+ assert(Vid_front_pts(0)==34.5 && Vid_front_pts(1)==34.5);
+ Vid_reset_texture_queue(true);
+ assert(Vid_front_pts(0)==-1 && Vid_front_pts(1)==-1);
+ double position;
+ uint8_t data=0;
+ Vid_clock_reset(250);
+ speaker_bytes=0; assert(!Vid_clock_sample(&position) && position==250);
+ speaker_bytes=48000; assert(!Vid_clock_enqueue(&data,48000,750));
+ assert(Vid_clock_sample(&position) && position==250);
+ reject=1;assert(Vid_clock_enqueue(&data,48000,1250));
+ assert(Vid_clock_sample(&position) && position==250);
+ assert(Vid_next_flip(100,100,40,12)==140);
+ assert(Vid_next_flip(100,100,40,-13)>156);
+ assert(Vid_next_flip(100,100,40,13)<124);
+ assert(Vid_next_flip(140,100,40,13)==140);
+ assert(Vid_next_flip(1000,100,40,0)==1040);
+ puts("PASS: stereo PTS publication, clock reset and rejected PCM, sync deadband and drift");
  assert(!vid_decode_wait_for_capacity(0,100) && vid_decode_wait_for_capacity(1,100));
  vid_player.state=PLAYER_STATE_SEEKING;
  assert(!vid_decode_wait_for_capacity(1,100) && vid_decode_wait_for_capacity(2,100));

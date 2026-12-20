@@ -104,7 +104,6 @@ void Menu_init(void)
 
 #ifdef DEF_VID_ENABLE
 	Vid_init(true);
-	Vid_resume();
 #endif
 
 	DEF_LOG_STRING("Initialized.");
@@ -114,6 +113,8 @@ void Menu_exit(void)
 {
 	DEF_LOG_STRING("Exiting...");
 	bool draw = !aptShouldClose();
+	// Remove the producer before tearing down the player command queues.
+	Util_hid_remove_callback(Menu_hid_callback);
 
 #ifdef DEF_VID_ENABLE
 	if(Vid_query_init_flag())

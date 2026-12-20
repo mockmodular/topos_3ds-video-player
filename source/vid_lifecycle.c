@@ -1,3 +1,4 @@
+#include "vid_pipeline.h"
 //Includes.
 #include "video_player.h"
 extern void memcpy_asm(uint8_t*, uint8_t*, uint32_t);
@@ -33,7 +34,6 @@ extern void memcpy_asm(uint8_t*, uint8_t*, uint32_t);
 #include "system/util/speaker.h"
 #include "system/util/watch.h"
 #include "system/util/sync.h"
-
 
 //Prototypes.
 uint8_t Vid_get_default_num_of_threads(void)
@@ -104,7 +104,6 @@ void Vid_resume(void)
 	/* 与 Sem `is_bottom_lcd_on` 一致：每次进入可播放/可交互运行态时默认点亮底屏（逻辑亮 + 主循环同步背光） */
 	Vid_exit_full_screen();
 
-	vid_player.thread_suspend = false;
 	vid_player.main_run = true;
 	//Reset key state on scene change.
 	Util_hid_reset_key_state(HID_KEY_BIT_ALL);
@@ -138,7 +137,9 @@ void Vid_init(bool draw)
 		vid_player.init_thread = threadCreate(Vid_init_thread, NULL, DEF_THREAD_STACKSIZE, DEF_THREAD_PRIORITY_NORMAL, 1, false);
 	}
 
-	while(!vid_player.inited)
+	if(!vid_player.init_thread)
+		Vid_init_thread(NULL);
+	while(vid_player.init_thread && threadJoin(vid_player.init_thread, 0) != 0)
 	{
 		if(draw)
 			Vid_draw_init_exit_message();
@@ -146,10 +147,18 @@ void Vid_init(bool draw)
 			Util_sleep(20000);
 	}
 
-	DEF_LOG_RESULT_SMART(result, threadJoin(vid_player.init_thread, DEF_THREAD_WAIT_TIME), (result == DEF_SUCCESS), result);
-	threadFree(vid_player.init_thread);
+	if(vid_player.init_thread)
+		threadFree(vid_player.init_thread);
 
 	Util_str_clear(&vid_player.status);
+	if(!vid_player.inited)
+	{
+		Vid_exit_thread(NULL);
+		Vid_panel_exit();
+		Util_watch_remove(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.status.sequential_id);
+		Util_str_free(&vid_player.status);
+		return;
+	}
 	Vid_resume();
 
 	DEF_LOG_STRING("Initialized.");
@@ -158,11 +167,12 @@ void Vid_init(bool draw)
 void Vid_exit(bool draw)
 {
 	DEF_LOG_STRING("Exiting...");
-	uint32_t result = DEF_ERR_OTHER;
 
 	vid_player.exit_thread = threadCreate(Vid_exit_thread, NULL, DEF_THREAD_STACKSIZE, DEF_THREAD_PRIORITY_NORMAL, 1, false);
 
-	while(vid_player.inited)
+	if(!vid_player.exit_thread)
+		Vid_exit_thread(NULL);
+	while(vid_player.exit_thread && threadJoin(vid_player.exit_thread, 0) != 0)
 	{
 		if(draw)
 			Vid_draw_init_exit_message();
@@ -170,8 +180,8 @@ void Vid_exit(bool draw)
 			Util_sleep(20000);
 	}
 
-	DEF_LOG_RESULT_SMART(result, threadJoin(vid_player.exit_thread, DEF_THREAD_WAIT_TIME), (result == DEF_SUCCESS), result);
-	threadFree(vid_player.exit_thread);
+	if(vid_player.exit_thread)
+		threadFree(vid_player.exit_thread);
 
 	Util_watch_remove(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.status.sequential_id);
 	Util_str_free(&vid_player.status);
@@ -190,21 +200,11 @@ static void Vid_init_variable(void)
 {
 	Vid_init_settings();
 	vid_player.num_of_threads = Vid_get_default_num_of_threads();
-	Vid_init_debug_view_data();
 	Vid_init_player_data();
 	Vid_init_media_data();
 	Vid_init_video_data();
 	Vid_init_audio_data();
 	Vid_init_ui_data();
-}
-
-
-void Vid_init_debug_view_data(void)
-{
-	vid_player.previous_ts = 0;
-
-	for(uint8_t i = 0; i < DEBUG_GRAPH_TEMP_ELEMENTS; i++)
-		vid_player.frame_list[i] = NULL;
 }
 
 static void Vid_init_player_data(void)
@@ -221,13 +221,12 @@ void Vid_init_media_data(void)
 {
 	VidSeekEngine_reset();
 	vid_player.is_eof = false;
-	vid_player.media_duration = 0;
-	vid_player.media_current_pos = 0;
+	Vid_timeline_open(0);
 	vid_player.seek_demux_target_ms = 0;
 	vid_player.seek_demux_pos_ms = 0;
 	vid_player.seek_retry_count = 0;
 	vid_player.seek_video_progress = 0;
-	__atomic_store_n(&vid_player.seek_first_frame_pending, false, __ATOMIC_RELEASE);
+	Vid_set_preview_pending(false);
 }
 
 void Vid_init_video_data(void)
@@ -235,7 +234,6 @@ void Vid_init_video_data(void)
 	u64 current_ts = osGetTime();
 
 	vid_player.num_of_video_tracks = 0;
-	vid_player.buffer_progress = 0;
 	vid_player.is_sbs_3d = false;
 	Vid_reset_texture_queue(false);
 
@@ -246,7 +244,6 @@ void Vid_init_video_data(void)
 		vid_player.video_x_offset[i] = 0;
 		vid_player.video_y_offset[i] = 15;
 		vid_player.video_zoom[i] = 1;
-		vid_player.video_current_pos[i] = 0;
 		vid_player.video_info[i].width = 0;
 		vid_player.video_info[i].height = 0;
 		vid_player.video_info[i].codec_width = 0;
@@ -279,8 +276,6 @@ void Vid_init_audio_data(void)
 {
 	vid_player.num_of_audio_tracks = 0;
 	vid_player.active_audio_track = 0;
-	vid_player.audio_current_pos = 0;
-	vid_player.last_decoded_audio_pos = 0;
 
 	for(uint8_t i = 0; i < DEF_DECODER_MAX_AUDIO_TRACKS; i++)
 	{
@@ -298,13 +293,10 @@ void Vid_init_audio_data(void)
 	}
 }
 
-
 static void Vid_init_ui_data(void)
 {
 	Vid_panel_init();
 }
-
-
 
 void Vid_init_thread(void* arg)
 {
@@ -315,20 +307,16 @@ void Vid_init_thread(void* arg)
 
 	Sem_get_state(&state);
 
-	LightLock_Init(&vid_player.texture_index_lock);
+	Vid_frames_init();
+	Vid_clock_init();
 	Vid_init_variable();
 	Vid_exit_full_screen();
 
 	DEF_LOG_RESULT_SMART(result, Util_sync_create(&vid_player.texture_init_free_lock, SYNC_TYPE_NON_RECURSIVE_MUTEX), (result == DEF_SUCCESS), result);
-	DEF_LOG_RESULT_SMART(result, Util_sync_create(&vid_player.delay_update_lock, SYNC_TYPE_NON_RECURSIVE_MUTEX), (result == DEF_SUCCESS), result);
 	DEF_LOG_RESULT_SMART(result, Vid_cmd_init(), (result == DEF_SUCCESS), result);
-
 
 	Util_watch_add(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.state, sizeof(vid_player.state));
 	Util_watch_add(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.user_playback_paused, sizeof(vid_player.user_playback_paused));
-
-
-	Util_watch_add(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.buffer_progress, sizeof(vid_player.buffer_progress));
 
 
 	for(uint32_t i = 0; i < EYE_MAX; i++)
@@ -337,13 +325,6 @@ void Vid_init_thread(void* arg)
 		Util_watch_add(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.video_y_offset[i], sizeof(vid_player.video_y_offset[i]));
 		Util_watch_add(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.video_zoom[i], sizeof(vid_player.video_zoom[i]));
 	}
-
-	DEF_LOG_RESULT_SMART(result, Util_queue_create(&vid_player.decode_thread_command_queue, 200), (result == DEF_SUCCESS), result);
-	DEF_LOG_RESULT_SMART(result, Util_queue_create(&vid_player.decode_thread_notification_queue, 100), (result == DEF_SUCCESS), result);
-	DEF_LOG_RESULT_SMART(result, Util_queue_create(&vid_player.read_packet_thread_command_queue, 200), (result == DEF_SUCCESS), result);
-	DEF_LOG_RESULT_SMART(result, Util_queue_create(&vid_player.decode_video_thread_command_queue, 200), (result == DEF_SUCCESS), result);
-	DEF_LOG_RESULT_SMART(result, Util_queue_create(&vid_player.convert_thread_command_queue, 200), (result == DEF_SUCCESS), result);
-	DEF_LOG_RESULT_SMART(result, Util_queue_create(&vid_player.audio_decode_thread_command_queue, 200), (result == DEF_SUCCESS), result);
 
 	DEF_LOG_RESULT_SMART(result, Vid_load_settings(), (result == DEF_SUCCESS), result);
 	VidSub_init(Vid_settings_read().subtitles);
@@ -356,54 +337,22 @@ void Vid_init_thread(void* arg)
 	Vid_exit_full_screen();
 	Sem_reset_bottom_lcd_idle_timer();
 
-	LightEvent_Init(&vid_player.convert_wakeup_event, RESET_ONESHOT);
-	vid_player.thread_run = true;
-	vid_player.thread_suspend = true;
-	vid_player.decode_thread = threadCreate(Vid_decode_thread, NULL, DEF_THREAD_STACKSIZE, DEF_THREAD_PRIORITY_REALTIME, 0, false);
-	vid_player.decode_video_thread = threadCreate(Vid_decode_video_thread, NULL, 1024 * 1024, DEF_THREAD_PRIORITY_NORMAL, 1, false);
-	vid_player.convert_thread = threadCreate(Vid_convert_thread, NULL, DEF_THREAD_STACKSIZE, DEF_THREAD_PRIORITY_HIGH, 0, false);
-	vid_player.read_packet_thread = threadCreate(Vid_read_packet_thread, NULL, DEF_THREAD_STACKSIZE, DEF_THREAD_PRIORITY_REALTIME, 0, false);
-	vid_player.audio_decode_thread = threadCreate(Vid_audio_decode_thread, NULL, DEF_THREAD_STACKSIZE, DEF_THREAD_PRIORITY_HIGH, 0, false);
-
-	vid_player.inited = true;
-
+	vid_player.inited = Vid_pipeline_start();
 	DEF_LOG_STRING("Thread exit.");
-	threadExit(0);
 }
 
 void Vid_exit_thread(void* arg)
 {
 	(void)arg;
 	DEF_LOG_STRING("Thread started.");
-	uint32_t result = DEF_ERR_OTHER;
-
 	vid_player.inited = false;
-	vid_player.thread_suspend = false;
 
-	//Must not be lost: every thread waits for it before exiting.
-	DEF_LOG_RESULT_SMART(result, Vid_queue_add_control(&vid_player.decode_thread_command_queue, DECODE_THREAD_SHUTDOWN_REQUEST,
-	QUEUE_OPTION_SEND_TO_FRONT), (result == DEF_SUCCESS), result);
-
-	//Exit full-screen to avoid bottom LCD blackout.
 	Vid_exit_full_screen();
-
-	DEF_LOG_RESULT_SMART(result, threadJoin(vid_player.decode_thread, DEF_THREAD_WAIT_TIME), (result == DEF_SUCCESS), result);
-	DEF_LOG_RESULT_SMART(result, threadJoin(vid_player.decode_video_thread, DEF_THREAD_WAIT_TIME), (result == DEF_SUCCESS), result);
-	DEF_LOG_RESULT_SMART(result, threadJoin(vid_player.convert_thread, DEF_THREAD_WAIT_TIME), (result == DEF_SUCCESS), result);
-	DEF_LOG_RESULT_SMART(result, threadJoin(vid_player.read_packet_thread, DEF_THREAD_WAIT_TIME), (result == DEF_SUCCESS), result);
-	DEF_LOG_RESULT_SMART(result, threadJoin(vid_player.audio_decode_thread, DEF_THREAD_WAIT_TIME), (result == DEF_SUCCESS), result);
-
-	threadFree(vid_player.decode_thread);
-	threadFree(vid_player.decode_video_thread);
-	threadFree(vid_player.convert_thread);
-	threadFree(vid_player.read_packet_thread);
-	threadFree(vid_player.audio_decode_thread);
-
+	if(vid_player.main_run)
+		Vid_pipeline_shutdown();
+	vid_player.main_run = false;
 	Util_watch_remove(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.state);
 	Util_watch_remove(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.user_playback_paused);
-
-
-	Util_watch_remove(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.buffer_progress);
 
 
 	for(uint32_t i = 0; i < EYE_MAX; i++)
@@ -413,21 +362,12 @@ void Vid_exit_thread(void* arg)
 		Util_watch_remove(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.video_zoom[i]);
 	}
 
-	Util_queue_delete(&vid_player.decode_thread_command_queue);
-	Util_queue_delete(&vid_player.decode_thread_notification_queue);
-	Util_queue_delete(&vid_player.read_packet_thread_command_queue);
-	Util_queue_delete(&vid_player.decode_video_thread_command_queue);
-	Util_queue_delete(&vid_player.convert_thread_command_queue);
-	Util_queue_delete(&vid_player.audio_decode_thread_command_queue);
-
 	Player_control_exit();
 	Util_sync_destroy(&vid_player.texture_init_free_lock);
-	Util_sync_destroy(&vid_player.delay_update_lock);
 
 	Vid_cmd_destroy();
 
 	vid_player.inited = false;
 
 	DEF_LOG_STRING("Thread exit.");
-	threadExit(0);
 }

@@ -42,6 +42,9 @@ enum { READ_PACKET_THREAD_FINISHED_READING_NOTIFICATION=10,
 static struct { int state, num_of_video_tracks; bool thread_run, thread_suspend;
  int read_packet_thread_command_queue, decode_thread_notification_queue;
  double seek_demux_pos_ms; } vid_player;
+#define Vid_pipeline_running() vid_player.thread_run
+enum {VID_READER, VID_NOTICES};
+#define Vid_channel(c) ((c)==VID_READER? &vid_player.read_packet_thread_command_queue : &vid_player.decode_thread_notification_queue)
 static unsigned packets, reads, requests, notifications[20], queue_gets, sleeps;
 static unsigned stop_after, eof_after;
 static bool fail_seek, fail_read;

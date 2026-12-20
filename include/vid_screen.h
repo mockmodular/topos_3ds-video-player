@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "vid_state.h"
+#include "vid_picture.h"
 
 /** 显示用宽高：先取 Media_v_info.width/height（零则用 codec_*），再乘 SAR（sar_width/sar_height 为对 coded 尺寸的乘子）。
  *  用于 2D/3D 自动判定、tex 过滤、像素完美、上屏 fit，与软/硬解裁切后的绘制比例一致。 */

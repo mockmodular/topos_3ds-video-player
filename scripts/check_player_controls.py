@@ -17,7 +17,7 @@ typedef int LightLock;
 #define LightLock_Lock(p) assert(!(*(p))++)
 #define LightLock_Unlock(p) assert(!(--(*(p))))
 #define Draw_set_refresh_needed(b) ((void)0)
-#define LightEvent_Signal(p) (++signals)
+#define Vid_wake_converter() (++signals)
 #define Util_speaker_pause(s) (++pauses)
 #define Util_speaker_resume(s) (++resumes)
 enum { PLAYER_STATE_IDLE, PLAYER_STATE_PREPARE_PLAYING, PLAYER_STATE_PLAYING,
@@ -28,6 +28,8 @@ typedef struct { double seek_duration; } Prefs;
 #define Vid_settings_read() ((Prefs){10})
 static struct { int state, sub_state; double media_duration,media_current_pos;
  bool playback_not_started,user_playback_paused; } vid_player;
+typedef struct { double position, duration; } VidTimeline;
+#define Vid_timeline() ((VidTimeline){vid_player.media_current_pos, vid_player.media_duration})
 static int signals, pauses, resumes, posts, full;
 static uint64_t now=1000;
 #define osGetTime() now

@@ -1,3 +1,4 @@
+#include "vid_pipeline.h"
 //Includes.
 #include "video_player.h"
 #include "vid_state.h"
@@ -51,11 +52,11 @@ void Vid_main(void)
 		back_color = DEF_DRAW_BLACK;
 
 	// Validate this snapshot again after waiting for the previous GPU draw.
-	uint32_t generation = __atomic_load_n(&vid_player.texture_generation, __ATOMIC_ACQUIRE);
+	uint32_t generation = Vid_frame_generation();
 	//Assign previous frame index first.
 	for(uint32_t i = 0; i < EYE_MAX; i++)
 	{
-		uint8_t draw = __atomic_load_n(&vid_player.next_draw_index[i], __ATOMIC_RELAXED);
+		uint8_t draw = Vid_frame_read_slot(i);
 		released_draw_index[i] = draw;
 		image_index[i] = draw ? (uint8_t)(draw - 1) : (VIDEO_BUFFERS - 1);
 	}
@@ -86,26 +87,6 @@ void Vid_main(void)
 					if(!is_at_least_1_buffer_empty//We have all buffers, we can continue.
 					|| is_at_least_1_buffer_full)//At least 1 buffer is full, we must continue or we'll stall.
 					{
-						double next_ts = 0;
-						double video_delay = 0;
-
-						if(vid_player.num_of_audio_tracks > 0)
-						{
-							Util_sync_lock(&vid_player.delay_update_lock, UINT64_MAX);
-							//No queued audio (e.g. the audio track is shorter): the clock stands still, don't follow it.
-							if(Vid_refresh_audio_current_pos())
-								video_delay = Vid_video_delay(i);
-							Util_sync_unlock(&vid_player.delay_update_lock);
-						}
-						else
-							video_delay = 0;
-
-						/* next_frame_update_time ≤ current_ts：本圈按计划翻帧。再调「下次翻帧计划」：
-						 * video_delay = audio−画面时间线（ms）。画面前置音频 >12ms → 计划延后 1 主循环；
-						 * 画面落后音频 >12ms → 计划提前 1 主循环。
-						 * video_delay 比较的是「本次要翻上屏的帧」的 PTS 与「该帧真正上屏时（下一次刷新）」
-						 * 的音频时钟，见 Vid_video_delay；同步时为 0。 */
-
 						// Update buffer index.
 						image_index[i] = released_draw_index[i];
 
@@ -128,43 +109,7 @@ void Vid_main(void)
 						&& Vid_has_video(vid_player.num_of_video_tracks, vid_player.video_frametime))
 							VidSeekEngine_mark_playback_started();
 
-						{
-						double ft = vid_player.video_frametime[i];
-						double scheduled_next = 0;
-
-						if(vid_player.num_of_audio_tracks > 0 && ft > 0.0)
-						{
-							next_ts = (vid_player.next_frame_update_time[i] + ft);
-
-							if(current_ts >= (next_ts + (ft * 18)))
-								scheduled_next = (double)current_ts + ft;
-							else
-								scheduled_next = next_ts;
-						}
-						else
-						{
-							next_ts = (vid_player.next_frame_update_time[i] + vid_player.video_frametime[i]);
-
-							if(current_ts >= (next_ts + (vid_player.video_frametime[i] * 18)))
-								scheduled_next = (double)current_ts + vid_player.video_frametime[i];
-							else
-								scheduled_next = next_ts;
-						}
-
-						if(vid_player.num_of_audio_tracks > 0 && ft > 0.0)
-						{
-							if(video_delay < -DEF_AV_SYNC_MS)
-								scheduled_next += DEF_VID_MAIN_LOOP_PERIOD_MS;
-							else if(video_delay > DEF_AV_SYNC_MS)
-							{
-								scheduled_next -= DEF_VID_MAIN_LOOP_PERIOD_MS;
-								if(scheduled_next < (double)current_ts)
-									scheduled_next = (double)current_ts;
-							}
-						}
-
-						vid_player.next_frame_update_time[i] = scheduled_next;
-						}
+						vid_player.next_frame_update_time[i] = Vid_schedule_frame(i, (double)current_ts);
 
 						if((vid_player.is_sbs_3d || vid_player.num_of_video_tracks == 1) && i == EYE_LEFT)
 							vid_player.next_frame_update_time[EYE_RIGHT] = vid_player.next_frame_update_time[EYE_LEFT];
@@ -195,12 +140,12 @@ void Vid_main(void)
 
 		/* Seek while paused: show the frame at the new position once and stay paused. It was going to
 		 * be the first frame after resuming; now the one after it is. */
-		if(vid_player.state == PLAYER_STATE_PAUSE && __atomic_load_n(&vid_player.seek_first_frame_pending, __ATOMIC_ACQUIRE)
+		if(vid_player.state == PLAYER_STATE_PAUSE && Vid_preview_pending()
 		&& vid_player.num_of_video_tracks == 1 && Vid_texture_depth(EYE_LEFT) > 0)
 		{
 			for(uint32_t i = 0; i < EYE_MAX; i++)//One track: both eyes use the same slot.
 			{
-				image_index[i] = __atomic_load_n(&vid_player.next_draw_index[EYE_LEFT], __ATOMIC_RELAXED);
+				image_index[i] = Vid_frame_read_slot(EYE_LEFT);
 				released_draw_index[i] = ((image_index[i] + 1) < VIDEO_BUFFERS) ? (image_index[i] + 1) : 0;
 			}
 			//The delay computed above was for the frame shown just now.
@@ -303,7 +248,7 @@ void Vid_main(void)
 		/* FrameBegin waits for the previous GPU draw before its old slots
 		 * become writable. Publish both eyes before waking conversion. */
 		if(Vid_commit_texture_draw(generation, released_draw_index, image_index))
-			LightEvent_Signal(&vid_player.convert_wakeup_event);
+			Vid_wake_converter();
 
 		if(config.is_top_lcd_on)
 		{
@@ -317,8 +262,8 @@ void Vid_main(void)
 
 			bool draw_subtitle = (!skin_on || Vid_skin_film_visible()) && Player_view()->settings.subtitles.enabled && vid_player.num_of_video_tracks &&
 				(vid_player.state == PLAYER_STATE_PLAYING || vid_player.state == PLAYER_STATE_PAUSE ||
-				 vid_player.state == PLAYER_STATE_BUFFERING) && isfinite(vid_player.media_current_pos) &&
-				Vid_panel_prepare_subtitle((int64_t)vid_player.media_current_pos);
+				 vid_player.state == PLAYER_STATE_BUFFERING) && isfinite(Player_view()->media_current_pos) &&
+				Vid_panel_prepare_subtitle((int64_t)Player_view()->media_current_pos);
 
 			const bool is_idle = vid_player.state == PLAYER_STATE_IDLE;
 			/* The skins show the time on the bottom screen; classic leaves the film alone. */

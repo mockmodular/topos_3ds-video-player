@@ -14,6 +14,7 @@
 #include "system/util/thread_types.h"
 #include "system/util/util.h"
 #include "vid_player.h"
+#include "vid_picture.h"
 
 //Defines.
 #define VIDEO_BUFFERS								(uint8_t)(4)
@@ -58,8 +59,6 @@
 
 #define RAM_TO_KEEP_BASE							(uint32_t)(1000 * 1000 * 6)
 
-//#define NUM_OF_THREADS_MIN							(uint8_t)(1)
-//#define NUM_OF_THREADS_MAX							(uint8_t)(8)
 /* O3DS uses 3 slice-decoding threads, the same as N3DS fake-O3DS mode, which is the measured design
  * (MPEG-2 800x240 SBS 24fps). MPEG-2 slice threading creates thread_count - 1 FFmpeg workers; the
  * caller (Vid_decode_video_thread) is on C1, and the O3DS worker rotation starts at C1, so the layout is
@@ -69,16 +68,8 @@
 #define NUM_OF_THREADS_MIN							NUM_OF_THREADS_O3DS
 #define NUM_OF_THREADS_MAX							NUM_OF_THREADS_N3DS
 
-/* Dav1d / frame-worker: registered decode job handles (see frame_worker_thread_* in vid_worker.c). */
-#define DEBUG_GRAPH_TEMP_ELEMENTS					(uint16_t)(32)
 
 #define QUEUE_OP_TIMEOUT_US							(uint64_t)(DEF_UTIL_MS_TO_US(100))
-
-#define TOP_SCREEN_WIDTH							(uint16_t)(400)
-#define TOP_SCREEN_HEIGHT							(uint16_t)(240)
-/** 上屏 `Vid_fit_to_screen` 用定数；底屏亮/息见 `Sem_config.is_bottom_lcd_on`。 */
-#define VID_PLAYER_TOP_FIT_W						TOP_SCREEN_WIDTH
-#define VID_PLAYER_TOP_FIT_H						TOP_SCREEN_HEIGHT
 
 /* Compressed packets (audio/video combined), not decoded frames. */
 #define VID_PACKET_LOW_WATER_MARK  64u
@@ -185,22 +176,6 @@ typedef enum
 	SCREEN_POS_MAX,
 } Vid_screen_pos;
 
-typedef enum
-{
-	EYE_LEFT,
-	EYE_RIGHT,
-
-	EYE_MAX,
-} Vid_eye;
-
-typedef struct
-{
-	uint32_t image_width;
-	uint32_t image_height;
-	uint16_t num_of_images;
-	Draw_image_data* images;
-} Large_image;
-
 typedef struct
 {
 	char name[MAX_FILE_NAME_LENGTH];
@@ -228,8 +203,6 @@ typedef struct
 	//Global.
 	bool inited;
 	bool main_run;
-	bool thread_run;
-	bool thread_suspend;
 	Str_data status;
 
 	// Decoder choices frozen at open, including seek/reopen.
@@ -245,7 +218,6 @@ typedef struct
 
 	/* 100 ms housekeeping (buffer %, seek bar); not decode-time graphs. */
 	uint64_t previous_ts;
-	const void* frame_list[DEBUG_GRAPH_TEMP_ELEMENTS];
 
 
 	//Player.
@@ -257,28 +229,17 @@ typedef struct
 
 	//Media.
 	bool is_eof;
-	double media_duration;
-	double media_current_pos;
 	double seek_demux_target_ms;
 	/* Where the demuxer jumps to (ms): the target, or earlier (audio preroll, retry). */
 	double seek_demux_pos_ms;
 	uint8_t seek_retry_count;
 	/* Convert -> decode: progress during long keyframe preroll, never a guessed position. */
 	uint32_t seek_video_progress;
-	/* A seek has finished and its first frame is not on screen yet. The draw thread shows it
-	 * even if playback is paused, so that the picture matches the new position. */
-	bool seek_first_frame_pending;
 	/* true=尚不允许 seek。入队打开前置 true；初始化完成后，H.264 硬解等首帧进入显示管线时置 false，其他视频和音频立即置 false。 */
 	bool playback_not_started;
 
 	//Video.
 	uint8_t num_of_video_tracks;
-	double buffer_progress;
-	// Reset and draw publication must agree on the same playback/seek cycle.
-	LightLock texture_index_lock;
-	uint32_t texture_generation;
-	uint8_t next_store_index[EYE_MAX];
-	uint8_t next_draw_index[EYE_MAX];
 	/* Convert thread: true from just before it takes a decoded frame until that
 	 * frame is published to a texture slot (or dropped). Lets the end-of-playback
 	 * check see a frame that is neither a raw image nor a texture yet. */
@@ -292,9 +253,6 @@ typedef struct
 	double video_x_offset[EYE_MAX];
 	double video_y_offset[EYE_MAX];
 	double video_zoom[EYE_MAX];
-	double video_current_pos[EYE_MAX];
-	/* Decoder PTS (ms) for each ring slot / eye; -1 = unknown (use legacy A/V estimate). */
-	double video_buffer_pts[VIDEO_BUFFERS][EYE_MAX];
 	Media_v_info video_info[EYE_MAX];
 	Large_image large_image[VIDEO_BUFFERS][EYE_MAX];
 	/* SBS eye textures are allocated for this session. This used to be a
@@ -305,8 +263,6 @@ typedef struct
 	//Audio.
 	uint8_t num_of_audio_tracks;
 	uint8_t active_audio_track;	/* Fixed for this playback session, including decoder reopen on seek. */
-	double audio_current_pos;
-	double last_decoded_audio_pos;	/* END time (ms) of the audio queued to NDSP so far. */
 	/* Decode thread: set before a SEEK / ABORT request. The audio thread then stops waiting for
 	 * speaker space and drops its data; it clears the flag when it handles the request. */
 	volatile bool audio_flush_requested;
@@ -314,36 +270,16 @@ typedef struct
 	uint32_t audio_chunks_in_flight;
 	Media_a_info audio_info[DEF_DECODER_MAX_AUDIO_TRACKS];
 
-	//UI.
 
-
-	//Threads and queues.
-	Thread decode_thread;
-	Queue_data decode_thread_command_queue;
-	Queue_data decode_thread_notification_queue;
-
-	Thread decode_video_thread;
-	Queue_data decode_video_thread_command_queue;
-
-	Thread convert_thread;
-	Queue_data convert_thread_command_queue;
-	LightEvent convert_wakeup_event; // Texture space or a control command is available.
-
-	Thread read_packet_thread;
-	Queue_data read_packet_thread_command_queue;
-
-	Thread audio_decode_thread;
-	Queue_data audio_decode_thread_command_queue;
 
 	Thread init_thread;
 	Thread exit_thread;
 
 	//Mutexs.
 	Sync_data texture_init_free_lock;
-	Sync_data delay_update_lock;
 } Vid_player;
 
-//Globals (defined in video_player.c).
+//Globals (defined in vid_lifecycle.c).
 extern Vid_player vid_player;
 
 #endif //!defined(DEF_VID_STATE_HPP)
