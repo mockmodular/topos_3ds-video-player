@@ -254,7 +254,7 @@ bool Vid_effective_use_linear_texture_filter(uint32_t eye_k)
 
 	Vid_video_presentation_wh(EYE_LEFT, &w, &h);
 
-	switch(vid_player.texture_filter_mode)
+	switch(Vid_settings_read().texture_filter_mode)
 	{
 	case VID_TEX_FILTER_NEAREST:
 		return false;

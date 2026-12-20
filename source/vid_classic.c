@@ -15,7 +15,6 @@
 #include "vid_panel_draw.h"
 #include "vid_panel_settings.h"
 #include "vid_seek_engine.h"
-#include "vid_state.h"
 
 #define W 320
 #define H 240
@@ -198,7 +197,7 @@ static void p_draw_player(void)
     p_button(BTN_FOOT_LEFT, idle || paused ? "play" : "pause", "(a)", !idle);
     p_button(BTN_FOOT_RIGHT, "file", "(x)", true);
 
-    if (vid_player.osd) {
+    if (Player_view()->settings.osd) {
         snprintf(text, sizeof(text), "%02ufps", (unsigned)Draw_query_fps());
         Font_osd(text, TEXT_R, vid_classic_status.y, 0.5f, COL_DIM, FONT_RIGHT);
     }
@@ -220,8 +219,8 @@ static void p_draw_player(void)
     p_text(text, BAR_X + w, ty, COL_DIM);
 
     if (idle) return;
-    if (Vid_ui_volume_shown()) snprintf(text, sizeof(text), "volume %u", (unsigned)vid_player.volume);
-    else if (Vid_ui_subtitle_shown()) snprintf(text, sizeof(text), "subtitles %s", vid_player.subtitles.enabled ? "on" : "off");
+    if (Vid_ui_volume_shown()) snprintf(text, sizeof(text), "volume %u", (unsigned)Player_view()->settings.volume);
+    else if (Vid_ui_subtitle_shown()) snprintf(text, sizeof(text), "subtitles %s", Player_view()->settings.subtitles.enabled ? "on" : "off");
     else {
         Vid_ui_text(Vid_ui_status(text, sizeof(text)), BAR_X + BAR_W, ty, FONT, COL_DIM, VID_UI_RIGHT);
         return;

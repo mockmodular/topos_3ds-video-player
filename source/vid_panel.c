@@ -7,10 +7,8 @@
 #include "vid_panel_layout.h"
 #include "vid_panel_settings.h"
 #include "vid_numerals.h"
-#include "vid_state.h"
 #include "vid_cmd.h"
 #include "vid_seek_engine.h"
-#include "vid_screen.h"
 #include "vid_settings.h"
 #include "vid_panel_draw.h"
 #include "vid_skin.h"
@@ -352,7 +350,7 @@ static const char *panel_media_sdmc_path(void)
 /* Effective top of file browser: 媒体模式且卡上存在上述目录之一 → 该目录；否则 sdmc:/ */
 static void panel_effective_files_root(char *out, size_t out_sz)
 {
-    if (vid_player.fs_browser_root_mode == VID_FS_BROWSER_ROOT_MOVIE) {
+    if (Player_view()->settings.fs_browser_root_mode == VID_FS_BROWSER_ROOT_MOVIE) {
         const char *p = panel_media_sdmc_path();
         if (p) {
             snprintf(out, out_sz, "%s", p);
@@ -398,7 +396,7 @@ static void panel_reload_listing(void)
     s_can_go_up = fs_path_up_bounded(parent, root) != 0;
 }
 
-static int p_visible_rows(void) { return vid_player.skin == VID_SKIN_CLASSIC ? VID_CLASSIC_ROWS : VP_VISIBLE_ROWS; }
+static int p_visible_rows(void) { return Player_view()->settings.skin == VID_SKIN_CLASSIC ? VID_CLASSIC_ROWS : VP_VISIBLE_ROWS; }
 
 static void panel_clamp_scroll(void)
 {
@@ -423,7 +421,7 @@ static void p_draw_files_play_error_overlay(void)
 {
     if (!s_files_play_err_visible)
         return;
-    if (vid_player.skin == VID_SKIN_CLASSIC) {
+    if (Player_view()->settings.skin == VID_SKIN_CLASSIC) {
         Vid_classic_draw_error();
         return;
     }
@@ -740,7 +738,7 @@ static float p_ratio(double pos, double duration)
 
 static void draw_player_panel(void)
 {
-    const bool osd = vid_player.osd;
+    const bool osd = Player_view()->settings.osd;
     const u64 now = osGetTime();
     char name[FS_NAME_LEN], fit[FS_NAME_LEN], buf[64];
 
@@ -780,20 +778,20 @@ static void draw_player_panel(void)
         p_clock(sv.display_pos_ms, hours, '\0', buf, sizeof(buf));
         float w = p_text(buf, VP_MARGIN, VP_PLAYER_SUB_CY, VP_FONT_SMALL, VP_COL_TEXT, VP_LEFT);
         char status[32];
-        if (volume_msg) snprintf(status, sizeof(status), "vol %u", (unsigned)vid_player.volume);
-        else if (sub_msg) snprintf(status, sizeof(status), "sub %s", vid_player.subtitles.enabled ? "on" : "off");
+        if (volume_msg) snprintf(status, sizeof(status), "vol %u", (unsigned)Player_view()->settings.volume);
+        else if (sub_msg) snprintf(status, sizeof(status), "sub %s", Player_view()->settings.subtitles.enabled ? "on" : "off");
         else snprintf(status, sizeof(status), "%s", p_player_status(&sv, buf, sizeof(buf)));
         p_text(status, VP_MARGIN + w + 6, VP_PLAYER_SUB_CY, VP_FONT_HINT, VP_COL_DIM, VP_LEFT);
     } else {
         if (volume_msg) {
             float w = p_text("volume", VP_MARGIN, VP_PLAYER_META_CY, VP_FONT_SMALL, VP_COL_TEXT, VP_LEFT);
             float x = floorf(VP_MARGIN + w + 10);
-            p_value_scale(x, VP_SET_SLIDER_W, VP_PLAYER_META_CY, (float)vid_player.volume / 100.0f, VP_COL_TEXT, VP_COL_TEXT);
-            snprintf(buf, sizeof(buf), "%u", (unsigned)vid_player.volume);
+            p_value_scale(x, VP_SET_SLIDER_W, VP_PLAYER_META_CY, (float)Player_view()->settings.volume / 100.0f, VP_COL_TEXT, VP_COL_TEXT);
+            snprintf(buf, sizeof(buf), "%u", (unsigned)Player_view()->settings.volume);
             p_text(buf, x + VP_SET_SLIDER_W + 10, VP_PLAYER_META_CY, VP_FONT_SMALL, VP_COL_TEXT, VP_LEFT);
         } else {
             if (sub_msg)
-                snprintf(buf, sizeof(buf), "subtitles %s", vid_player.subtitles.enabled ? "on" : "off");
+                snprintf(buf, sizeof(buf), "subtitles %s", Player_view()->settings.subtitles.enabled ? "on" : "off");
             else if (Player_view()->state == PLAYER_STATE_PREPARE_PLAYING)
                 snprintf(buf, sizeof(buf), "%s", ext);
             else if (Player_view()->has_video == 0)
@@ -898,7 +896,7 @@ void Vid_panel_draw_top_time(bool right_eye)
 /* Nothing playing: the name, and a time scale running away into the screen. */
 void Vid_panel_draw_top_idle(bool right_eye)
 {
-    if (vid_player.skin == VID_SKIN_CLASSIC) {
+    if (Player_view()->settings.skin == VID_SKIN_CLASSIC) {
         Vid_classic_draw_top_idle();
         return;
     }
@@ -917,8 +915,11 @@ void Vid_panel_draw_top_idle(bool right_eye)
 
 void Vid_panel_volume_step(int delta)
 {
-    int v = (int)vid_player.volume + delta;
-    Vid_set_volume((uint16_t)(v < 0 ? 0 : v > 100 ? 100 : v));
+    int v = (int)Player_view()->settings.volume + delta;
+    VidSettings next = Vid_settings_read();
+    next.volume = (uint16_t)(v < 0 ? 0 : v > 100 ? 100 : v);
+    Vid_settings_apply(next);
+    Player_capture();
     s_volume_until = osGetTime() + VP_MESSAGE_MS;
     Vid_panel_save_soon();
 }
@@ -935,8 +936,11 @@ void Vid_panel_save_when_idle(void)
 
 void Vid_panel_toggle_subtitles(void)
 {
-    vid_player.subtitles.enabled = !vid_player.subtitles.enabled;
-    VidSub_apply(vid_player.subtitles, Player_view()->media_current_pos);
+    VidSettings next = Vid_settings_read();
+    next.subtitles.enabled = !next.subtitles.enabled;
+    Vid_settings_apply(next);
+    Player_capture();
+    VidSub_apply(Player_view()->settings.subtitles, Player_view()->media_current_pos);
     Vid_panel_save_soon();
     s_sub_until = osGetTime() + VP_MESSAGE_MS;
     s_volume_until = 0;
@@ -1071,7 +1075,7 @@ static bool hit_header_back(int px, int py)
 
 static bool hit_play(int px, int py)
 {
-    if (vid_player.osd)
+    if (Player_view()->settings.osd)
         return px >= VP_PLAYER_OSD_PLAY_HIT_X && px < VP_PLAYER_OSD_PLAY_HIT_X + VP_PLAYER_OSD_PLAY_HIT_W
             && py >= VP_PROGRESS_HIT_TOP + VP_PROGRESS_HIT_H && py < VP_TAB_Y;
     return px >= VP_PLAYER_PLAY_HIT_X && py >= VP_PLAYER_PLAY_HIT_Y && py < VP_PLAYER_PLAY_HIT_Y + VP_PLAYER_PLAY_HIT_H;
@@ -1099,7 +1103,7 @@ bool Vid_panel_player_touch_resets_auto_dim(int px, int py)
         return false;
     if (Vid_skin_on() || s_seek_x >= 0)
         return true;
-    if (vid_player.skin == VID_SKIN_CLASSIC)
+    if (Player_view()->settings.skin == VID_SKIN_CLASSIC)
         return Vid_classic_touch_is_control(px, py);
     return vp_player_hit_chrome_controls(px, py) != 0;
 }
@@ -1116,7 +1120,7 @@ static void set_slide(int px)
 
 void Vid_panel_list_press(int px, int py)
 {
-    if (vid_player.skin == VID_SKIN_CLASSIC) {
+    if (Player_view()->settings.skin == VID_SKIN_CLASSIC) {
         Vid_classic_press(px, py);
         return;
     }
@@ -1171,7 +1175,7 @@ void Vid_panel_list_press(int px, int py)
 /* Called on physical press-down: flash the row under the finger immediately */
 void Vid_panel_list_press_flash(int px, int py)
 {
-    if (current_panel != VID_PANEL_FILES || vid_player.skin == VID_SKIN_CLASSIC) return;
+    if (current_panel != VID_PANEL_FILES || Player_view()->settings.skin == VID_SKIN_CLASSIC) return;
     /* Ignore the scrollbar column; row_from_y() ignores header and tabs */
     if (px >= VP_SCROLLBAR_X)
     { s_press_row = -1; return; }
@@ -1202,7 +1206,7 @@ static void fs_scroll_to_bar(int touch_y)
 
 void Vid_panel_list_scroll(int px, int py)
 {
-    if (vid_player.skin == VID_SKIN_CLASSIC) {
+    if (Player_view()->settings.skin == VID_SKIN_CLASSIC) {
         Vid_classic_move(px, py);
         return;
     }
@@ -1255,7 +1259,7 @@ void Vid_panel_list_scroll(int px, int py)
 
 void Vid_panel_list_release(int px, int py)
 {
-    if (vid_player.skin == VID_SKIN_CLASSIC) {
+    if (Player_view()->settings.skin == VID_SKIN_CLASSIC) {
         Vid_classic_release();
         return;
     }
@@ -1439,10 +1443,10 @@ void Vid_panel_draw_bottom_screen(bool     is_bottom_lcd_on,
             Util_err_draw();
         p_draw_files_play_error_overlay();
     }
-    else if (vid_player.skin == VID_SKIN_CLASSIC)
+    else if (Player_view()->settings.skin == VID_SKIN_CLASSIC)
     {
         Draw_screen_ready(DRAW_SCREEN_BOTTOM, DEF_DRAW_BLACK);
-        if (current_panel == VID_PANEL_PLAYER && vid_player.osd)
+        if (current_panel == VID_PANEL_PLAYER && Player_view()->settings.osd)
             p_draw_status(&vid_classic_status);
         Vid_classic_draw_bottom();
         if (is_err_shown)
@@ -1465,7 +1469,7 @@ void Vid_panel_draw_bottom_screen(bool     is_bottom_lcd_on,
         /* PLAYER 面板 */
         Draw_screen_ready(DRAW_SCREEN_BOTTOM, VP_COL_BG);
 
-        if (vid_player.osd)
+        if (Player_view()->settings.osd)
         {
             const VidStatusStyle style = {
                 .x = VP_MARGIN, .step = 76, .y = VP_PLAYER_STATUS_Y, .bar_x = 34, .bar_w = 236, .bar_h = 3, .percent_x = 278,

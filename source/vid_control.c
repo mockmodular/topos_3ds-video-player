@@ -1,6 +1,7 @@
 #include "vid_control.h"
 #include "vid_seek_engine.h"
 #include "vid_texture.h"
+#include "vid_screen.h"
 #include "vid_worker.h"
 #include "system/util/err_types.h"
 #include <3ds.h>
@@ -199,6 +200,7 @@ void Player_capture(void)
         strcpy(view->directory, vid_player.file.directory);
     }
     LightLock_Unlock(&control_lock);
+    view->settings = Vid_settings_read();
     view->state = vid_player.state;
     view->user_playback_paused = vid_player.user_playback_paused;
     view->playback_not_started = vid_player.playback_not_started;
@@ -227,4 +229,17 @@ void Player_draw_thumbnail(void)
         vid_player.video_y_offset[EYE_LEFT] - 240.0,
         image->image_width * vi->sar_width * zoom, image->image_height * vi->sar_height * zoom);
     Util_sync_unlock(&vid_player.texture_init_free_lock);
+}
+
+void Player_refresh_layout(void)
+{
+    /* 上屏呈现尺寸与 `VID_PLAYER_TOP_FIT_*` 一致（与底屏亮灭无关）。 */
+    uint32_t i;
+    uint8_t  bi;
+
+    for (i = 0; i < EYE_MAX; i++)
+        Vid_fit_to_screen(VID_PLAYER_TOP_FIT_W, VID_PLAYER_TOP_FIT_H, (Vid_eye)i);
+    for (bi = 0; bi < VIDEO_BUFFERS; bi++)
+        for (i = 0; i < EYE_MAX; i++)
+            Vid_large_texture_set_filter(&vid_player.large_image[bi][i], Vid_effective_use_linear_texture_filter(i));
 }

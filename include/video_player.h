@@ -25,14 +25,9 @@ void Vid_exit(bool draw);
 
 void Vid_main(void);
 
-//HW color conversion mode values for Vid_get/set_use_hw_color_conversion.
+// Hardware color conversion settings.
 #define VID_HW_CONV_CPU			((uint8_t)0)
 #define VID_HW_CONV_Y2R_X2		((uint8_t)1)
 #define VID_HW_CONV_NEON_Y2R	((uint8_t)2)
-
-void Vid_set_use_hw_color_conversion(uint8_t value);
-
-// HW decoder: true = try MVD when the stream supports it, else SW. Not forced off by O3DS or fake O3DS mode.
-void Vid_set_use_hw_decoding(bool value);
 
 #endif //!defined(DEF_VIDEO_PLAYER_HPP)

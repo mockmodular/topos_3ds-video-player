@@ -1,0 +1,27 @@
+2026-12-20 23:15 GPT
+第四阶段独立设置快照及应用入口，保留旧版字段顺序，合并重复读档分支。硬解、音轨及多线程选择在打开时冻结。将屏幕尺寸和纹理刷新移出面板，更新设置测试。3DSX 编译和设置音轨兼容测试通过。
+涉及文件
+include/vid_hid.h
+include/vid_panel_settings.h
+include/vid_player.h
+include/vid_settings.h
+include/vid_state.h
+include/video_player.h
+scripts/check_audio_track.py
+source/vid_classic.c
+source/vid_control.c
+source/vid_decode.c
+source/vid_draw.c
+source/vid_input.c
+source/vid_lifecycle.c
+source/vid_panel.c
+source/vid_panel_settings.c
+source/vid_screen.c
+source/vid_seek_engine.c
+source/vid_settings.c
+source/vid_skin.c
+source/vid_skin_cloth.c
+source/vid_skin_fibre.c
+source/vid_worker.c
+尚未在 3DS 真机验证。
+

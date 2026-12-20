@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #include "system/util/hid_types.h"
-#include "vid_state.h"
+#include "vid_player.h"
 #include "vid_panel.h"
 
 typedef struct

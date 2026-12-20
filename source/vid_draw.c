@@ -292,9 +292,9 @@ void Vid_main(void)
 	{
 		Draw_set_refresh_needed(false);
 		Draw_frame_ready();
-		const bool sarasa = __atomic_load_n(&vid_player.sarasa, __ATOMIC_ACQUIRE);
-		const VidSubPrefs *subtitles = &vid_player.subtitles;
-		Font_begin_frame(sarasa, __atomic_load_n(&vid_player.font_choice, __ATOMIC_ACQUIRE),
+		const bool sarasa = __atomic_load_n(&Player_view()->settings.sarasa, __ATOMIC_ACQUIRE);
+		const VidSubPrefs *subtitles = &Player_view()->settings.subtitles;
+		Font_begin_frame(sarasa, __atomic_load_n(&Player_view()->settings.font_choice, __ATOMIC_ACQUIRE),
 			!subtitles->enabled || !vid_player.num_of_video_tracks ? 0 : sarasa ? subtitles->sarasa_pixels : subtitles->pixels);
 		const bool skin_on = Vid_skin_on();
 		if(skin_on)
@@ -315,14 +315,14 @@ void Vid_main(void)
 			Util_str_init(&bottom_left_msg);
 			Util_str_init(&bottom_center_msg);
 
-			bool draw_subtitle = (!skin_on || Vid_skin_film_visible()) && vid_player.subtitles.enabled && vid_player.num_of_video_tracks &&
+			bool draw_subtitle = (!skin_on || Vid_skin_film_visible()) && Player_view()->settings.subtitles.enabled && vid_player.num_of_video_tracks &&
 				(vid_player.state == PLAYER_STATE_PLAYING || vid_player.state == PLAYER_STATE_PAUSE ||
 				 vid_player.state == PLAYER_STATE_BUFFERING) && isfinite(vid_player.media_current_pos) &&
 				Vid_panel_prepare_subtitle((int64_t)vid_player.media_current_pos);
 
 			const bool is_idle = vid_player.state == PLAYER_STATE_IDLE;
 			/* The skins show the time on the bottom screen; classic leaves the film alone. */
-			const bool draw_time = Vid_panel_prepare_top_time() && !(skin_on && config.is_bottom_lcd_on) && vid_player.skin != VID_SKIN_CLASSIC;
+			const bool draw_time = Vid_panel_prepare_top_time() && !(skin_on && config.is_bottom_lcd_on) && Player_view()->settings.skin != VID_SKIN_CLASSIC;
 			const uint32_t top_color = (is_idle || skin_on || Vid_player_top_should_fill_black()) ? DEF_DRAW_BLACK : back_color;
 			Draw_screen_ready(DRAW_SCREEN_TOP_LEFT, top_color);
 
@@ -331,7 +331,7 @@ void Vid_main(void)
 				//Draw videos.
 				if(Util_sync_lock(&vid_player.texture_init_free_lock, 0) == DEF_SUCCESS)
 				{
-					{ Vid_eye left_src = vid_player.sbs_swap_eyes ? EYE_RIGHT : EYE_LEFT;
+					{ Vid_eye left_src = Player_view()->settings.sbs_swap_eyes ? EYE_RIGHT : EYE_LEFT;
 					Vid_large_texture_draw(&vid_player.large_image[image_index[EYE_LEFT]][left_src], video_x_offset[SCREEN_POS_TOP_LEFT], video_y_offset[SCREEN_POS_TOP_LEFT], image_width[EYE_LEFT], image_height[EYE_LEFT]);
 					if(skin_on) Vid_watch_sample(vid_player.num_of_video_tracks ? &vid_player.large_image[image_index[EYE_LEFT]][left_src] : NULL); }
 					Util_sync_unlock(&vid_player.texture_init_free_lock);
@@ -373,14 +373,14 @@ void Vid_main(void)
 					{
 						if(vid_player.is_sbs_3d)
 						{
-							Vid_eye right_src = vid_player.sbs_swap_eyes ? EYE_LEFT : EYE_RIGHT;
+							Vid_eye right_src = Player_view()->settings.sbs_swap_eyes ? EYE_LEFT : EYE_RIGHT;
 							Vid_large_texture_draw(&vid_player.large_image[image_index[EYE_RIGHT]][right_src], video_x_offset[SCREEN_POS_TOP_RIGHT], video_y_offset[SCREEN_POS_TOP_RIGHT], image_width[EYE_RIGHT], image_height[EYE_RIGHT]);
 						}
 						else if(vid_player.num_of_video_tracks == 1)
 							Vid_large_texture_draw(&vid_player.large_image[image_index[EYE_LEFT]][EYE_LEFT], video_x_offset[SCREEN_POS_TOP_LEFT], video_y_offset[SCREEN_POS_TOP_LEFT], image_width[EYE_LEFT], image_height[EYE_LEFT]);
 						else
 						{
-							Vid_eye right_src = vid_player.sbs_swap_eyes ? EYE_LEFT : EYE_RIGHT;
+							Vid_eye right_src = Player_view()->settings.sbs_swap_eyes ? EYE_LEFT : EYE_RIGHT;
 							Vid_large_texture_draw(&vid_player.large_image[image_index[EYE_RIGHT]][right_src], video_x_offset[SCREEN_POS_TOP_RIGHT], video_y_offset[SCREEN_POS_TOP_RIGHT], image_width[EYE_RIGHT], image_height[EYE_RIGHT]);
 						}
 						Util_sync_unlock(&vid_player.texture_init_free_lock);

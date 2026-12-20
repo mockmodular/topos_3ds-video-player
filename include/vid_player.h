@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include "vid_settings.h"
 #include <stdbool.h>
 
 typedef enum
@@ -25,6 +26,7 @@ PlayerEvent Player_poll_event(void);
 
 // Each UI reader has a stable view until its next tick. No texture or codec handles.
 typedef struct {
+    VidSettings settings;
     Vid_player_main_state state;
     double media_current_pos, media_duration, buffer_progress;
     bool user_playback_paused, playback_not_started;
@@ -39,3 +41,4 @@ const PlayerView *Player_view(void);
 void Player_capture(void);
 void Player_draw_thumbnail(void);
 bool Player_linear_filter(void);
+void Player_refresh_layout(void);

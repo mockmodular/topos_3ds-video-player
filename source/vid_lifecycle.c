@@ -36,6 +36,49 @@ extern void memcpy_asm(uint8_t*, uint8_t*, uint32_t);
 
 
 //Prototypes.
+uint8_t Vid_get_default_num_of_threads(void)
+{
+	/* 按 Util_init 时冻结的核心数，与 Sem/Fake 机型无关。 */
+	if (Util_boot_cpu_core_count() == 4)
+		return NUM_OF_THREADS_N3DS;
+	return NUM_OF_THREADS_O3DS;
+}
+
+static void Vid_init_hidden_settings(void)
+{
+	bool frame_cores[4] = { false, false, false, false, };
+	bool slice_cores[4] = { false, false, false, false, };
+	Sem_state state = { 0, };
+
+	Sem_get_state(&state);
+
+	vid_player.thread_mode = MEDIA_THREAD_TYPE_AUTO;
+	vid_player.ram_to_keep_base = RAM_TO_KEEP_BASE;
+
+	if(DEF_SEM_MODEL_IS_NEW(state.console_model))
+	{
+		//N3DS: decode workers on C0, C1, C2; omit C3 (system). fake_pthread order 0→2→1, start 0 → …021021…
+		frame_cores[0] = Util_is_core_available(0);
+		frame_cores[1] = Util_is_core_available(1);
+		frame_cores[2] = Util_is_core_available(2);
+		frame_cores[3] = false;
+		slice_cores[0] = Util_is_core_available(0);
+		slice_cores[1] = Util_is_core_available(1);
+		slice_cores[2] = Util_is_core_available(2);
+		slice_cores[3] = false;
+		Util_decoder_video_set_enabled_cores(frame_cores, slice_cores, 0);
+	}
+	else
+	{
+		//O3DS: use C0 and C1 for decode workers; rotate C1 → C0 → C1 → ...
+		frame_cores[0] = Util_is_core_available(0);
+		frame_cores[1] = Util_is_core_available(1);
+		slice_cores[0] = Util_is_core_available(0);
+		slice_cores[1] = Util_is_core_available(1);
+		Util_decoder_video_set_enabled_cores(frame_cores, slice_cores, 1);
+	}
+}
+
 static void Vid_init_variable(void);
 static void Vid_init_player_data(void);
 static void Vid_init_ui_data(void);
@@ -54,21 +97,6 @@ bool Vid_query_init_flag(void)
 bool Vid_query_running_flag(void)
 {
 	return vid_player.main_run;
-}
-
-void Vid_set_use_hw_color_conversion(uint8_t value)
-{
-	vid_player.use_hw_color_conversion_pending = value;
-	/* 仅完全未占用解码会话时与 active 同步；PREPARE_PLAYING 由解码线程 open 前统一从 pending 拷贝 */
-	if(vid_player.state == PLAYER_STATE_IDLE)
-		vid_player.use_hw_color_conversion = value;
-}
-
-void Vid_set_use_hw_decoding(bool value)
-{
-	vid_player.use_hw_decoding_pending = value;
-	if(vid_player.state == PLAYER_STATE_IDLE)
-		vid_player.use_hw_decoding = value;
 }
 
 void Vid_resume(void)
@@ -160,7 +188,7 @@ void Vid_exit(bool draw)
 static void Vid_init_variable(void)
 {
 	Vid_init_settings();
-	Vid_init_hidden_settings();
+	vid_player.num_of_threads = Vid_get_default_num_of_threads();
 	Vid_init_debug_view_data();
 	Vid_init_player_data();
 	Vid_init_media_data();
@@ -302,12 +330,7 @@ void Vid_init_thread(void* arg)
 
 	Util_watch_add(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.state, sizeof(vid_player.state));
 	Util_watch_add(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.user_playback_paused, sizeof(vid_player.user_playback_paused));
-	Util_watch_add(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.use_hw_decoding_pending, sizeof(vid_player.use_hw_decoding_pending));
-	Util_watch_add(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.use_hw_color_conversion_pending, sizeof(vid_player.use_hw_color_conversion_pending));
-	Util_watch_add(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.use_multi_threaded_decoding, sizeof(vid_player.use_multi_threaded_decoding));
 
-	Util_watch_add(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.texture_filter_mode, sizeof(vid_player.texture_filter_mode));
-	Util_watch_add(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.video_scale_mode, sizeof(vid_player.video_scale_mode));
 
 	Util_watch_add(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.seek_pos_cache, sizeof(vid_player.seek_pos_cache));
 	Util_watch_add(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.seek_pos, sizeof(vid_player.seek_pos));
@@ -330,7 +353,9 @@ void Vid_init_thread(void* arg)
 	DEF_LOG_RESULT_SMART(result, Util_queue_create(&vid_player.audio_decode_thread_command_queue, 200), (result == DEF_SUCCESS), result);
 
 	DEF_LOG_RESULT_SMART(result, Vid_load_settings(), (result == DEF_SUCCESS), result);
-	VidSub_init(vid_player.subtitles);
+	VidSub_init(Vid_settings_read().subtitles);
+	Player_capture();
+	Player_refresh_layout();
 	Vid_panel_files_sync_after_settings_load();
 	Vid_init_hidden_settings();
 
@@ -383,12 +408,7 @@ void Vid_exit_thread(void* arg)
 
 	Util_watch_remove(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.state);
 	Util_watch_remove(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.user_playback_paused);
-	Util_watch_remove(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.use_hw_decoding_pending);
-	Util_watch_remove(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.use_hw_color_conversion_pending);
-	Util_watch_remove(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.use_multi_threaded_decoding);
 
-	Util_watch_remove(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.texture_filter_mode);
-	Util_watch_remove(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.video_scale_mode);
 
 	Util_watch_remove(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.seek_pos_cache);
 	Util_watch_remove(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.seek_pos);

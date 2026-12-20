@@ -354,7 +354,7 @@ static void p_film_hands(const Film *f, float alpha)
         p_dot(x, y, 4.5f, p_white(white));
     }
     const float ri = VID_FIBRE_INNER;
-    if (f->volume) p_soft_arc(CX, CY, ri, 0.0f, (float)vid_player.volume / 100.0f, 2.5f, p_white(white));
+    if (f->volume) p_soft_arc(CX, CY, ri, 0.0f, (float)Player_view()->settings.volume / 100.0f, 2.5f, p_white(white));
     else if (f->w) {
         const double turn = Vid_skin_turn_ms();
         const float  b = (float)(fmod(f->v.display_pos_ms, turn) / turn);
@@ -401,7 +401,7 @@ static void p_film_text(const Film *f, float alpha)
     /* Centre */
     if (centre <= 0.0f) return;
     if (f->volume) {
-        snprintf(buf, sizeof(buf), "%u", (unsigned)vid_player.volume);
+        snprintf(buf, sizeof(buf), "%u", (unsigned)Player_view()->settings.volume);
         Vid_ui_num(buf, CX - Vid_ui_num(buf, 0, 0, 0.5f, 0) * 0.5f, CY - 18.0f, 0.5f, p_white(centre));
         Vid_ui_text("volume", CX, CY + 16.0f, 0.47f, p_white(0.75f * centre), VID_UI_CENTER);
     } else if (f->w || v->duration_ms > 0.0) {
@@ -422,7 +422,7 @@ static void p_film_text(const Film *f, float alpha)
     const u32 white = p_white(light), soft = p_white(0.66f * light);
     p_film_title(15.0f, white);
     const char *state = Vid_ui_status(status, sizeof(status));
-    if (Vid_ui_subtitle_shown()) state = vid_player.subtitles.enabled ? "subtitles on" : "subtitles off";
+    if (Vid_ui_subtitle_shown()) state = Player_view()->settings.subtitles.enabled ? "subtitles on" : "subtitles off";
     else if (paused && f->w && !strcmp(state, "paused")) state = ""; /* it is in the centre */
     if (state[0]) Vid_ui_text(state, 310.0f, v->duration_ms > 0.0 ? 188.0f : 226.0f, 0.47f, white, VID_UI_RIGHT);
     if (!(v->duration_ms > 0.0)) return;

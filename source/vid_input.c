@@ -302,7 +302,7 @@ void Vid_hid(const Hid_info* key)
 		Util_err_main(key);
 	else
 	{
-		if(vid_player.skin == VID_SKIN_BLACK && config.is_bottom_lcd_on && Vid_panel_current() == VID_PANEL_PLAYER
+		if(Player_view()->settings.skin == VID_SKIN_BLACK && config.is_bottom_lcd_on && Vid_panel_current() == VID_PANEL_PLAYER
 		&& Player_view()->state != PLAYER_STATE_IDLE && Player_view()->state != PLAYER_STATE_PREPARE_PLAYING)
 		{
 			if(HID_SEEK_BAR_SEL(*key))

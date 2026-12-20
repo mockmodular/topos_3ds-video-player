@@ -126,6 +126,3 @@ void vid_panel_settings_slide(int row, float part);
 
 void vid_panel_settings_go_back(void);
 bool vid_panel_settings_can_go_back(void);
-
-/* After Sem screen_mode changes (load from disk or settings UI). */
-void vid_panel_refit_layout_refresh_tex(void);

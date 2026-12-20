@@ -36,15 +36,15 @@ static bool s_has_picture;
 
 bool Vid_skin_on(void)
 {
-    return vid_player.skin == VID_SKIN_CLOTH || vid_player.skin == VID_SKIN_FIBRE;
+    return Player_view()->settings.skin == VID_SKIN_CLOTH || Player_view()->settings.skin == VID_SKIN_FIBRE;
 }
 
-static bool p_cloth(void) { return vid_player.skin == VID_SKIN_CLOTH; }
+static bool p_cloth(void) { return Player_view()->settings.skin == VID_SKIN_CLOTH; }
 
 double Vid_skin_turn_ms(void)
 {
     static const double ms[VID_TURN_COUNT] = { 30e3, 60e3, 300e3 };
-    return ms[vid_player.pad_turn < VID_TURN_COUNT ? vid_player.pad_turn : VID_TURN_1MIN];
+    return ms[Player_view()->settings.pad_turn < VID_TURN_COUNT ? Player_view()->settings.pad_turn : VID_TURN_1MIN];
 }
 
 static void p_push(VidCmdId id) { (void)Vid_cmd_push((VidCmd){ .id = id }); }
@@ -102,10 +102,10 @@ static void p_line(int dir)
 {
     const double pos = p_position();
     int64_t start;
-    if (vid_player.subtitles.enabled && VidSub_neighbour((int64_t)pos, dir, &start) && fabs((double)start - pos) < 120e3)
+    if (Player_view()->settings.subtitles.enabled && VidSub_neighbour((int64_t)pos, dir, &start) && fabs((double)start - pos) < 120e3)
         p_seek((double)start + 30.0, KEY_WAIT_MS);
     else
-        p_seek(pos + dir * vid_player.seek_duration * 1000.0, KEY_WAIT_MS);
+        p_seek(pos + dir * Player_view()->settings.seek_duration * 1000.0, KEY_WAIT_MS);
 }
 
 /* ── Files ── */
@@ -469,7 +469,7 @@ static void p_arrow(int dx, int dy)
             const VidWatch *w = Vid_watch_current();
             if (dx) p_line(dx);
             else if (w) p_seek(p_position() + (double)dy * w->unit_ms, KEY_WAIT_MS);
-        } else if (dx) p_seek(p_position() + dx * vid_player.seek_duration * 1000.0, KEY_WAIT_MS);
+        } else if (dx) p_seek(p_position() + dx * Player_view()->settings.seek_duration * 1000.0, KEY_WAIT_MS);
         else p_push(dy < 0 ? VID_CMD_VOLUME_UP : VID_CMD_VOLUME_DOWN);
     } else if (Vid_panel_current() == VID_PANEL_FILES) {
         if (dy) p_list_move(dy);
@@ -646,8 +646,8 @@ void Vid_skin_frame(bool has_picture)
     if (s->dt > 0.05f) s->dt = 0.05f; /* also after a pause in eco mode */
     last = now;
 
-    const bool first = skin != vid_player.skin;
-    skin = vid_player.skin;
+    const bool first = skin != Player_view()->settings.skin;
+    skin = Player_view()->settings.skin;
     if (first) {
         s->shown = s->before = Vid_panel_current();
         s->changed = 0;

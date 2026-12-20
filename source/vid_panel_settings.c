@@ -4,17 +4,12 @@
 #include "vid_panel.h"
 #include "vid_panel_draw.h"
 #include "vid_panel_menu.h"
-#include "vid_state.h"
 #include "video_player.h"
 #include "vid_settings.h"
+#include "system/font.h"
 #include "vid_skin.h"
-#include "vid_screen.h"
-#include "vid_texture.h"
-#include "vid_worker.h"
 #include "system/sem.h"
-#include "system/util/decoder.h"
 #include "system/util/err.h"
-#include "system/util/queue.h"
 
 #include <3ds.h>
 #include <stdio.h>
@@ -33,19 +28,6 @@ static Sem_screen_mode screen_mode_sem_from_ui(int ui)
     if (ui == 0) return DEF_SEM_SCREEN_MODE_3D;
     if (ui == 1) return DEF_SEM_SCREEN_MODE_400PX;
     return DEF_SEM_SCREEN_MODE_AUTO;
-}
-
-void vid_panel_refit_layout_refresh_tex(void)
-{
-    /* 上屏呈现尺寸与 `VID_PLAYER_TOP_FIT_*` 一致（与底屏亮灭无关）。 */
-    uint32_t i;
-    uint8_t  bi;
-
-    for (i = 0; i < EYE_MAX; i++)
-        Vid_fit_to_screen(VID_PLAYER_TOP_FIT_W, VID_PLAYER_TOP_FIT_H, (Vid_eye)i);
-    for (bi = 0; bi < VIDEO_BUFFERS; bi++)
-        for (i = 0; i < EYE_MAX; i++)
-            Vid_large_texture_set_filter(&vid_player.large_image[bi][i], Vid_effective_use_linear_texture_filter(i));
 }
 
 /* ── Pages (UI labels and options all lowercase; off is always before on) ── */
@@ -131,7 +113,7 @@ static const VpSettingRowDesc *page_rows(int *count_out)
     int n = s_pages[s_subpage].count;
     const VpSettingRowDesc *rows = s_pages[s_subpage].rows;
     const VpSettingId last = rows[n - 1].id;
-    if ((last == VP_SETTING_ID_PAD_TURN && vid_player.skin != VID_SKIN_FIBRE) || (last == VP_SETTING_ID_OSD && Vid_skin_on()))
+    if ((last == VP_SETTING_ID_PAD_TURN && Player_view()->settings.skin != VID_SKIN_FIBRE) || (last == VP_SETTING_ID_OSD && Vid_skin_on()))
         n--;
     *count_out = n;
     return rows;
@@ -163,22 +145,22 @@ static int get_value(VpSettingId id)
 {
     Sem_config cfg = { 0, };
     switch (id) {
-        case VP_SETTING_ID_FONT_SOURCE: return __atomic_load_n(&vid_player.sarasa, __ATOMIC_ACQUIRE);
-        case VP_SETTING_ID_FONT: return __atomic_load_n(&vid_player.font_choice, __ATOMIC_ACQUIRE);
-        case VP_SETTING_ID_SKIN: return vid_player.skin;
-        case VP_SETTING_ID_PAD_TURN: return vid_player.pad_turn;
-        case VP_SETTING_ID_SUB_ENABLE: return vid_player.subtitles.enabled;
-        case VP_SETTING_ID_SUB_PRIORITY: return vid_player.subtitles.external;
-        case VP_SETTING_ID_SUB_SARASA_SIZE: return (vid_player.subtitles.sarasa_pixels - 14) / 2;
-        case VP_SETTING_ID_SUB_SIZE: return vid_player.subtitles.pixels;
+        case VP_SETTING_ID_FONT_SOURCE: return __atomic_load_n(&Player_view()->settings.sarasa, __ATOMIC_ACQUIRE);
+        case VP_SETTING_ID_FONT: return __atomic_load_n(&Player_view()->settings.font_choice, __ATOMIC_ACQUIRE);
+        case VP_SETTING_ID_SKIN: return Player_view()->settings.skin;
+        case VP_SETTING_ID_PAD_TURN: return Player_view()->settings.pad_turn;
+        case VP_SETTING_ID_SUB_ENABLE: return Player_view()->settings.subtitles.enabled;
+        case VP_SETTING_ID_SUB_PRIORITY: return Player_view()->settings.subtitles.external;
+        case VP_SETTING_ID_SUB_SARASA_SIZE: return (Player_view()->settings.subtitles.sarasa_pixels - 14) / 2;
+        case VP_SETTING_ID_SUB_SIZE: return Player_view()->settings.subtitles.pixels;
         case VP_SETTING_ID_SUB_LANGUAGE: return -1;
         case VP_SETTING_ID_AUTO_DIM_5S:
-            return vid_player.auto_dim_5s ? 1 : 0;
+            return Player_view()->settings.auto_dim_5s ? 1 : 0;
         case VP_SETTING_ID_ADV_HW_DECODE:
             /* 0=SW, 1=HW — 与存档一致的是 pending（已载入时下一文件才进解码） */
-            return vid_player.use_hw_decoding_pending ? 1 : 0;
+            return Player_view()->settings.use_hw_decoding ? 1 : 0;
         case VP_SETTING_ID_ADV_HW_COLOR: {
-            if (vid_player.use_hw_color_conversion_pending == VID_HW_CONV_CPU)
+            if (Player_view()->settings.use_hw_color_conversion == VID_HW_CONV_CPU)
                 return 0;
             return 1;
         }
@@ -198,36 +180,36 @@ static int get_value(VpSettingId id)
         }
 
         case VP_SETTING_ID_VOLUME:
-            return (vid_player.volume > 100) ? 100 : (int)vid_player.volume;
+            return (Player_view()->settings.volume > 100) ? 100 : (int)Player_view()->settings.volume;
         case VP_SETTING_ID_AUDIO_TRACK:
-            return 3 - (vid_player.audio_track <= 3 ? vid_player.audio_track : 0);
+            return 3 - (Player_view()->settings.audio_track <= 3 ? Player_view()->settings.audio_track : 0);
         case VP_SETTING_ID_SW_SEEK_DURATION:
-            return (int)vid_player.seek_duration;
+            return (int)Player_view()->settings.seek_duration;
         case VP_SETTING_ID_SEEK_MODE:
-            return vid_player.seek_exact ? 0 : 1;
+            return Player_view()->settings.seek_exact ? 0 : 1;
         case VP_SETTING_ID_FS_BROWSER_ROOT:
-            return (vid_player.fs_browser_root_mode == VID_FS_BROWSER_ROOT_MOVIE) ? 0 : 1;
+            return (Player_view()->settings.fs_browser_root_mode == VID_FS_BROWSER_ROOT_MOVIE) ? 0 : 1;
         case VP_SETTING_ID_OSD:
-            return vid_player.osd ? 1 : 0;
+            return Player_view()->settings.osd ? 1 : 0;
         case VP_SETTING_ID_SW_TEX_FILTER: {
-            int m = (int)vid_player.texture_filter_mode;
+            int m = (int)Player_view()->settings.texture_filter_mode;
             if (m < 0 || m > 2) m = (int)VID_TEX_FILTER_AUTO;
             return m;
         }
         case VP_SETTING_ID_VIDEO_SCALE: {
-            int s = (int)vid_player.video_scale_mode;
+            int s = (int)Player_view()->settings.video_scale_mode;
             if (s < 0 || s > 1) s = (int)VID_SCALE_FIT;
             return s;
         }
         case VP_SETTING_ID_SW_MULTI_DECODE:
-            return vid_player.use_multi_threaded_decoding ? 1 : 0;
+            return Player_view()->settings.use_multi_threaded_decoding ? 1 : 0;
         case VP_SETTING_ID_SW_SBS_SWAP:
-            return vid_player.sbs_swap_eyes ? 1 : 0;
+            return Player_view()->settings.sbs_swap_eyes ? 1 : 0;
 
         case VP_SETTING_ID_SW_SE1_NO_AUDIO:
-            return vid_player.disable_audio ? 0 : 1;
+            return Player_view()->settings.disable_audio ? 0 : 1;
         case VP_SETTING_ID_SW_SE1_NO_VIDEO:
-            return vid_player.disable_video ? 0 : 1;
+            return Player_view()->settings.disable_video ? 0 : 1;
 
         default: return 0;
     }
@@ -237,32 +219,33 @@ static int get_value(VpSettingId id)
 static void set_value(VpSettingId id, int v)
 {
     Sem_config cfg = { 0, };
+    VidSettings next = Vid_settings_read();
+    bool refresh_layout = false;
     switch (id) {
         case VP_SETTING_ID_FONT_SOURCE:
-            __atomic_store_n(&vid_player.sarasa, v != 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&next.sarasa, v != 0, __ATOMIC_RELEASE);
             Draw_set_refresh_needed(true);
             break;
         case VP_SETTING_ID_FONT:
             if (v < 0 || v >= VID_FONT_COUNT) break;
-            __atomic_store_n(&vid_player.font_choice, (uint8_t)v, __ATOMIC_RELEASE);
+            __atomic_store_n(&next.font_choice, (uint8_t)v, __ATOMIC_RELEASE);
             Draw_set_refresh_needed(true);
             break;
         case VP_SETTING_ID_SKIN:
             if (v < 0 || v >= VID_SKIN_COUNT) break;
-            vid_player.skin = (uint8_t)v;
-            Vid_ui_list_select(Vid_ui_list_selected()); /* the themes show different numbers of rows */
+            next.skin = (uint8_t)v;
             Draw_set_refresh_needed(true);
             break;
         case VP_SETTING_ID_PAD_TURN:
             if (v < 0 || v >= VID_TURN_COUNT) break;
-            vid_player.pad_turn = (uint8_t)v;
+            next.pad_turn = (uint8_t)v;
             break;
         case VP_SETTING_ID_SUB_ENABLE:
         case VP_SETTING_ID_SUB_PRIORITY:
         case VP_SETTING_ID_SUB_SARASA_SIZE:
         case VP_SETTING_ID_SUB_SIZE:
         case VP_SETTING_ID_SUB_LANGUAGE: {
-            VidSubPrefs *prefs = &vid_player.subtitles;
+            VidSubPrefs *prefs = &next.subtitles;
             if (id == VP_SETTING_ID_SUB_LANGUAGE)
                 VidSub_step(prefs, v ? 1 : -1);
             else if (id == VP_SETTING_ID_SUB_SARASA_SIZE)
@@ -278,14 +261,14 @@ static void set_value(VpSettingId id, int v)
             break;
         }
         case VP_SETTING_ID_AUTO_DIM_5S:
-            vid_player.auto_dim_5s = (v != 0);
+            next.auto_dim_5s = (v != 0);
             break;
         case VP_SETTING_ID_ADV_HW_DECODE:
-            Vid_set_use_hw_decoding(v != 0);
+            next.use_hw_decoding = v != 0;
             break;
         case VP_SETTING_ID_ADV_HW_COLOR: {
             uint8_t m = (v == 0) ? VID_HW_CONV_CPU : VID_HW_CONV_Y2R_X2;
-            Vid_set_use_hw_color_conversion(m);
+            next.use_hw_color_conversion = m;
             break;
         }
         case VP_SETTING_ID_SCREEN_MODE:
@@ -294,7 +277,7 @@ static void set_value(VpSettingId id, int v)
             if (v > 2) v = 2;
             cfg.screen_mode = screen_mode_sem_from_ui(v);
             Sem_set_config(&cfg);
-            vid_panel_refit_layout_refresh_tex();
+            refresh_layout = true;
             break;
         case VP_SETTING_ID_ECO_MODE:
             Sem_get_config(&cfg);
@@ -311,36 +294,35 @@ static void set_value(VpSettingId id, int v)
             int vol = v;
             if (vol < 0) vol = 0;
             if (vol > 100) vol = 100;
-            Vid_set_volume((uint16_t)vol);
+            next.volume = (uint16_t)vol;
             break;
         }
         case VP_SETTING_ID_AUDIO_TRACK:
             if (v < 0 || v > 3) break;
-            vid_player.audio_track = (uint8_t)(3 - v);
+            next.audio_track = (uint8_t)(3 - v);
             break;
         case VP_SETTING_ID_SW_SEEK_DURATION: {
             int s = v;
             if (s < 1) s = 1;
             if (s > 99) s = 99;
-            vid_player.seek_duration = (uint8_t)s;
+            next.seek_duration = (uint8_t)s;
             break;
         }
         case VP_SETTING_ID_SEEK_MODE:
-            vid_player.seek_exact = (v == 0); /* Used from the next seek on. */
+            next.seek_exact = (v == 0); /* Used from the next seek on. */
             break;
         case VP_SETTING_ID_FS_BROWSER_ROOT: {
             int m = v;
             if (m < 0) m = 0;
             if (m > 1) m = 1;
-            vid_player.fs_browser_root_mode = (m == 0) ? VID_FS_BROWSER_ROOT_MOVIE : VID_FS_BROWSER_ROOT_TF;
-            Vid_panel_files_on_root_mode_changed();
+            next.fs_browser_root_mode = (m == 0) ? VID_FS_BROWSER_ROOT_MOVIE : VID_FS_BROWSER_ROOT_TF;
             break;
         }
         case VP_SETTING_ID_OSD: {
             int m = v;
             if (m < 0) m = 0;
             if (m > 1) m = 1;
-            vid_player.osd = (m == 1);
+            next.osd = (m == 1);
             Vid_panel_player_invalidate_cpu_bar_layout();
             break;
         }
@@ -348,36 +330,39 @@ static void set_value(VpSettingId id, int v)
             int m = v;
             if (m < 0) m = 0;
             if (m > 2) m = 2;
-            vid_player.texture_filter_mode = (uint8_t)m;
-            for (uint8_t i = 0; i < VIDEO_BUFFERS; i++)
-                for (uint32_t k = 0; k < EYE_MAX; k++)
-                    Vid_large_texture_set_filter(&vid_player.large_image[i][k], Vid_effective_use_linear_texture_filter(k));
+            next.texture_filter_mode = (uint8_t)m;
+            refresh_layout = true;
             break;
         }
         case VP_SETTING_ID_VIDEO_SCALE: {
             int s = v;
             if (s < 0) s = 0;
             if (s > 1) s = 1;
-            vid_player.video_scale_mode = (uint8_t)s;
-            vid_panel_refit_layout_refresh_tex();
+            next.video_scale_mode = (uint8_t)s;
+            refresh_layout = true;
             break;
         }
         case VP_SETTING_ID_SW_MULTI_DECODE:
-            vid_player.use_multi_threaded_decoding = (v != 0);
+            next.use_multi_threaded_decoding = (v != 0);
             break;
         case VP_SETTING_ID_SW_SBS_SWAP:
-            vid_player.sbs_swap_eyes = (v != 0);
+            next.sbs_swap_eyes = (v != 0);
             break;
 
         case VP_SETTING_ID_SW_SE1_NO_AUDIO:
-            vid_player.disable_audio = (v == 0);
+            next.disable_audio = (v == 0);
             break;
         case VP_SETTING_ID_SW_SE1_NO_VIDEO:
-            vid_player.disable_video = (v == 0);
+            next.disable_video = (v == 0);
             break;
 
         default: return;
     }
+    Vid_settings_apply(next);
+    Player_capture();
+    if (id == VP_SETTING_ID_SKIN) Vid_ui_list_select(Vid_ui_list_selected());
+    if (id == VP_SETTING_ID_FS_BROWSER_ROOT) Vid_panel_files_on_root_mode_changed();
+    if (refresh_layout) Player_refresh_layout();
     Vid_panel_save_soon();
 }
 
@@ -421,8 +406,8 @@ const char *vid_panel_settings_value_text(int row, char *buf, size_t cap)
                 snprintf(buf, cap, "%d s, %s", get_value(VP_SETTING_ID_SW_SEEK_DURATION), option_text(&s_playback_rows[2]));
             else if (d->id == VP_SETTING_ID_ENTER_PICTURE)
                 snprintf(buf, cap, "%s, %s", option_text(&s_picture_rows[0]), option_text(&s_picture_rows[1]));
-            else if (d->id == VP_SETTING_ID_ENTER_SUBTITLES && vid_player.subtitles.enabled)
-                snprintf(buf, cap, "on, %u px", (unsigned)(get_value(VP_SETTING_ID_FONT_SOURCE) ? vid_player.subtitles.sarasa_pixels : vid_player.subtitles.pixels));
+            else if (d->id == VP_SETTING_ID_ENTER_SUBTITLES && Player_view()->settings.subtitles.enabled)
+                snprintf(buf, cap, "on, %u px", (unsigned)(get_value(VP_SETTING_ID_FONT_SOURCE) ? Player_view()->settings.subtitles.sarasa_pixels : Player_view()->settings.subtitles.pixels));
             else if (d->id == VP_SETTING_ID_ENTER_SUBTITLES)
                 snprintf(buf, cap, "off");
             else if (d->id == VP_SETTING_ID_ENTER_SYSTEM)

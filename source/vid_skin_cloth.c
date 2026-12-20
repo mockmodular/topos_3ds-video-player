@@ -290,7 +290,7 @@ static void p_film_text(const VidWatch *w, const VidSeekEngineView *v, float y, 
         const int64_t at = (int64_t)v->display_pos_ms;
         if (at != shown) {
             shown = at;
-            known = vid_player.subtitles.enabled && VidSub_snapshot(at, text);
+            known = Player_view()->settings.subtitles.enabled && VidSub_snapshot(at, text);
         }
         if (!known) {
             const double by = v->display_pos_ms - vid_skin.origin_ms;
@@ -317,10 +317,10 @@ static void p_film_text(const VidWatch *w, const VidSeekEngineView *v, float y, 
     const char *first = Vid_ui_status(buf, sizeof(buf));
     char second[64];
     if (Vid_ui_volume_shown()) {
-        snprintf(buf, sizeof(buf), "volume %u", (unsigned)vid_player.volume);
+        snprintf(buf, sizeof(buf), "volume %u", (unsigned)Player_view()->settings.volume);
         first = buf;
     } else if (Vid_ui_subtitle_shown())
-        first = vid_player.subtitles.enabled ? "subtitles on" : "subtitles off";
+        first = Player_view()->settings.subtitles.enabled ? "subtitles on" : "subtitles off";
     else if (vid_skin.undo_ms >= 0.0)
         first = "b: go back to";
     else if (!first[0]) {

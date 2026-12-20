@@ -198,7 +198,7 @@ static void vid_decode_start_seek(double target_ms)
 		vid_player.seek_demux_pos_ms = Util_max_d(target_ms - VID_SEEK_AUDIO_PREROLL_MS, 0.0);
 	// TS/PS seek by DTS, often into the middle of a GOP. Back up on the first
 	// exact attempt to avoid reopening again on the next (too late) keyframe.
-	else if(vid_player.seek_exact && vid_player.video_info[0].needs_seek_preroll)
+	else if(Vid_settings_read().seek_exact && vid_player.video_info[0].needs_seek_preroll)
 	{
 		const double video_end = vid_player.video_info[0].stream_end_ms;
 		// In an audio-only tail, land before the last GOP so that the final
@@ -438,7 +438,9 @@ void Vid_decode_thread(void* arg)
 						uint8_t num_of_video_tracks = 0;
 						/* Snapshot the in-memory setting only for an explicit open.
 						 * Seeking reopens the decoder without changing this selection. */
-						uint8_t requested_audio_track = vid_player.audio_track;
+						VidSettings options = Vid_settings_read();
+						uint8_t requested_audio_track = options.audio_track;
+						vid_player.use_multi_threaded_decoding = options.use_multi_threaded_decoding;
 						Str_data path = { 0, };
 
 						Util_str_init(&path);
@@ -479,8 +481,8 @@ void Vid_decode_thread(void* arg)
 					DEF_LOG_FORMAT("decoder open path=[%s]", DEF_STR_NEVER_NULL(&path));
 
 						/* Advance HW：下一文件打开时应用菜单里已选（pending）配置 */
-						vid_player.use_hw_decoding = vid_player.use_hw_decoding_pending;
-						vid_player.use_hw_color_conversion = vid_player.use_hw_color_conversion_pending;
+						vid_player.use_hw_decoding = options.use_hw_decoding;
+						vid_player.use_hw_color_conversion = options.use_hw_color_conversion;
 
 					DEF_LOG_RESULT_SMART(result, Util_decoder_open_file(path.buffer, &num_of_audio_tracks, &num_of_video_tracks, DEF_VID_DECORDER_SESSION_ID), (result == DEF_SUCCESS), result);
 
@@ -494,7 +496,7 @@ void Vid_decode_thread(void* arg)
 					Util_str_free(&path);
 
 						//Overwirte number of tracks if disable flag is set.
-						if(vid_player.disable_audio)
+						if(options.disable_audio)
 						{
 							num_of_audio_tracks = 0;
 							for(uint8_t i = 0; i < DEF_DECODER_MAX_AUDIO_TRACKS; i++)
@@ -503,7 +505,7 @@ void Vid_decode_thread(void* arg)
 								strcpy(vid_player.audio_info[i].short_format_name, "disabled");
 							}
 						}
-						if(vid_player.disable_video)
+						if(options.disable_video)
 						{
 							num_of_video_tracks = 0;
 							for(uint32_t i = 0; i < EYE_MAX; i++)
@@ -1294,7 +1296,7 @@ void Vid_decode_thread(void* arg)
 									Util_converter_y2r_init();
 							}
 
-							if(reopen_ok && !vid_player.seek_exact && Vid_has_video(vid_player.num_of_video_tracks, vid_player.video_frametime))
+							if(reopen_ok && !Vid_settings_read().seek_exact && Vid_has_video(vid_player.num_of_video_tracks, vid_player.video_frametime))
 								vid_decode_move_target_to_keyframe();
 
 							// A subtitle may begin before the GOP that contains the seek target.

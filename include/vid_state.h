@@ -57,8 +57,6 @@
 #define VID_SEEK_MAX_LATE_AUDIO_CHUNKS				(uint16_t)(1000)
 
 #define RAM_TO_KEEP_BASE							(uint32_t)(1000 * 1000 * 6)
-/* BUFFERING 结束条件：原始帧和待显示纹理的总数 ≥ 此值（与转码线程里「攒够再播」一致）；buffering 进度条也按该值归一化。 */
-#define VID_FIXED_RESTART_PLAYBACK_THRESHOLD		(uint16_t)(24)
 
 //#define NUM_OF_THREADS_MIN							(uint8_t)(1)
 //#define NUM_OF_THREADS_MAX							(uint8_t)(8)
@@ -71,48 +69,10 @@
 #define NUM_OF_THREADS_MIN							NUM_OF_THREADS_O3DS
 #define NUM_OF_THREADS_MAX							NUM_OF_THREADS_N3DS
 
-#define SETTINGS_ELEMENTS_V0						(uint8_t)(7)
-#define SETTINGS_ELEMENTS_V1						(uint8_t)(9)
-#define SETTINGS_ELEMENTS_V2						(uint8_t)(12)
-#define SETTINGS_ELEMENTS_V3						(uint8_t)(13)
-#define SETTINGS_ELEMENTS_V4						(uint8_t)(16)
-#define SETTINGS_ELEMENTS_V5						(uint8_t)(17)
-#define SETTINGS_ELEMENTS_V6						(uint8_t)(18)
-#define SETTINGS_ELEMENTS_V7						(uint8_t)(16)
-#define SETTINGS_ELEMENTS_V8						(uint8_t)(17)
-#define SETTINGS_ELEMENTS_V9						(uint8_t)(20)
-#define SETTINGS_ELEMENTS_V10						(uint8_t)(21)
-#define SETTINGS_ELEMENTS_V11						(uint8_t)(22)
-#define SETTINGS_ELEMENTS_V12						(uint8_t)(23)
-#define SETTINGS_ELEMENTS_V13						(uint8_t)(24)
-#define SETTINGS_ELEMENTS_V14						(uint8_t)(27)
-#define SETTINGS_ELEMENTS_V15						(uint8_t)(28)
-#define SETTINGS_ELEMENTS_V16						(uint8_t)(29)
-#define SETTINGS_ELEMENTS_V17						(uint8_t)(30)
-#define SETTINGS_ELEMENTS_V18						(uint8_t)(35)
-#define SETTINGS_ELEMENTS_V19						(uint8_t)(36)
-#define SETTINGS_ELEMENTS_V20						(uint8_t)(38)
-#define SETTINGS_ELEMENTS_V21						(uint8_t)(39)
-#define SETTINGS_ELEMENTS_V22						(uint8_t)(40)
-#define SETTINGS_ELEMENTS_NEWEST					(uint8_t)(SETTINGS_ELEMENTS_V22)
-
-/* File browser top level: TF root vs sdmc:/movies（若不存在则尝试旧名 sdmc:/movie）。 */
-#define VID_FS_BROWSER_ROOT_MOVIE					(uint8_t)(0)
-#define VID_FS_BROWSER_ROOT_TF						(uint8_t)(1)
-
 /* Dav1d / frame-worker: registered decode job handles (see frame_worker_thread_* in vid_worker.c). */
 #define DEBUG_GRAPH_TEMP_ELEMENTS					(uint16_t)(32)
 
 #define QUEUE_OP_TIMEOUT_US							(uint64_t)(DEF_UTIL_MS_TO_US(100))
-
-/** Texture filter mode (vid_settings.txt <20>; <0> remains legacy “not nearest” for old parsers). */
-#define VID_TEX_FILTER_BILINEAR						((uint8_t)0)
-#define VID_TEX_FILTER_NEAREST						((uint8_t)1)
-#define VID_TEX_FILTER_AUTO							((uint8_t)2)
-
-/** Top-screen scale: pixel-perfect 1:1 (2D + size rules) vs aspect fit (default). <21> in vid_settings.txt */
-#define VID_SCALE_PIXEL_PERFECT						((uint8_t)0)
-#define VID_SCALE_FIT								((uint8_t)1)
 
 #define TOP_SCREEN_WIDTH							(uint16_t)(400)
 #define TOP_SCREEN_HEIGHT							(uint16_t)(240)
@@ -272,33 +232,11 @@ typedef struct
 	bool thread_suspend;
 	Str_data status;
 
-	//Settings (can be changed while playing videos).
-	bool auto_dim_5s;
-	uint8_t fs_browser_root_mode;	/* VID_FS_BROWSER_ROOT_MOVIE or VID_FS_BROWSER_ROOT_TF */
-	bool    osd;			/* true = full bottom-screen info (codec/cpu/fps/thumb…); false = progress+time+seek+chrome buttons only */
-	uint8_t texture_filter_mode;	/* VID_TEX_FILTER_BILINEAR / NEAREST / AUTO */
-	uint8_t video_scale_mode;		/* VID_SCALE_PIXEL_PERFECT / VID_SCALE_FIT */
-	uint8_t seek_duration;
-	VidSubPrefs subtitles;
-	uint8_t font_choice;
-	bool sarasa;            /* Font source, independent of the saved system region. */
-	uint8_t skin;				/* VID_SKIN_*, vid_skin.h */
-	uint8_t pad_turn;			/* VID_TURN_*, vid_skin.h */
-	bool seek_exact;			/* true = start exactly at the chosen time; false (default) = at the keyframe before it. */
-	uint16_t volume;			/* NDSP output volume, 0–100; queued PCM remains unscaled. */
-	uint8_t audio_track;		/* Preferred audio index, 0–3; applied on the next explicit file open. */
-
-	//Settings (can NOT be changed while playing videos).
-	bool disable_audio;
-	bool disable_video;
+	// Decoder choices frozen at open, including seek/reopen.
 	bool use_hw_decoding;
-	uint8_t use_hw_color_conversion;	//VID_HW_CONV_CPU/Y2R_X2/NEON_Y2R
-	/** Advance 菜单 HW 选项：已载入文件时只写 pending，下次打开/解码 open 时再拷入上面两字段。 */
-	bool use_hw_decoding_pending;
-	uint8_t use_hw_color_conversion_pending;
+	uint8_t use_hw_color_conversion;
 	bool use_multi_threaded_decoding;
 	bool is_sbs_3d;
-	bool sbs_swap_eyes;
 
 	//Other settings (user doesn't have permission to change).
 	uint8_t num_of_threads;

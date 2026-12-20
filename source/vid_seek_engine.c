@@ -130,7 +130,7 @@ void VidSeekEngine_on_bar_commit(void)
 
 void VidSeekEngine_on_kbd_lr_preview_fwd(void)
 {
-	const double step = DEF_UTIL_S_TO_MS_D(vid_player.seek_duration);
+	const double step = DEF_UTIL_S_TO_MS_D(Vid_settings_read().seek_duration);
 
 	if(!seek_engine_can_submit())
 	{
@@ -155,7 +155,7 @@ void VidSeekEngine_on_kbd_lr_preview_fwd(void)
 
 void VidSeekEngine_on_kbd_lr_preview_back(void)
 {
-	const double step = DEF_UTIL_S_TO_MS_D(vid_player.seek_duration);
+	const double step = DEF_UTIL_S_TO_MS_D(Vid_settings_read().seek_duration);
 
 	if(!seek_engine_can_submit())
 	{
