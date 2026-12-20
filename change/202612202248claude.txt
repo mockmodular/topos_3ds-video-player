@@ -1,0 +1,36 @@
+2026-12-20 22:48  Claude
+
+清理无用资源、旧构建产物、死代码和没用到的库
+
+1. romfs 无用资源（约 4.7 MB）
+- 删除 romfs/gfx/font（85 个旧字体）、gfx/cert/cacert.pem、gfx/msg、gfx/draw/icon、gfx/draw/video_player，以及 WiFi、电池、充电、eco 图标。这些都没有代码使用。
+- draw.c 启动时不再加载这几张图标，只加载 square.t3x。现用的 romfs/sarasa 没有改动。
+
+2. build/ 目录
+- 取消 git 跟踪并删除。里面的 .o 是 5 月的旧产物，不先 make clean 就编译，有可能被链接进新程序。.gitignore 本来就忽略 /build。
+
+3. 死代码
+- 删除 63 个没有调用的函数，连同声明、说明和禁用时的替代宏。主要在 file.c、converter.c、util.c、draw.c、decoder.c、err.c。
+- 删除 yuv420p_rgb565le.s、yuv420p_rgb888le.s，以及随之失效的编译开关、错误文字宏、图标路径宏和只写不读的变量。
+- 保留 test.s，里面的 memcpy_asm 正在使用。保留 posix_memalign 和 __wrap_APT_GetAppCpuTimeLimit，它们和链接器替换有关。
+- util.c 补上 limits.h，以前靠 mbedtls 间接引入。
+- scripts/check_mvd_output.py 同步删除一个已不存在的变量。
+- source 和 include 共改动 47 个文件，净减约 3,200 行。
+
+4. 没用的库、脚本和杂项
+- 删除 curl、nghttp2、mbedtls（含 psa）、stb_image 的库、头文件和编译说明，更新 library/_devkitpro_install.md 和 ffmpeg_build.md 里的链接。
+- 删除 third_party/libmpeg2、scripts/gen_decoder_mvd.py、scripts/gen_decoder_video_soft.py、resource/icon_backup.png、UTF8。
+
+结果
+- topos-latest.3dsx：23,551,648 → 18,825,164 字节。
+- topos-latest.cia：20,390,848 → 15,627,200 字节。
+- 带调试符号的 elf 和 map 放在 ../osd-test/symbols-0.12.4-cleanup，查崩溃时用。
+- 删除的文件和旧安装包都能从 git 提交 0bc55ca 恢复。
+
+测试
+- Windows devkitPro 编译 3DSX 和 CIA，0 个警告。打开日志（DEF_NO_LOG=0）的版本也能编译。
+- 和清理前的程序对比函数符号，没有少掉仍在使用的函数。
+- Azahar：启动、文件列表（中日韩文件名）、播放 MPEG-2 视频、跳转、设置页、切换到 classic 主题，正常。
+- 检查脚本：sarasa、panel_font、audio_track、settings_path、timeline、y2r_frame_ref、playback_flow、packet_refill、subtitle_encoding、bottom_lcd、mvd_output --quick 通过。
+- 没有跑成：check_demux_audio、check_subtitles 在清理前后都报同样的错误。check_mvd_output 完整模式需要的 wmmfr3d_h264.mkv 不在项目里。
+- 没有测试 H.264 播放，没有在真机上测试，没有安装 CIA。没有提交到 Git。

@@ -87,24 +87,6 @@ void Util_speaker_pause(uint8_t play_ch);
 void Util_speaker_resume(uint8_t play_ch);
 
 /**
- * @brief Check whether audio playback is paused.
- * Always return false if speaker API is not initialized.
- * @param play_ch (in) Internal speaker ch (0 ~ 23).
- * @return True if play_ch is paused, otherwise false.
- * @warning Thread dangerous (untested).
-*/
-bool Util_speaker_is_paused(uint8_t play_ch);
-
-/**
- * @brief Check whether audio is playing.
- * Always return false if speaker API is not initialized.
- * @param play_ch (in) Internal speaker ch (0 ~ 23).
- * @return True if play_ch is playing, otherwise false.
- * @warning Thread dangerous (untested).
-*/
-bool Util_speaker_is_playing(uint8_t play_ch);
-
-/**
  * @brief Uninitialize a speaker.
  * Do nothing if speaker API is not initialized.
  * @warning Thread dangerous (untested).
@@ -122,8 +104,6 @@ void Util_speaker_exit(void);
 #define Util_speaker_clear_buffer(...)
 #define Util_speaker_pause(...)
 #define Util_speaker_resume(...)
-#define Util_speaker_is_paused(...) false
-#define Util_speaker_is_playing(...) false
 #define Util_speaker_exit()
 
 #endif //DEF_SPEAKER_API_ENABLE

@@ -94,88 +94,12 @@ bool Util_err_query_show_flag(void)
 	return util_err_show_flag;
 }
 
-void Util_err_set_error_message(const char* summary, const char* description, const char* location, uint32_t error_code)
-{
-	if(!util_err_init)
-		return;
-
-	if(!summary || !description || !location)
-		return;
-
-	Util_err_clear_error_message();
-	Util_str_set(&util_err_summary, summary);
-	Util_str_set(&util_err_description, description);
-	Util_str_set(&util_err_location, location);
-
-	if(error_code == DEF_ERR_NO_RESULT_CODE)
-		Util_str_set(&util_err_code, "N/A");
-	else
-		Util_str_format(&util_err_code, "0x%" PRIX32, error_code);
-}
-
 void Util_err_set_show_flag(bool flag)
 {
 	if(!util_err_init)
 		return;
 
 	util_err_show_flag = flag;
-}
-
-void Util_err_clear_error_message(void)
-{
-	Str_data* str_list[] = { &util_err_summary, &util_err_description, &util_err_location, &util_err_code, };
-
-	if(!util_err_init)
-		return;
-
-	for(uint8_t i = 0; i < DEF_UTIL_ARRAY_NUM_OF_ELEMENTS(str_list); i++)
-		Util_str_set(str_list[i], "N/A");
-}
-
-const char* Util_err_get_error_msg(uint32_t result)
-{
-	if(!util_err_init)
-		return "";
-
-	switch (result)
-	{
-		case DEF_SUCCESS:
-			return "";
-		case DEF_ERR_OTHER:
-			return DEF_ERR_OTHER_STR;
-		case DEF_ERR_OUT_OF_MEMORY:
-			return DEF_ERR_OUT_OF_MEMORY_STR;
-		case DEF_ERR_OUT_OF_LINEAR_MEMORY:
-			return DEF_ERR_OUT_OF_LINEAR_MEMORY_STR;
-		case DEF_ERR_GAS_RETURNED_NOT_SUCCESS:
-			return DEF_ERR_GAS_RETURNED_NOT_SUCCESS_STR;
-		case DEF_ERR_STB_IMG_RETURNED_NOT_SUCCESS:
-			return DEF_ERR_STB_IMG_RETURNED_NOT_SUCCESS_STR;
-		case DEF_ERR_FFMPEG_RETURNED_NOT_SUCCESS:
-			return DEF_ERR_FFMPEG_RETURNED_NOT_SUCCESS_STR;
-		case DEF_ERR_INVALID_ARG:
-			return DEF_ERR_INVALID_ARG_STR;
-		case DEF_ERR_JSMN_RETURNED_NOT_SUCCESS:
-			return DEF_ERR_JSMN_RETURNED_NOT_SUCCESS_STR;
-		case DEF_ERR_TRY_AGAIN:
-			return DEF_ERR_TRY_AGAIN_STR;
-		case DEF_ERR_ALREADY_INITIALIZED:
-			return DEF_ERR_ALREADY_INITIALIZED_STR;
-		case DEF_ERR_NOT_INITIALIZED:
-			return DEF_ERR_NOT_INITIALIZED_STR;
-		case DEF_ERR_NEED_MORE_INPUT:
-			return DEF_ERR_NEED_MORE_INPUT_STR;
-		case DEF_ERR_DECODER_TRY_AGAIN_NO_OUTPUT:
-			return DEF_ERR_DECODER_TRY_AGAIN_NO_OUTPUT_STR;
-		case DEF_ERR_DECODER_TRY_AGAIN:
-			return DEF_ERR_DECODER_TRY_AGAIN_STR;
-		case DEF_ERR_MBEDTLS_RETURNED_NOT_SUCCESS:
-			return DEF_ERR_MBEDTLS_RETURNED_NOT_SUCCESS_STR;
-		case DEF_ERR_DISABLED:
-			return DEF_ERR_DISABLED_STR;
-		default:
-			return "Something went wrong (likely Nintendo API error).";
-	}
 }
 
 void Util_err_main(const Hid_info* key)

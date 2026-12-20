@@ -269,26 +269,6 @@ void Util_speaker_resume(uint8_t play_ch)
 	ndspChnSetPaused(play_ch, false);
 }
 
-bool Util_speaker_is_paused(uint8_t play_ch)
-{
-	if(!util_speaker_init)
-		return false;
-	else if(play_ch >= NUM_OF_CH)
-		return false;
-	else
-		return ndspChnIsPaused(play_ch);
-}
-
-bool Util_speaker_is_playing(uint8_t play_ch)
-{
-	if(!util_speaker_init)
-		return false;
-	else if(play_ch >= NUM_OF_CH)
-		return false;
-	else
-		return ndspChnIsPlaying(play_ch);
-}
-
 void Util_speaker_exit(void)
 {
 	LightLock_Lock(&util_speaker_control_lock);

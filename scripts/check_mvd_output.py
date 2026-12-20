@@ -83,7 +83,6 @@ static uint64_t osGetTime(void){return clock_ms++;}
 static void svcSleepThread(int ns){assert(ns>0);}
 static AVFrame *mvd_unfinished_output;
 static bool util_mvd_video_decoder_first,util_mvd_video_decoder_should_skip_process_nal_unit;
-static bool util_mvd_video_decoder_changeable_buffer_size;
 static uint8_t *util_mvd_video_decoder_packet;
 static uint32_t util_mvd_video_decoder_packet_size;
 static int util_mvd_video_decoder_next_cached_pts_index,util_mvd_video_decoder_current_cached_pts_index;

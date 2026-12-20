@@ -60,14 +60,6 @@ uint32_t Util_queue_get(Queue_data* queue, uint32_t* event_id, void** data, int6
 bool Util_queue_check_event_exist(const Queue_data* queue, uint32_t event_id);
 
 /**
- * @brief Check how many spaces left in the queue.
- * Always return 0 if queue is not initialized.
- * @param queue (in) Pointer for the queue.
- * @note Thread safe.
-*/
-uint32_t Util_queue_get_free_space(const Queue_data* queue);
-
-/**
  * @brief Delete the queue and if any, free all data in the queue.
  * Do nothing if queue is not initialized.
  * @param queue (in/out) Pointer for the queue.

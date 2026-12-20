@@ -58,14 +58,6 @@ bool Draw_is_refresh_needed(void);
 void Draw_set_refresh_needed(bool is_refresh_needed);
 
 /**
- * @brief Query frametime.
- * Always return 0 if draw API is not initialized.
- * @return Frametime (in ms).
- * @warning Thread dangerous (untested).
-*/
-double Draw_query_frametime(void);
-
-/**
  * @brief Query framerate.
  * Always return 0 if draw API is not initialized.
  * @return Framerate (average of 10 frames).
@@ -132,19 +124,6 @@ void Draw_set_texture_filter(Draw_image_data* image, bool filter);
 Draw_image_data Draw_get_empty_image(void);
 
 /**
- * @brief Get text size.
- * Do nothing if draw API is not initialized.
- * @param text (in) Text.
- * @param text_size_x (in) Font size for X direction.
- * @param text_size_y (in) Font size for Y direction.
- * @param out_text_size_x (out) Text width (in px).
- * @param out_text_size_y (out) Text height (in px).
- * @warning Thread dangerous (untested).
- * @warning Call it only from rendering thread.
-*/
-void Draw_get_text_size(const char* text, float text_size_x, float text_size_y, double* out_text_size_x, double* out_text_size_y);
-
-/**
  * @brief Draw text.
  * Do nothing if draw API is not initialized.
  * @param text (in) Text.
@@ -158,27 +137,6 @@ void Draw_get_text_size(const char* text, float text_size_x, float text_size_y, 
 */
 void Draw_c(const char* text, float x, float y, float text_size_x, float text_size_y, uint32_t abgr8888);
 void Draw(const Str_data* text, float x, float y, float text_size_x, float text_size_y, uint32_t abgr8888);
-
-/**
- * @brief Draw text with specified alignment.
- * Do nothing if draw API is not initialized.
- * @param text (in) Text.
- * @param x (in) X position (in px).
- * @param y (in) Y position (in px).
- * @param text_size_x (in) Font size for X direction.
- * @param text_size_y (in) Font size for Y direction.
- * @param abgr8888 (in) Font color.
- * @param x_align (in) Text align for x direction.
- * @param y_align (in) Text align for y direction.
- * @param x_size (in) If align is DRAW_X_ALIGN_LEFT, this is ignored otherwise virtual box width (in px).
- * @param y_size (in) If align is DRAW_Y_ALIGN_TOP, this is ignored otherwise virtual box height (in px).
- * @warning Thread dangerous (untested).
- * @warning Call it only from rendering thread.
-*/
-void Draw_align_c(const char* text, float x, float y, float text_size_x, float text_size_y, uint32_t abgr8888,
-Draw_text_align_x x_align, Draw_text_align_y y_align, float box_size_x, float box_size_y);
-void Draw_align(const Str_data* text, float x, float y, float text_size_x, float text_size_y, uint32_t abgr8888,
-Draw_text_align_x x_align, Draw_text_align_y y_align, float box_size_x, float box_size_y);
 
 /**
  * @brief Draw text with background (and specified alignment).
@@ -199,18 +157,8 @@ Draw_text_align_x x_align, Draw_text_align_y y_align, float box_size_x, float bo
  * @warning Thread dangerous (untested).
  * @warning Call it only from rendering thread.
 */
-void Draw_with_background_c(const char* text, float x, float y, float text_size_x, float text_size_y, uint32_t abgr8888, Draw_text_align_x x_align,
-Draw_text_align_y y_align, float box_size_x, float box_size_y, Draw_background texture_position, Draw_image_data* background_image, uint32_t texture_abgr8888);
 void Draw_with_background(const Str_data* text, float x, float y, float text_size_x, float text_size_y, uint32_t abgr8888, Draw_text_align_x x_align,
 Draw_text_align_y y_align, float box_size_x, float box_size_y, Draw_background texture_position, Draw_image_data* background_image, uint32_t texture_abgr8888);
-
-/**
- * @brief Get free sheet index that can be used for Draw_load_texture().
- * Always return UINT32_MAX if draw API is not initialized.
- * @return Free sheet index.
- * @warning Thread dangerous (untested).
-*/
-uint32_t Draw_get_free_sheet_num(void);
 
 /**
  * @brief Load texture data from .t3x file.
@@ -231,34 +179,6 @@ uint32_t Draw_load_texture(const char* file_path, uint32_t sheet_map_num, C2D_Im
  * @warning Thread dangerous (untested).
 */
 void Draw_free_texture(uint32_t sheet_map_num);
-
-/**
- * @brief Draw top UI.
- * Do nothing if draw API is not initialized.
- * @param is_eco (in) Whether eco mode is enabled
- * @param is_charging (in) Whether charger is active.
- * @param wifi_signal (in) Wifi signal strength.
- * @param battery_level (in) Battery level in %.
- * @param message (in) Optional message, can be NULL.
- * @warning Thread dangerous (untested).
- * @warning Call it only from rendering thread.
-*/
-void Draw_top_ui(bool is_eco, bool is_charging, uint8_t wifi_signal, uint8_t battery_level, const char* message);
-
-/**
- * @brief Draw bottom UI.
- * Do nothing if draw API is not initialized.
- * @warning Thread dangerous (untested).
- * @warning Call it only from rendering thread.
-*/
-void Draw_bot_ui(void);
-
-/**
- * @brief Get bottom UI's button.
- * @return Bottom UI's button.
- * @warning Thread dangerous (untested).
-*/
-Draw_image_data* Draw_get_bot_ui_button(void);
 
 /**
  * @brief Draw texture.
@@ -290,32 +210,6 @@ void Draw_texture(Draw_image_data* image, uint32_t abgr8888, float x, float y, f
  * @warning Call it only from rendering thread.
 */
 void Draw_texture_with_rotation(Draw_image_data* image, uint32_t abgr8888, float x, float y, float x_size, float y_size, float angle, float center_x, float center_y);
-
-/**
- * @brief Draw line.
- * Do nothing if draw API is not initialized.
- * @param x_0 (in) Initial x position.
- * @param y_0 (in) Initial y position.
- * @param abgr8888_0 (in) Initial line color.
- * @param x_1 (in) Final x position.
- * @param y_1 (in) Final y position.
- * @param abgr8888_1 (in) Final line color.
- * @param width (in) Line width.
- * @warning Thread dangerous (untested).
- * @warning Call it only from rendering thread.
-*/
-void Draw_line(float x_0, float y_0, uint32_t abgr8888_0, float x_1, float y_1, uint32_t abgr8888_1, float width);
-
-/**
- * @brief Draw debug info.
- * Do nothing if draw API is not initialized.
- * @param is_night Whether night mode is enabled.
- * @param free_ram Free heap size in bytes.
- * @param free_linear_ram Free linear RAM size in bytes.
- * @warning Thread dangerous (untested).
- * @warning Call it only from rendering thread.
-*/
-void Draw_debug_info(bool is_night, uint32_t free_ram, uint32_t free_linear_ram);
 
 /**
  * @brief Ready frame for drawing.

@@ -19,23 +19,6 @@ uint32_t Util_watch_init(void);
 void Util_watch_exit(void);
 
 /**
- * @brief Get watch usage.
- * Always return 0 if watch API is not initialized.
- * @param handle (in) Watch handle to check.
- * @return Number of watched variables.
- * @note Thread safe.
-*/
-uint32_t Util_watch_get_usage(Watch_handle handle);
-
-/**
- * @brief Get total watch usage.
- * Always return 0 if watch API is not initialized.
- * @return Number of total watched variables.
- * @note Thread safe.
-*/
-uint32_t Util_watch_get_total_usage(void);
-
-/**
  * @brief Add a variable to watch list.
  * Do nothing if watch API is not initialized.
  * @param handle (in) Watch handle to link with.

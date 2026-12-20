@@ -124,17 +124,6 @@ void Vid_fit_to_screen(uint16_t screen_width, uint16_t screen_height, Vid_eye ey
 
 }
 
-void Vid_change_video_size(double change_px, Vid_eye eye_index)
-{
-	uint32_t vw, vh;
-
-	Vid_video_presentation_wh(eye_index, &vw, &vh);
-	double current_width = (double)vw * vid_player.video_zoom[eye_index];
-
-	if(vw != 0 && vh != 0)
-		vid_player.video_zoom[eye_index] = (1.0 / ((double)vw / (current_width + change_px)));
-}
-
 bool Vid_bottom_lcd_lit(void)
 {
 	Sem_config c = { 0, };
@@ -148,11 +137,6 @@ bool Vid_player_top_should_fill_black(void)
 	if(vid_player.panel != VID_PANEL_PLAYER)
 		return false;
 	return !Vid_bottom_lcd_lit();
-}
-
-void Vid_enter_full_screen(void)
-{
-	Sem_set_bottom_lcd(false);
 }
 
 void Vid_exit_full_screen(void)

@@ -65,45 +65,11 @@ uint32_t Util_parse_file(const char* source_data, uint32_t expected_items, Str_d
 uint32_t Util_convert_seconds_to_time(double input_seconds, Str_data* time_string);
 
 /**
- * @brief Convert [\n](new line), ["](double quote) and [\](backslash) to escape expression.
- * @param text (in) Input text.
- * @param escaped_text (out) Escaped text.
- * @return On success DEF_SUCCESS, on failure DEF_ERR_*.
- * @note Thread safe.
-*/
-uint32_t Util_encode_to_escape(const char* text, Str_data* escaped_text);
-
-/**
- * @brief Encode text with base64.
- * @param text (in) Text to be encoded.
- * @param encoded_text (out) Encoded text.
- * @return On success DEF_SUCCESS, on failure DEF_ERR_*.
- * @note Thread safe.
-*/
-uint32_t Util_base64_encode(const char* text, Str_data* encoded_text);
-
-/**
- * @brief Decode base64.
- * @param encoded_text (in) Encoded text to be decoded.
- * @param text (out) Decoded text.
- * @return On success DEF_SUCCESS, on failure DEF_ERR_*.
- * @note Thread safe.
-*/
-uint32_t Util_base64_decode(const char* encoded_text, Str_data* text);
-
-/**
  * @brief Check free linear memory size.
  * @return Free linear memory size.
  * @note Thread safe.
 */
 uint32_t Util_check_free_linear_space(void);
-
-/**
- * @brief Check free memory size.
- * @return Free memory size.
- * @warning Thread dangerous (untested).
-*/
-uint32_t Util_check_free_ram(void);
 
 /**
  * @brief Check if specified core is available (can make a thread).
@@ -112,9 +78,6 @@ uint32_t Util_check_free_ram(void);
  * @note Thread safe.
 */
 bool Util_is_core_available(uint8_t core_id);
-
-/** 已初始化的 util 上，统计 0..3 号 CPU 中 thread 探测为可用的数量（与 CFG 无关）。 */
-uint8_t Util_available_cpu_core_count(void);
 
 /** Util_init 时探测并冻结的可用核心数；进程内不变。未 init 前保底返回 4。 */
 uint8_t Util_boot_cpu_core_count(void);
@@ -161,15 +124,5 @@ double Util_min_d(double value_0, double value_1);
  * @note Thread safe.
 */
 double Util_max_d(double value_0, double value_1);
-
-/**
- * @brief Get difference (distance) between new value and old value.
- * @param new_value (in) New value to use.
- * @param old_value (in) Old value to use.
- * @param max_value (in) Maximum value before wrapping to 0 (e.g. if max_value == 213, value range is 0-213).
- * @return Difference (distance between new and old).
- * @note Thread safe.
-*/
-uint64_t Util_get_diff(uint64_t new_value, uint64_t old_value, uint64_t max_value);
 
 #endif //!defined(DEF_UTIL_H)

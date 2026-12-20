@@ -27,7 +27,6 @@ static bool util_video_decoder_init[DEF_DECODER_MAX_SESSIONS][DEF_DECODER_MAX_VI
 static bool util_video_decoder_frame_cores[4] = { 0, };
 static bool util_video_decoder_slice_cores[4] = { 0, };
 static int util_video_decoder_worker_start_core = 0;
-static bool util_video_decoder_changeable_buffer_size[DEF_DECODER_MAX_SESSIONS][DEF_DECODER_MAX_VIDEO_TRACKS] = { 0, };
 static bool util_video_decoder_cache_packet_ready[DEF_DECODER_MAX_SESSIONS][DEF_DECODER_MAX_VIDEO_TRACKS] = { 0, };
 static bool util_video_decoder_packet_ready[DEF_DECODER_MAX_SESSIONS][DEF_DECODER_MAX_VIDEO_TRACKS] = { 0, };
 /* True once the end-of-stream (NULL) packet was sent; the codec then only returns delayed frames. */
@@ -465,7 +464,6 @@ uint32_t DecoderVideoSoft_init(uint8_t low_resolution, uint8_t num_of_video_trac
 
 
 		util_video_decoder_max_raw_image[session][i] = DEF_DECODER_MAX_RAW_IMAGE;
-		util_video_decoder_changeable_buffer_size[session][i] = true;
 		util_video_decoder_draining[session][i] = false;
 		util_video_decoder_skip_before_ms[session][i] = -1;
 		util_video_decoder_init[session][i] = true;
@@ -678,30 +676,6 @@ void DecoderVideoSoft_skip_packet(uint8_t packet_index, uint8_t session)
 	util_video_decoder_cache_packet_ready[session][packet_index] = false;
 }
 
-void DecoderVideoSoft_set_raw_image_buffer_size(uint32_t max_num_of_buffer, uint8_t packet_index, uint8_t session)
-{
-	if(session >= DEF_DECODER_MAX_SESSIONS || packet_index >= DEF_DECODER_MAX_VIDEO_TRACKS
-	|| max_num_of_buffer < 3 || max_num_of_buffer > DEF_DECODER_MAX_RAW_IMAGE)
-		return;
-
-	if(!DecoderDemux_is_opened(session) || !util_video_decoder_init[session][packet_index]
-	|| !util_video_decoder_changeable_buffer_size[session][packet_index])
-		return;
-
-	util_video_decoder_max_raw_image[session][packet_index] = max_num_of_buffer;
-}
-
-uint32_t DecoderVideoSoft_get_raw_image_buffer_size(uint8_t packet_index, uint8_t session)
-{
-	if(session >= DEF_DECODER_MAX_SESSIONS || packet_index >= DEF_DECODER_MAX_VIDEO_TRACKS)
-		return 0;
-
-	if(!DecoderDemux_is_opened(session) || !util_video_decoder_init[session][packet_index])
-		return 0;
-
-	return util_video_decoder_max_raw_image[session][packet_index];
-}
-
 void DecoderVideoSoft_set_skip_before(double pos_ms, uint8_t packet_index, uint8_t session)
 {
 	if(session >= DEF_DECODER_MAX_SESSIONS || packet_index >= DEF_DECODER_MAX_VIDEO_TRACKS)
@@ -757,7 +731,6 @@ uint32_t DecoderVideoSoft_decode(uint8_t packet_index, uint8_t session)
 		util_video_decoder_draining[session][packet_index] = false;
 	}
 
-	util_video_decoder_changeable_buffer_size[session][packet_index] = false;
 	/* Compare with the active ring size: slots wrap at max_raw_image, so a
 	 * smaller ring would otherwise overwrite frames not yet consumed. */
 	if(__atomic_load_n(&util_video_decoder_available_raw_image[session][packet_index], __ATOMIC_ACQUIRE) >= util_video_decoder_max_raw_image[session][packet_index])
@@ -897,7 +870,6 @@ uint32_t DecoderVideoSoft_drain(uint8_t packet_index, uint8_t session)
 		util_video_decoder_draining[session][packet_index] = true;
 	}
 
-	util_video_decoder_changeable_buffer_size[session][packet_index] = false;
 	buffer_num = util_video_decoder_raw_image_current_index[session][packet_index];
 
 	util_video_decoder_raw_image[session][packet_index][buffer_num] = av_frame_alloc();

@@ -3,9 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define DEF_SEM_ENABLE_ICON
 //#define DEF_SEM_ENABLE_NAME
-#define DEF_SEM_ICON_PATH				(const char*)"romfs:/gfx/draw/icon/sem_icon.t3x"
 #define DEF_SEM_NAME					(const char*)"Settings"
 
 typedef uint8_t Sem_screen_mode;
@@ -70,9 +68,6 @@ void Sem_get_state(Sem_state* state);
 /** Fake model: 255=off（按 Util_boot_cpu_core_count：4→N3DS 档否则 O3DS 档），0/1=强制 O/N 档。 */
 uint8_t Sem_query_fake_model(void);
 void Sem_set_fake_model(uint8_t fake_model);
-
-/** Queue a log dump (same worker as sem Advanced “Dump logs”; ignored if one is already pending). */
-void Sem_request_log_dump(void);
 
 void Sem_init(void);
 

@@ -127,23 +127,3 @@ bool Vid_cmd_pop(VidCmd *out)
 	vid_cmd_unlock();
 	return ok;
 }
-
-uint32_t Vid_cmd_count(void)
-{
-	uint32_t n;
-
-	vid_cmd_lock();
-	n = g_vid_cmd_count;
-	vid_cmd_unlock();
-	return n;
-}
-
-uint32_t Vid_cmd_dropped_total(void)
-{
-	uint32_t n;
-
-	vid_cmd_lock();
-	n = g_vid_cmd_drop_total;
-	vid_cmd_unlock();
-	return n;
-}

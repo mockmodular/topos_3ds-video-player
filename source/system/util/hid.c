@@ -179,16 +179,6 @@ uint32_t Util_hid_query_key_state(Hid_info* out_key_state)
 	return DEF_ERR_INVALID_ARG;
 }
 
-void Util_hid_reset_afk_time(void)
-{
-	if(!util_hid_init)
-		return;
-
-	Util_sync_lock(&util_hid_data_mutex, UINT64_MAX);
-	util_hid_info.afk_time_ms = 0;
-	Util_sync_unlock(&util_hid_data_mutex);
-}
-
 void Util_hid_reset_key_state(Hid_key_bit keys)
 {
 	Hid_key clean = { 0, };

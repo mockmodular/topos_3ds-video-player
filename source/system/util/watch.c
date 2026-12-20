@@ -82,39 +82,6 @@ void Util_watch_exit(void)
 	Util_sync_destroy(&util_watch_variables_mutex);
 }
 
-uint32_t Util_watch_get_usage(Watch_handle handle)
-{
-	uint32_t used = 0;
-
-	if(!util_watch_init)
-		return 0;
-
-	if(handle <= WATCH_HANDLE_INVALID || handle >= WATCH_HANDLE_MAX)
-		return 0;
-
-	Util_sync_lock(&util_watch_variables_mutex, UINT64_MAX);
-	used = util_watch_num_of_active[handle];
-	Util_sync_unlock(&util_watch_variables_mutex);
-
-	return used;
-}
-
-uint32_t Util_watch_get_total_usage(void)
-{
-	uint32_t used = 0;
-
-	if(!util_watch_init)
-		return 0;
-
-	Util_sync_lock(&util_watch_variables_mutex, UINT64_MAX);
-	for(uint16_t i = 0; i < (uint16_t)WATCH_HANDLE_MAX; i++)
-		used += util_watch_num_of_active[i];
-
-	Util_sync_unlock(&util_watch_variables_mutex);
-
-	return used;
-}
-
 uint32_t Util_watch_add(Watch_handle handle, const void* variable, uint32_t length)
 {
 	uint32_t used = 0;

@@ -235,18 +235,6 @@ void Sem_set_fake_model(uint8_t fake_model)
 		Sem_persist_fake_model_to_disk();
 }
 
-void Sem_request_log_dump(void)
-{
-	/* Dump logs 设置项已移除，不再排队导出
-	if(!sem_already_init)
-		return;
-	if(sem_dump_log_request)
-		return;
-	sem_dump_log_request = true;
-	*/
-	(void)0;
-}
-
 void Sem_init(void)
 {
 	DEF_LOG_STRING("Initializing...");

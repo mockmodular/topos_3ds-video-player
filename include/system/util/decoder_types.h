@@ -4,7 +4,6 @@
 #include <stdint.h>
 
 #define DEF_DECODER_DMA_ENABLE					/*(bool)(*/true/*)*/	//Enable DMA in video decoder module for faster processing.
-#define DEF_DECODER_IMAGE_API_ENABLE			/*(bool)(*/true/*)*/	//Enable image decoder API. This will use stb_image functions.
 #define DEF_DECODER_VIDEO_AUDIO_API_ENABLE		/*(bool)(*/true/*)*/	//Enable video/audio decoder API. This will use ffmpeg functions.
 
 #define DEF_DECODER_MAX_AUDIO_TRACKS			(uint8_t)(8)

@@ -1376,16 +1376,6 @@ void Vid_panel_list_release(int px, int py)
     }
 }
 
-void Vid_panel_list_go_up(void)
-{
-    if (vid_player.panel == VID_PANEL_FILES) {
-        Vid_panel_back();
-    } else if (vid_player.panel == VID_PANEL_SETTING) {
-        if (vid_panel_settings_can_go_back())
-            vid_panel_settings_go_back();
-    }
-}
-
 void Vid_panel_confirm(void)
 {
     if (vid_player.panel != VID_PANEL_FILES) return;
@@ -1581,7 +1571,6 @@ void Vid_ui_title(const char *file_name, char *out, size_t cap)
 
 bool  Vid_ui_font_missing(void)   { return Font_unavailable(); }
 bool  Vid_ui_about_open(void)     { return s_quick_menu_open; }
-bool  Vid_ui_error_open(void)     { return s_files_play_err_visible; }
 bool  Vid_ui_volume_shown(void)   { return osGetTime() < s_volume_until; }
 bool  Vid_ui_subtitle_shown(void) { return osGetTime() < s_sub_until; }
 float Vid_ui_depth(bool right_eye, float depth) { return p_depth(right_eye, depth); }

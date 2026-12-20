@@ -77,7 +77,5 @@ void Vid_cmd_destroy(void);
 void Vid_cmd_queue_reset(void);
 bool Vid_cmd_push(VidCmd cmd);
 bool Vid_cmd_pop(VidCmd *out);
-uint32_t Vid_cmd_count(void);
-uint32_t Vid_cmd_dropped_total(void);
 
 #endif

@@ -56,22 +56,12 @@ bool Vid_query_running_flag(void)
 	return vid_player.main_run;
 }
 
-uint8_t Vid_get_use_hw_color_conversion(void)
-{
-	return vid_player.use_hw_color_conversion;
-}
-
 void Vid_set_use_hw_color_conversion(uint8_t value)
 {
 	vid_player.use_hw_color_conversion_pending = value;
 	/* 仅完全未占用解码会话时与 active 同步；PREPARE_PLAYING 由解码线程 open 前统一从 pending 拷贝 */
 	if(vid_player.state == PLAYER_STATE_IDLE)
 		vid_player.use_hw_color_conversion = value;
-}
-
-bool Vid_get_use_hw_decoding(void)
-{
-	return vid_player.use_hw_decoding;
 }
 
 void Vid_set_use_hw_decoding(bool value)
@@ -94,13 +84,6 @@ void Vid_resume(void)
 
 	for(uint32_t i = 0; i < EYE_MAX; i++)
 		vid_player.next_frame_update_time[i] = (osGetTime() + vid_player.video_frametime[i]);
-}
-
-void Vid_suspend(void)
-{
-	/* Legacy: used to return to main menu / exit; UI entry points removed. */
-	vid_player.thread_suspend = true;
-	vid_player.main_run = false;
 }
 
 void Vid_init(bool draw)

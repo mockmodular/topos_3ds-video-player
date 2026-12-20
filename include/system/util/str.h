@@ -77,16 +77,6 @@ uint32_t Util_str_vformat(Str_data* string, const char* format_string, va_list a
 uint32_t Util_str_format_append(Str_data* string, const char* format_string, ...) DEF_STR_GCC_FMT_CHECK;
 
 /**
- * @brief va_list version of Util_str_format_append().
- * @param string (in/out) Pointer for target struct.
- * @param format_string (in) Pointer for format string.
- * @param args (in) Additional parameters for format_string.
- * @return On success DEF_SUCCESS, on failure DEF_ERR_*.
- * @note Thread safe.
-*/
-uint32_t Util_str_vformat_append(Str_data* string, const char* format_string, va_list args);
-
-/**
  * @brief Resize string buffer size.
  * @note If new_capacity is less than current string length,
  * string data WILL BE TRUNCATED to length of new_capacity.

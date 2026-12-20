@@ -185,11 +185,6 @@ uint32_t Util_str_format_append(Str_data* string, const char* format_string, ...
 	return result;
 }
 
-uint32_t Util_str_vformat_append(Str_data* string, const char* format_string, va_list args)
-{
-	return Util_str_vformat_internal(string, true, format_string, args);
-}
-
 uint32_t Util_str_resize(Str_data* string, uint32_t new_capacity)
 {
 	char* temp_buffer = NULL;

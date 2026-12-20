@@ -26,19 +26,6 @@ uint32_t Vid_get_min_texture_size(uint32_t width_or_height)
 		return 1024;
 }
 
-bool Vid_texture_dimensions_prefer_nearest(uint32_t codec_width, uint32_t codec_height)
-{
-	if(codec_width == 0 || codec_height == 0)
-		return false;
-	/* 240p + 偶数宽：含 400/640/800×240（800×240 不必单独写宽=800，避免 800×600 等误伤） */
-	if(codec_height == 240u && (codec_width & 1u) == 0u)
-		return true;
-	/* 400 宽 + 偶数高：如 400×360；400×240 已由上行覆盖 */
-	if(codec_width == 400u && (codec_height & 1u) == 0u)
-		return true;
-	return false;
-}
-
 void Vid_large_texture_free(Large_image* large_image_data)
 {
 	if(!large_image_data || !large_image_data->images)

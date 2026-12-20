@@ -16,11 +16,6 @@
 #include "system/util/media_types.h"
 #include "system/util/util.h"
 
-#if DEF_DECODER_IMAGE_API_ENABLE
-#define STB_IMAGE_IMPLEMENTATION
-#include "stb_image.h"
-#endif //DEF_DECODER_IMAGE_API_ENABLE
-
 //Defines.
 //N/A.
 
@@ -117,26 +112,6 @@ void Util_decoder_skip_audio_packet(uint8_t packet_index, uint8_t session)
 void Util_decoder_skip_video_packet(uint8_t packet_index, uint8_t session)
 {
 	DecoderVideoSoft_skip_packet(packet_index, session);
-}
-
-void Util_decoder_video_set_raw_image_buffer_size(uint32_t max_num_of_buffer, uint8_t packet_index, uint8_t session)
-{
-	DecoderVideoSoft_set_raw_image_buffer_size(max_num_of_buffer, packet_index, session);
-}
-
-void Util_decoder_mvd_set_raw_image_buffer_size(uint32_t max_num_of_buffer, uint8_t session)
-{
-	DecoderMvd_set_raw_image_buffer_size(max_num_of_buffer, session);
-}
-
-uint32_t Util_decoder_video_get_raw_image_buffer_size(uint8_t packet_index, uint8_t session)
-{
-	return DecoderVideoSoft_get_raw_image_buffer_size(packet_index, session);
-}
-
-uint32_t Util_decoder_mvd_get_raw_image_buffer_size(uint8_t session)
-{
-	return DecoderMvd_get_raw_image_buffer_size(session);
 }
 
 uint32_t Util_decoder_audio_decode(uint32_t* samples, uint8_t** raw_data, double* current_pos, uint8_t packet_index, uint8_t session)
@@ -265,77 +240,3 @@ void Util_decoder_close_file(uint8_t session)
 }
 
 #endif //DEF_DECODER_VIDEO_AUDIO_API_ENABLE
-
-#if DEF_DECODER_IMAGE_API_ENABLE
-uint32_t Util_decoder_image_decode(const char* path, uint8_t** raw_data, uint32_t* width, uint32_t* height, Raw_pixel* format)
-{
-	//We can't get rid of this "int" because library uses "int" type as args.
-	int ch = 0, w = 0, h = 0;
-
-	if(!path || !raw_data || !width || !height || !format)
-		goto invalid_arg;
-
-	*raw_data = stbi_load(path, &w, &h, &ch, STBI_default);
-	if(!*raw_data)
-	{
-		DEF_LOG_RESULT(stbi_load, false, DEF_ERR_STB_IMG_RETURNED_NOT_SUCCESS);
-		DEF_LOG_STRING(stbi_failure_reason());
-		goto stbi_api_failed;
-	}
-	*width = w;
-	*height = h;
-
-	if(ch == 4)
-		*format = RAW_PIXEL_RGBA8888;
-	else if(ch == 3)
-		*format = RAW_PIXEL_RGB888;
-	else if(ch == 2)
-		*format = RAW_PIXEL_GRAYALPHA88;
-	else
-		*format = RAW_PIXEL_GRAY8;
-
-	return DEF_SUCCESS;
-
-	invalid_arg:
-	return DEF_ERR_INVALID_ARG;
-
-	stbi_api_failed:
-	return DEF_ERR_STB_IMG_RETURNED_NOT_SUCCESS;
-}
-
-uint32_t Util_decoder_image_decode_data(const uint8_t* compressed_data, uint32_t compressed_buffer_size, uint8_t** raw_data, uint32_t* width, uint32_t* height, Raw_pixel* format)
-{
-	//We can't get rid of this "int" because library uses "int" type as args.
-	int ch = 0, w = 0, h = 0;
-
-	if(!compressed_data || compressed_buffer_size == 0 || !raw_data || !width || !height || !format)
-		goto invalid_arg;
-
-	*raw_data = stbi_load_from_memory(compressed_data, compressed_buffer_size, &w, &h, &ch, STBI_default);
-	if(!*raw_data)
-	{
-		DEF_LOG_RESULT(stbi_load_from_memory, false, DEF_ERR_STB_IMG_RETURNED_NOT_SUCCESS);
-		DEF_LOG_STRING(stbi_failure_reason());
-		goto stbi_api_failed;
-	}
-	*width = w;
-	*height = h;
-
-	if(ch == 4)
-		*format = RAW_PIXEL_RGBA8888;
-	else if(ch == 3)
-		*format = RAW_PIXEL_RGB888;
-	else if(ch == 2)
-		*format = RAW_PIXEL_GRAYALPHA88;
-	else
-		*format = RAW_PIXEL_GRAY8;
-
-	return DEF_SUCCESS;
-
-	invalid_arg:
-	return DEF_ERR_INVALID_ARG;
-
-	stbi_api_failed:
-	return DEF_ERR_STB_IMG_RETURNED_NOT_SUCCESS;
-}
-#endif //DEF_DECODER_IMAGE_API_ENABLE

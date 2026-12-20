@@ -2,6 +2,7 @@
 #include "system/util/util.h"
 
 #include <inttypes.h>
+#include <limits.h>
 #include <malloc.h>
 #include <math.h>
 #include <stdbool.h>
@@ -10,7 +11,6 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "mbedtls/base64.h"
 #include "3ds.h"
 
 #include "system/util/err_types.h"
@@ -695,237 +695,9 @@ uint32_t Util_convert_seconds_to_time(double input_seconds, Str_data* time_strin
 	return result;
 }
 
-uint32_t Util_encode_to_escape(const char* text, Str_data* escaped_text)
-{
-	uint32_t in_text_length = 0;
-	uint32_t result = DEF_ERR_OTHER;
-
-	if(!text || !escaped_text)
-		goto invalid_arg;
-
-	result = Util_str_init(escaped_text);
-	if(result != DEF_SUCCESS)
-	{
-		DEF_LOG_RESULT(Util_str_init, false, result);
-		goto api_failed;
-	}
-
-	in_text_length = strlen(text);
-	for(uint32_t i = 0; i < in_text_length; i++)
-	{
-		if(text[i] == '\n')
-			result = Util_str_add(escaped_text, "\\n");
-		else if(text[i] == '"')
-			result = Util_str_add(escaped_text, "\\\"");
-		else if(text[i] == '\\')
-			result = Util_str_add(escaped_text, "\\\\");
-		else
-		{
-			const char one_char[2] = { text[i], 0x00 };
-			result = Util_str_add(escaped_text, one_char);
-		}
-
-		if(result != DEF_SUCCESS)
-		{
-			DEF_LOG_RESULT(Util_str_add, false, result);
-			goto api_failed;
-		}
-	}
-
-	return DEF_SUCCESS;
-
-	invalid_arg:
-	return DEF_ERR_INVALID_ARG;
-
-	api_failed:
-	Util_str_free(escaped_text);
-	return result;
-}
-
-uint32_t Util_base64_encode(const char* text, Str_data* encoded_text)
-{
-	uint32_t in_text_length = 0;
-	uint32_t result = DEF_ERR_OTHER;
-	uint32_t out_text_length = 0;
-	size_t written = 0;
-	char* encoded = NULL;
-
-	if(!text || !encoded_text)
-		goto invalid_arg;
-
-	//Calc output size then allocate output buffer.
-	in_text_length = strlen(text);
-	out_text_length = ((((4 * in_text_length) / 3) + 3) & ~0x03);
-	out_text_length++;//+1 for NULL terminator.
-	encoded = (char*)malloc(out_text_length);
-	if(!encoded)
-		goto out_of_memory;
-
-	result = Util_str_init(encoded_text);
-	if(result != DEF_SUCCESS)
-	{
-		DEF_LOG_RESULT(Util_str_init, false, result);
-		goto api_failed;
-	}
-
-	result = mbedtls_base64_encode((unsigned char*)encoded, out_text_length, &written, (const unsigned char*)text, in_text_length);
-	if(result != 0)
-	{
-		DEF_LOG_RESULT(mbedtls_base64_encode, false, result);
-		goto mbed_tls_api_failed;
-	}
-
-	//Add NULL terminator.
-	if(out_text_length <= written)
-		encoded[out_text_length - 1] = 0x00;
-	else
-		encoded[written] = 0x00;
-
-	result = Util_str_set(encoded_text, encoded);
-	if(result != DEF_SUCCESS)
-	{
-		DEF_LOG_RESULT(Util_str_set, false, result);
-		goto api_failed;
-	}
-
-	free(encoded);
-	encoded = NULL;
-
-	return DEF_SUCCESS;
-
-	invalid_arg:
-	return DEF_ERR_INVALID_ARG;
-
-	out_of_memory:
-	return DEF_ERR_OUT_OF_MEMORY;
-
-	api_failed:
-	Util_str_free(encoded_text);
-	free(encoded);
-	encoded = NULL;
-	return result;
-
-	mbed_tls_api_failed:
-	Util_str_free(encoded_text);
-	free(encoded);
-	encoded = NULL;
-	return DEF_ERR_MBEDTLS_RETURNED_NOT_SUCCESS;
-}
-
-uint32_t Util_base64_decode(const char* encoded_text, Str_data* text)
-{
-	uint32_t in_text_length = 0;
-	uint32_t result = DEF_ERR_OTHER;
-	uint32_t out_text_length = 0;
-	size_t written = 0;
-	char* decoded = NULL;
-
-	if(!encoded_text || !text)
-		goto invalid_arg;
-
-	//Calc output size then allocate output buffer.
-	in_text_length = strlen(encoded_text);
-	out_text_length = ((in_text_length / 4) * 3);
-	out_text_length++;//+1 for NULL terminator.
-	decoded = (char*)malloc(out_text_length);
-	if(!decoded)
-		goto out_of_memory;
-
-	result = Util_str_init(text);
-	if(result != DEF_SUCCESS)
-	{
-		DEF_LOG_RESULT(Util_str_init, false, result);
-		goto api_failed;
-	}
-
-	result = mbedtls_base64_decode((unsigned char*)decoded, out_text_length, &written, (const unsigned char*)encoded_text, in_text_length);
-	if(result != 0)
-	{
-		DEF_LOG_RESULT(mbedtls_base64_decode, false, result);
-		goto mbed_tls_api_failed;
-	}
-
-	//Add NULL terminator.
-	if(out_text_length <= written)
-		decoded[out_text_length - 1] = 0x00;
-	else
-		decoded[written] = 0x00;
-
-	result = Util_str_set(text, decoded);
-	if(result != DEF_SUCCESS)
-	{
-		DEF_LOG_RESULT(Util_str_set, false, result);
-		goto api_failed;
-	}
-
-	free(decoded);
-	decoded = NULL;
-
-	return DEF_SUCCESS;
-
-	invalid_arg:
-	return DEF_ERR_INVALID_ARG;
-
-	out_of_memory:
-	return DEF_ERR_OUT_OF_MEMORY;
-
-	api_failed:
-	Util_str_free(text);
-	free(decoded);
-	decoded = NULL;
-	return result;
-
-	mbed_tls_api_failed:
-	Util_str_free(text);
-	free(decoded);
-	decoded = NULL;
-	return DEF_ERR_MBEDTLS_RETURNED_NOT_SUCCESS;
-}
-
 uint32_t Util_check_free_linear_space(void)
 {
 	return linearSpaceFree();
-}
-
-uint32_t Util_check_free_ram(void)
-{
-	//Put this array on static area so that we don't need to fly our stack.
-	static uint8_t* malloc_check[1024] = { 0, };
-	uint32_t index = 0;
-	uint32_t alloc_size = (1000 * 16000);
-	uint32_t alloced_size = 0;
-
-	for (uint32_t i = 0; i < 1024; i++)
-		malloc_check[i] = NULL;
-
-	//Block malloc operation while we are checking for available heap size.
-	LightLock_Lock(&util_malloc_mutex);
-	while(true)
-	{
-		if(index == 1024)
-			break;
-
-		malloc_check[index] = (uint8_t*)__real_malloc(alloc_size);
-		if (malloc_check[index])
-		{
-			alloced_size += alloc_size;
-			index++;
-		}
-		else
-		{
-			if(alloc_size == 1)
-				break;//Out of memory.
-
-			alloc_size /= 2;
-		}
-	}
-
-	for (uint32_t i = 0; i < index; i++)
-		__real_free(malloc_check[i]);
-
-	LightLock_Unlock(&util_malloc_mutex);
-
-	return alloced_size;//Return free bytes.
 }
 
 bool Util_is_core_available(uint8_t core_id)
@@ -936,20 +708,6 @@ bool Util_is_core_available(uint8_t core_id)
 		return false;
 	else
 		return util_is_core_available[core_id];
-}
-
-uint8_t Util_available_cpu_core_count(void)
-{
-	uint8_t n = 0;
-
-	if(!util_init)
-		return 0;
-	for(uint8_t i = 0; i < 4; i++)
-	{
-		if(util_is_core_available[i])
-			n++;
-	}
-	return n;
 }
 
 uint8_t Util_boot_cpu_core_count(void)
@@ -982,14 +740,6 @@ double Util_min_d(double value_0, double value_1)
 double Util_max_d(double value_0, double value_1)
 {
 	return (value_0 > value_1 ? value_0 : value_1);
-}
-
-uint64_t Util_get_diff(uint64_t new_value, uint64_t old_value, uint64_t max_value)
-{
-	if(new_value >= old_value)
-		return (new_value - old_value);
-	else
-		return (max_value - (old_value - new_value));
 }
 
 void Util_check_core_thread(void* arg)

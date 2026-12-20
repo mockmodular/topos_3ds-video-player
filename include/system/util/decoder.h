@@ -163,46 +163,6 @@ void Util_decoder_skip_audio_packet(uint8_t packet_index, uint8_t session);
 void Util_decoder_skip_video_packet(uint8_t packet_index, uint8_t session);
 
 /**
- * @brief Set max raw buffer size.
- * Call it before calling Util_decoder_video_decode().
- * Do nothing if video decoder is not initialized.
- * @param max_num_of_buffer (in) Max num of buffer at least 3, at most DEF_DECODER_MAX_RAW_IMAGE (in frames, not in memory size).
- * @param packet_index (in) Packet index.
- * @param session (in) Session number.
- * @warning Thread dangerous (untested).
-*/
-void Util_decoder_video_set_raw_image_buffer_size(uint32_t max_num_of_buffer, uint8_t packet_index, uint8_t session);
-
-/**
- * @brief Set max raw buffer size.
- * Call it before calling Util_decoder_mvd_decode().
- * Do nothing if MVD video decoder is not initialized.
- * @param max_num_of_buffer (in) Max num of buffer at least 3, at most DEF_DECODER_MAX_RAW_IMAGE (in frames, not in memory size).
- * @param session (in) Session number.
- * @warning Thread dangerous (untested).
-*/
-void Util_decoder_mvd_set_raw_image_buffer_size(uint32_t max_num_of_buffer, uint8_t session);
-
-/**
- * @brief Get max raw buffer size.
- * Always return 0 if video decoder is not initialized.
- * @param packet_index (in) Packet index.
- * @param session (in) Session number.
- * @return Max number of buffer (in frames, not in memory size).
- * @warning Thread dangerous (untested).
-*/
-uint32_t Util_decoder_video_get_raw_image_buffer_size(uint8_t packet_index, uint8_t session);
-
-/**
- * @brief Get max raw buffer size.
- * Always return 0 if MVD video decoder is not initialized.
- * @param session (in) Session number.
- * @return Max number of buffer (in frames, not in memory size).
- * @warning Thread dangerous (untested).
-*/
-uint32_t Util_decoder_mvd_get_raw_image_buffer_size(uint8_t session);
-
-/**
  * @brief Decode audio.
  * Call it after calling Util_decoder_ready_audio_packet().
  * @param samples (out) Pointer for number of raw audio samples per channel.
@@ -415,10 +375,6 @@ void Util_decoder_close_file(uint8_t session);
 #define Util_decoder_ready_video_packet(...) DEF_ERR_DISABLED
 #define Util_decoder_skip_audio_packet(...)
 #define Util_decoder_skip_video_packet(...)
-#define Util_decoder_video_set_raw_image_buffer_size(...)
-#define Util_decoder_mvd_set_raw_image_buffer_size(...)
-#define Util_decoder_video_get_raw_image_buffer_size(...) 0
-#define Util_decoder_mvd_get_raw_image_buffer_size(...) 0
 #define Util_decoder_audio_decode(...) DEF_ERR_DISABLED
 #define Util_decoder_video_decode(...) DEF_ERR_DISABLED
 #define Util_decoder_video_drain(...) DEF_ERR_DISABLED
@@ -444,39 +400,5 @@ void Util_decoder_close_file(uint8_t session);
 #define Util_decoder_close_file(...)
 
 #endif //DEF_DECODER_VIDEO_AUDIO_API_ENABLE
-
-#if DEF_DECODER_IMAGE_API_ENABLE
-
-/**
- * @brief Decode image file.
- * @param path (in) File path.
- * @param raw_data (out) Pointer for raw image (RGB888BE or RGBA8888BE), the pointer will be allocated inside of function.
- * @param width (out) Image width.
- * @param height (out) Image height.
- * @param format (out) Image format (RAW_PIXEL_RGBA8888, RAW_PIXEL_RGB888, RAW_PIXEL_GRAYALPHA88 or RAW_PIXEL_GRAY8).
- * @return On success DEF_SUCCESS, on failure DEF_ERR_*.
- * @warning Thread dangerous (untested).
-*/
-uint32_t Util_decoder_image_decode(const char* path, uint8_t** raw_data, uint32_t* width, uint32_t* height, Raw_pixel* format);
-
-/**
- * @brief Decode image data.
- * @param compressed_data (in) Compressed data (.png, .jpg etc...).
- * @param compressed_buffer_size (in) Compressed data size.
- * @param raw_data (out) Pointer for raw image (RGB888BE or RGBA8888BE), the pointer will be allocated inside of function.
- * @param width (out) Image width.
- * @param height (out) Image height.
- * @param format (out) Image format (RAW_PIXEL_RGBA8888, RAW_PIXEL_RGB888, RAW_PIXEL_GRAYALPHA88 or RAW_PIXEL_GRAY8).
- * @return On success DEF_SUCCESS, on failure DEF_ERR_*.
- * @warning Thread dangerous (untested).
-*/
-uint32_t Util_decoder_image_decode_data(const uint8_t* compressed_data, uint32_t compressed_buffer_size, uint8_t** raw_data, uint32_t* width, uint32_t* height, Raw_pixel* format);
-
-#else
-
-#define Util_decoder_image_decode(...) DEF_ERR_DISABLED
-#define Util_decoder_image_decode_data(...) DEF_ERR_DISABLED
-
-#endif //DEF_DECODER_IMAGE_API_ENABLE
 
 #endif //!defined(DEF_DECODER_H)

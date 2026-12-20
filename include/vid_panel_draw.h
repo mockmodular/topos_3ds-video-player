@@ -39,7 +39,6 @@ float Vid_ui_depth(bool right_eye, float depth);
 /* Full-screen messages of the panels: "software created by", and a file that can not be opened.
  * The second one also takes the place of its button, for the input. */
 bool  Vid_ui_about_open(void);
-bool  Vid_ui_error_open(void);
 bool  Vid_ui_error_button(float x, float y, float w, float h);   /* true = held down */
 
 /* The file list. The generation changes when another folder has been read. */

@@ -28,7 +28,6 @@ extern void memcpy_asm(uint8_t*, uint8_t*, uint32_t);
 // A failed render may still be writing. Retain its buffer until mvdstdExit().
 static AVFrame* mvd_unfinished_output = NULL;
 static bool util_mvd_video_decoder_init = false;
-static bool util_mvd_video_decoder_changeable_buffer_size = false;
 static bool util_mvd_video_decoder_first = false;
 static bool util_mvd_video_decoder_should_skip_process_nal_unit = false;
 static uint8_t util_mvd_video_decoder_current_cached_pts_index = 0;
@@ -242,7 +241,6 @@ uint32_t DecoderMvd_init(uint8_t session)
 
 	util_mvd_video_decoder_max_raw_image[session] = DEF_DECODER_MAX_RAW_IMAGE;
 	util_mvd_video_decoder_first = true;
-	util_mvd_video_decoder_changeable_buffer_size = true;
 	util_mvd_video_decoder_init = true;
 	return DEF_SUCCESS;
 
@@ -273,29 +271,6 @@ uint32_t DecoderMvd_init(uint8_t session)
 	util_mvd_video_decoder_packet = NULL;
 	mvdstdExit();
 	return result;
-}
-
-void DecoderMvd_set_raw_image_buffer_size(uint32_t max_num_of_buffer, uint8_t session)
-{
-	if(session >= DEF_DECODER_MAX_SESSIONS || max_num_of_buffer < 3 || max_num_of_buffer > DEF_DECODER_MAX_RAW_IMAGE)
-		return;
-
-	if(!DecoderDemux_is_opened(session) || !DecoderVideoSoft_is_track_initialized(session, 0) || !util_mvd_video_decoder_init
-	|| !util_mvd_video_decoder_changeable_buffer_size)
-		return;
-
-	util_mvd_video_decoder_max_raw_image[session] = max_num_of_buffer;
-}
-
-uint32_t DecoderMvd_get_raw_image_buffer_size(uint8_t session)
-{
-	if(session >= DEF_DECODER_MAX_SESSIONS)
-		return 0;
-
-	if(!DecoderDemux_is_opened(session) || !DecoderVideoSoft_is_track_initialized(session, 0) || !util_mvd_video_decoder_init)
-		return 0;
-
-	return util_mvd_video_decoder_max_raw_image[session];
 }
 
 // ProcessVideoFrame sometimes writes an output directly. Preserve that path
@@ -371,7 +346,6 @@ uint32_t DecoderMvd_decode(uint8_t session)
 		goto no_packet;
 	}
 
-	util_mvd_video_decoder_changeable_buffer_size = false;
 	/* Slots wrap at max_raw_image; compare with it, not the compile-time cap. */
 	if(__atomic_load_n(&util_mvd_video_decoder_available_raw_image[session], __ATOMIC_ACQUIRE) >= util_mvd_video_decoder_max_raw_image[session])
 	{

@@ -5,8 +5,6 @@
 #include "raw_types.h"
 
 #define DEF_CONVERTER_HW_API_ENABLE					/*(bool)(*/true/*)*/	//Enable hardware color converter API.
-#define DEF_CONVERTER_SW_ASM_API_ENABLE				/*(bool)(*/true/*)*/	//Enable assembly optimized software color converter API.
-#define DEF_CONVERTER_SW_API_ENABLE					/*(bool)(*/true/*)*/	//Enable software color converter API.
 #define DEF_CONVERTER_SW_FFMPEG_AUDIO_API_ENABLE	/*(bool)(*/true/*)*/	//Enable software audio samples converter API. This will use ffmpeg functions.
 #define DEF_CONVERTER_SW_FFMPEG_COLOR_API_ENABLE	/*(bool)(*/true/*)*/	//Enable software color converter API. This will use ffmpeg functions.
 

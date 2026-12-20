@@ -68,7 +68,6 @@ void Vid_panel_files_on_root_mode_changed(void);
 void Vid_panel_list_press(int px, int py);
 void Vid_panel_list_scroll(int px, int py);
 void Vid_panel_list_release(int px, int py);
-void Vid_panel_list_go_up(void);
 void Vid_panel_nav_select(int delta);  /* 正数=向下，负数=向上，自动同步滚动偏移 */
 void Vid_panel_nav_page(int dir);
 void Vid_panel_confirm(void);          /* A键：打开当前选中项 */

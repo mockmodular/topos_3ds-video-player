@@ -8,7 +8,6 @@
 #include "system/util/converter_types.h"
 
 uint32_t Vid_get_min_texture_size(uint32_t width_or_height);
-bool     Vid_texture_dimensions_prefer_nearest(uint32_t codec_width, uint32_t codec_height);
 void     Vid_large_texture_free(Large_image* large_image_data);
 void     Vid_large_texture_set_filter(Large_image* large_image_data, bool filter);
 void     Vid_large_texture_crop(Large_image* large_image_data, uint32_t width, uint32_t height);

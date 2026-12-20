@@ -22,34 +22,6 @@
 //N/A.
 
 //Code.
-uint32_t Util_hw_config_set_wifi_state(bool wifi_state)
-{
-	uint32_t result = DEF_ERR_OTHER;
-
-	result = nwmExtInit();
-	if(result != DEF_SUCCESS)
-	{
-		DEF_LOG_RESULT(nwmExtInit, false, result);
-		goto nintendo_api_failed_0;
-	}
-
-	result = NWMEXT_ControlWirelessEnabled(wifi_state);
-	if(result != DEF_SUCCESS)
-	{
-		DEF_LOG_RESULT(NWMEXT_ControlWirelessEnabled, false, result);
-		goto nintendo_api_failed;
-	}
-
-	nwmExtExit();
-	return DEF_SUCCESS;
-
-	nintendo_api_failed:
-	nwmExtExit();
-	//Fallthrough.
-
-	nintendo_api_failed_0:
-	return result;
-}
 
 uint32_t Util_hw_config_set_screen_state(bool top_screen, bool bottom_screen, bool state)
 {
@@ -102,40 +74,5 @@ uint32_t Util_hw_config_set_screen_state(bool top_screen, bool bottom_screen, bo
 	//Fallthrough.
 
 	nintendo_api_failed_0:
-	return result;
-}
-
-uint32_t Util_hw_config_sleep_system(Hw_config_wakeup_bit wakeup_events)
-{
-	uint32_t result = DEF_ERR_OTHER;
-	PtmWakeEvents wake_up_event_mask = { 0, };
-
-	if(!(wakeup_events & HW_CONFIG_WAKEUP_BIT_PRESS_HOME_BUTTON) && !(wakeup_events & HW_CONFIG_WAKEUP_BIT_OPEN_SHELL))
-		goto invalid_arg;
-
-	if(!aptIsSleepAllowed())
-	{
-		result = DEF_ERR_OTHER;
-		DEF_LOG_FORMAT("Sleep is NOT allowed!!!!!");
-		goto not_allowed;
-	}
-
-	wake_up_event_mask.mcu_interupt_mask = (uint32_t)wakeup_events;
-	wake_up_event_mask.pdn_wake_events = 0;
-
-	result = APT_SleepSystem(&wake_up_event_mask);
-	if(result != DEF_SUCCESS)
-	{
-		DEF_LOG_RESULT(APT_SleepSystem, false, result);
-		goto nintendo_api_failed;
-	}
-
-	return DEF_SUCCESS;
-
-	invalid_arg:
-	return DEF_ERR_INVALID_ARG;
-
-	not_allowed:
-	nintendo_api_failed:
 	return result;
 }

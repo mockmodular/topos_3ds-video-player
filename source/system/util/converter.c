@@ -1,7 +1,7 @@
 //Includes.
 #include "system/util/converter.h"
 
-#if (DEF_CONVERTER_HW_API_ENABLE || DEF_CONVERTER_SW_ASM_API_ENABLE || DEF_CONVERTER_SW_API_ENABLE || DEF_CONVERTER_SW_FFMPEG_AUDIO_API_ENABLE || DEF_CONVERTER_SW_FFMPEG_COLOR_API_ENABLE)
+#if (DEF_CONVERTER_HW_API_ENABLE || DEF_CONVERTER_SW_FFMPEG_AUDIO_API_ENABLE || DEF_CONVERTER_SW_FFMPEG_COLOR_API_ENABLE)
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -23,26 +23,10 @@
 #include "system/util/util.h"
 
 //Defines.
-#if DEF_CONVERTER_SW_API_ENABLE
-#define CLIP(x) ((x) > 255 ? 255 : (x) < 0 ? 0 : x)
-// YUV -> RGB
-#define C(y) ((y) - 16)
-#define D(u) ((u) - 128)
-#define E(v) ((v) - 128)
-
-#define YUV2R(y, v) 	CLIP((298 * C(y) + 409 * E(v) + 128) >> 8)
-#define YUV2G(y, u, v) 	CLIP((298 * C(y) - 100 * D(u) - 208 * E(v) + 128) >> 8)
-#define YUV2B(y, u) 	CLIP((298 * C(y) + 516 * D(u) + 128) >> 8)
-#endif //DEF_CONVERTER_SW_API_ENABLE
+//N/A.
 
 //Typedefs.
 //N/A.
-
-//Prototypes.
-#if DEF_CONVERTER_SW_ASM_API_ENABLE
-extern void yuv420p_to_rgb565le_asm(const uint8_t* yuv420p, uint8_t* rgb565, uint32_t width, uint32_t height);
-extern void yuv420p_to_rgb888le_asm(const uint8_t* yuv420p, uint8_t* rgb888, uint32_t width, uint32_t height);
-#endif //DEF_CONVERTER_SW_ASM_API_ENABLE
 
 //Variables.
 #if DEF_CONVERTER_SW_FFMPEG_COLOR_API_ENABLE
@@ -463,236 +447,6 @@ uint32_t Util_converter_convert_audio(Converter_audio_parameters* parameters)
 }
 #endif //DEF_CONVERTER_SW_FFMPEG_AUDIO_API_ENABLE
 
-#if DEF_CONVERTER_SW_API_ENABLE
-uint32_t Util_converter_yuv420p_to_rgb565le(const uint8_t* yuv420p, uint8_t** rgb565, uint32_t width, uint32_t height)
-{
-	uint32_t index = 0;
-	uint8_t y[4] = { 0, }, u = 0, v = 0, r[4] = { 0, }, g[4] = { 0, }, b[4] = { 0, };
-	const uint8_t* ybase = NULL;
-	const uint8_t* ubase = NULL;
-	const uint8_t* vbase = NULL;
-
-	if(!yuv420p || !rgb565 || width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0)
-		goto invalid_arg;
-
-	free(*rgb565);
-	*rgb565 = (uint8_t*)linearAlloc(width * height * 2);
-	if(!*rgb565)
-		goto out_of_memory;
-
-	ybase = yuv420p;
-	ubase = yuv420p + width * height;
-	vbase = yuv420p + width * height + width * height / 4;
-
-	for (uint32_t h = 0; h < height; h++)
-	{
-		for (uint32_t w = 0; w < width; w++)
-		{
-			//YYYYYYYYUUVV
-			y[0] = ybase[w + h * width];
-			u = ubase[h / 2 * width / 2 + (w / 2)];
-			v = vbase[h / 2 * width / 2 + (w / 2)];
-			b[0] = YUV2B(y[0], u);
-			g[0] = YUV2G(y[0], u, v);
-			r[0] = YUV2R(y[0], v);
-			b[0] = b[0] >> 3;
-			g[0] = g[0] >> 2;
-			r[0] = r[0] >> 3;
-			*(*rgb565 + index++) = (g[0] & 0x07) << 5 | b[0];
-			*(*rgb565 + index++) = (g[0] & 0x38) >> 3 | (r[0] & 0x1F) << 3;
-		}
-	}
-
-	return DEF_SUCCESS;
-
-	invalid_arg:
-	return DEF_ERR_INVALID_ARG;
-
-	out_of_memory:
-	return DEF_ERR_OUT_OF_MEMORY;
-}
-
-uint32_t Util_converter_yuv420p_to_rgb888le(const uint8_t* yuv420p, uint8_t** rgb888, uint32_t width, uint32_t height)
-{
-	uint32_t index = 0;
-	uint8_t y[4] = { 0, }, u = 0, v = 0;
-	const uint8_t* ybase = NULL;
-	const uint8_t* ubase = NULL;
-	const uint8_t* vbase = NULL;
-
-	if(!yuv420p || !rgb888 || width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0)
-		goto invalid_arg;
-
-	free(*rgb888);
-	*rgb888 = (uint8_t*)linearAlloc(width * height * 3);
-	if(!*rgb888)
-		goto out_of_memory;
-
-	ybase = yuv420p;
-	ubase = yuv420p + width * height;
-	vbase = yuv420p + width * height + width * height / 4;
-
-	for (uint32_t h = 0; h < height; h++)
-	{
-		for (uint32_t w = 0; w < width; w++)
-		{
-			//YYYYYYYYUUVV
-			y[0] = *ybase++;
-			u = ubase[h / 2 * width / 2 + (w / 2)];
-			v = vbase[h / 2 * width / 2 + (w / 2)];
-
-			*(*rgb888 + index++) = YUV2B(y[0], u);
-			*(*rgb888 + index++) = YUV2G(y[0], u, v);
-			*(*rgb888 + index++) = YUV2R(y[0], v);
-		}
-	}
-
-	return DEF_SUCCESS;
-
-	invalid_arg:
-	return DEF_ERR_INVALID_ARG;
-
-	out_of_memory:
-	return DEF_ERR_OUT_OF_MEMORY;
-}
-
-uint32_t Util_converter_rgba8888be_to_rgba8888le(uint8_t* rgba8888, uint32_t width, uint32_t height)
-{
-	uint32_t offset = 0;
-
-	if(!rgba8888 || width == 0 || height == 0)
-		goto invalid_arg;
-
-	for (uint32_t w = 0; w < width; w++)
-	{
-		for (uint32_t h = 0; h < height; h++)
-		{
-			uint8_t r = *(rgba8888 + offset);
-			uint8_t g = *(rgba8888 + offset + 1);
-			uint8_t b = *(rgba8888 + offset + 2);
-			uint8_t a = *(rgba8888 + offset + 3);
-
-			*(rgba8888 + offset) = a;
-			*(rgba8888 + offset + 1) = b;
-			*(rgba8888 + offset + 2) = g;
-			*(rgba8888 + offset + 3) = r;
-			offset += 4;
-		}
-	}
-
-	return DEF_SUCCESS;
-
-	invalid_arg:
-	return DEF_ERR_INVALID_ARG;
-}
-
-uint32_t Util_converter_rgb888be_to_rgb888le(uint8_t* rgb888, uint32_t width, uint32_t height)
-{
-	uint32_t offset = 0;
-
-	if(!rgb888 || width == 0 || height == 0)
-		goto invalid_arg;
-
-	for (uint32_t w = 0; w < width; w++)
-	{
-		for (uint32_t h = 0; h < height; h++)
-		{
-			uint8_t r = *(rgb888 + offset);
-			uint8_t g = *(rgb888 + offset + 1);
-			uint8_t b = *(rgb888 + offset + 2);
-
-			*(rgb888 + offset) = b;
-			*(rgb888 + offset + 1) = g;
-			*(rgb888 + offset + 2) = r;
-			offset += 3;
-		}
-	}
-
-	return DEF_SUCCESS;
-
-	invalid_arg:
-	return DEF_ERR_INVALID_ARG;
-}
-
-uint32_t Util_converter_rgb888_rotate_90_degree(const uint8_t* rgb888, uint8_t** rotated_rgb888, uint32_t width, uint32_t height, uint32_t* rotated_width, uint32_t* rotated_height)
-{
-	uint32_t offset = 0;
-	uint32_t rotated_offset = 0;
-
-	if(!rgb888 || !rotated_rgb888 || width == 0 || height == 0 || !rotated_width || !rotated_height)
-		goto invalid_arg;
-
-	free(*rotated_rgb888);
-	*rotated_rgb888 = (uint8_t*)linearAlloc(width * height * 3);
-	if(!*rotated_rgb888)
-		goto out_of_memory;
-
-	*rotated_width = height;
-	*rotated_height = width;
-
-	for(int32_t i = width - 1; i >= 0; i--)
-	{
-		offset = i * 3;
-		for(uint32_t k = 0; k < height; k++)
-		{
-			memcpy(*rotated_rgb888 + rotated_offset, rgb888 + offset, 0x3);
-			rotated_offset += 3;
-			offset += width * 3;
-		}
-	}
-
-	return DEF_SUCCESS;
-
-	invalid_arg:
-	return DEF_ERR_INVALID_ARG;
-
-	out_of_memory:
-	return DEF_ERR_OUT_OF_MEMORY;
-}
-#endif //DEF_CONVERTER_SW_API_ENABLE
-
-#if DEF_CONVERTER_SW_ASM_API_ENABLE
-uint32_t Util_converter_yuv420p_to_rgb565le_asm(const uint8_t* yuv420p, uint8_t** rgb565, uint32_t width, uint32_t height)
-{
-	if(!yuv420p || !rgb565 || width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0)
-		goto invalid_arg;
-
-	free(*rgb565);
-	*rgb565 = (uint8_t*)linearAlloc(width * height * 2);
-	if(!*rgb565)
-		goto out_of_memory;
-
-	yuv420p_to_rgb565le_asm(yuv420p, *rgb565, width, height);
-	return DEF_SUCCESS;
-
-	invalid_arg:
-	return DEF_ERR_INVALID_ARG;
-
-	out_of_memory:
-	return DEF_ERR_OUT_OF_MEMORY;
-}
-
-uint32_t Util_converter_yuv420p_to_rgb888le_asm(const uint8_t* yuv420p, uint8_t** rgb888, uint32_t width, uint32_t height)
-{
-	if(!yuv420p || !rgb888 || width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0)
-		goto invalid_arg;
-
-	free(*rgb888);
-	*rgb888 = (uint8_t*)linearAlloc(width * height * 3);
-	if(!*rgb888)
-		goto out_of_memory;
-
-	yuv420p_to_rgb888le_asm(yuv420p, *rgb888, width, height);
-	return DEF_SUCCESS;
-
-	invalid_arg:
-	return DEF_ERR_INVALID_ARG;
-
-	out_of_memory:
-	return DEF_ERR_OUT_OF_MEMORY;
-}
-#endif //DEF_CONVERTER_SW_ASM_API_ENABLE
-
 #if DEF_CONVERTER_HW_API_ENABLE
 uint32_t Util_converter_y2r_init(void)
 {
@@ -761,86 +515,6 @@ static uint32_t converter_y2r_run_legacy(void)
 		converter_y2r_cancel_frame();
 
 	svcCloseHandle(event);
-	return result;
-}
-
-uint32_t Util_converter_y2r_yuv420p_to_rgb565le(const uint8_t* yuv420p, uint8_t** rgb565, uint16_t width, uint16_t height, bool texture_format)
-{
-	uint32_t result = DEF_ERR_OTHER;
-	Y2RU_ConversionParams y2r_parameters;
-
-	if(!util_y2r_init)
-		goto not_inited;
-
-	if(!yuv420p || !rgb565 || width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0)
-		goto invalid_arg;
-
-	free(*rgb565);
-	*rgb565 = (uint8_t*)linearAlloc(width * height * 2);
-	if(!*rgb565)
-		goto out_of_memory;
-
-	memset(&y2r_parameters, 0x0, sizeof(y2r_parameters));
-	y2r_parameters.input_format = INPUT_YUV420_INDIV_8;
-	y2r_parameters.output_format = OUTPUT_RGB_16_565;
-	y2r_parameters.rotation = ROTATION_NONE;
-	y2r_parameters.block_alignment = texture_format ? BLOCK_8_BY_8 : BLOCK_LINE;
-	y2r_parameters.input_line_width = width;
-	y2r_parameters.input_lines = height;
-	y2r_parameters.standard_coefficient = COEFFICIENT_ITU_R_BT_709_SCALING;
-	y2r_parameters.alpha = 0xFF;
-
-	result = Y2RU_SetConversionParams(&y2r_parameters);
-	if(result != DEF_SUCCESS)
-	{
-		DEF_LOG_RESULT(Y2RU_SetConversionParams, false, result);
-		goto nintendo_api_failed;
-	}
-
-	result = Y2RU_SetSendingY(yuv420p, width * height, width, 0);
-	if(result != DEF_SUCCESS)
-	{
-		DEF_LOG_RESULT(Y2RU_SetSendingY, false, result);
-		goto nintendo_api_failed;
-	}
-
-	result = Y2RU_SetSendingU(yuv420p + (width * height), width * height / 4, width / 2, 0);
-	if(result != DEF_SUCCESS)
-	{
-		DEF_LOG_RESULT(Y2RU_SetSendingU, false, result);
-		goto nintendo_api_failed;
-	}
-
-	result = Y2RU_SetSendingV(yuv420p + ((width * height) + (width * height / 4)), width * height / 4, width / 2, 0);
-	if(result != DEF_SUCCESS)
-	{
-		DEF_LOG_RESULT(Y2RU_SetSendingV, false, result);
-		goto nintendo_api_failed;
-	}
-
-	result = Y2RU_SetReceiving(*rgb565, width * height * 2, width * 2 * 4, 0);
-	if(result != DEF_SUCCESS)
-	{
-		DEF_LOG_RESULT(Y2RU_SetReceiving, false, result);
-		goto nintendo_api_failed;
-	}
-
-	result = converter_y2r_run_legacy();
-	if(result != DEF_SUCCESS)
-		return result;
-
-	return DEF_SUCCESS;
-
-	not_inited:
-	return DEF_ERR_NOT_INITIALIZED;
-
-	invalid_arg:
-	return DEF_ERR_INVALID_ARG;
-
-	out_of_memory:
-	return DEF_ERR_OUT_OF_MEMORY;
-
-	nintendo_api_failed:
 	return result;
 }
 
@@ -1249,4 +923,4 @@ void Util_converter_ffmpeg_cache_clear(void)
 	#endif //DEF_CONVERTER_SW_FFMPEG_AUDIO_API_ENABLE
 }
 
-#endif //(DEF_CONVERTER_HW_API_ENABLE || DEF_CONVERTER_SW_ASM_API_ENABLE || DEF_CONVERTER_SW_API_ENABLE || DEF_CONVERTER_SW_FFMPEG_AUDIO_API_ENABLE || DEF_CONVERTER_SW_FFMPEG_COLOR_API_ENABLE)
+#endif //(DEF_CONVERTER_HW_API_ENABLE || DEF_CONVERTER_SW_FFMPEG_AUDIO_API_ENABLE || DEF_CONVERTER_SW_FFMPEG_COLOR_API_ENABLE)

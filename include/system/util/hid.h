@@ -28,13 +28,6 @@ void Util_hid_exit(void);
 uint32_t Util_hid_query_key_state(Hid_info* out_key_state);
 
 /**
- * @brief Reset afk time.
- * Do nothing if hid API is not initialized.
- * @note Thread safe.
-*/
-void Util_hid_reset_afk_time(void);
-
-/**
  * @brief Reset key state to NOT_PRESSED.
  * Do nothing if hid API is not initialized.
  * @param keys (in) Key to reset.

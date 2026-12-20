@@ -17,8 +17,6 @@ void DecoderVideoSoft_get_info(Media_v_info* video_info, uint8_t video_index, ui
 uint32_t DecoderVideoSoft_route_from_demux(uint8_t session, uint8_t track, struct AVPacket* front_pkt);
 uint32_t DecoderVideoSoft_ready_packet(int8_t packet_index, int8_t session);
 void DecoderVideoSoft_skip_packet(uint8_t packet_index, uint8_t session);
-void DecoderVideoSoft_set_raw_image_buffer_size(uint32_t max_num_of_buffer, uint8_t packet_index, uint8_t session);
-uint32_t DecoderVideoSoft_get_raw_image_buffer_size(uint8_t packet_index, uint8_t session);
 uint32_t DecoderVideoSoft_decode(uint8_t packet_index, uint8_t session);
 uint32_t DecoderVideoSoft_drain(uint8_t packet_index, uint8_t session);
 void DecoderVideoSoft_clear_raw_image(uint8_t packet_index, uint8_t session);

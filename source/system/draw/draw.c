@@ -2,7 +2,6 @@
 #include "system/draw/draw.h"
 #include "system/font.h"
 
-#include <inttypes.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -11,38 +10,16 @@
 
 #include "system/util/converter_types.h"
 #include "system/util/err_types.h"
-#include "system/util/hid.h"
 #include "system/util/log.h"
 #include "system/util/str.h"
 #include "system/util/sync.h"
 #include "system/util/util.h"
-#include "system/util/watch.h"
 
 //Defines.
 //N/A.
 
 //Typedefs.
-//Define shorter state name for hid state.
-typedef enum
-{
-	NP = HID_STATE_NOT_PRESSED,
-	PR = HID_STATE_PRESSED,
-	PD = HID_STATE_PRESSED_DONE,
-	HE = HID_STATE_HELD,
-	HD = HID_STATE_HELD_DONE,
-	PE = HID_STATE_PENDING,
-} Short_hid_state;
-
-DEF_LOG_ENUM_DEBUG
-(
-	Short_hid_state,
-	NP,
-	PR,
-	PD,
-	HE,
-	HD,
-	PE
-)
+//N/A.
 
 //Prototypes.
 extern void memcpy_asm(uint8_t*, uint8_t*, uint32_t);
@@ -57,24 +34,17 @@ static bool util_draw_init = false;
 static bool util_draw_sheet_texture_free[DEF_DRAW_MAX_NUM_OF_SPRITE_SHEETS] = { 0, };
 static bool util_draw_is_3d = false;
 static bool util_draw_is_refresh_needed = false;
-static double util_draw_frametime = 0;
 static uint32_t util_draw_rendered_frames = 0;
 static uint32_t util_draw_rendered_frames_cache = 0;
 static uint64_t util_draw_reset_fps_counter_time = 0;
 static Sync_data util_draw_need_refresh_mutex = { 0, };
 static C3D_RenderTarget* util_draw_screen[3] = { 0, };
 static C2D_SpriteSheet util_draw_sheet_texture[DEF_DRAW_MAX_NUM_OF_SPRITE_SHEETS] = { 0, };
-static TickCounter util_draw_frame_time_stopwatch = { 0, };
-static Draw_image_data util_draw_wifi_icon_image[9] = { 0, };
-static Draw_image_data util_draw_battery_level_icon_image[21] = { 0, };
-static Draw_image_data util_draw_battery_charge_icon_image[1] = { 0, };
-static Draw_image_data util_draw_eco_image[2] = { 0, };
-static Draw_image_data util_draw_bot_ui = { 0, };
 static Draw_image_data util_draw_empty_image = { 0, };
 uint32_t Draw_init(bool _3d)
 {
 	uint32_t result = DEF_ERR_OTHER;
-	C2D_Image texture_cache[32] = { 0, };
+	C2D_Image texture_cache[1] = { 0, };
 
 	if(util_draw_init)
 		goto already_inited;
@@ -131,52 +101,13 @@ uint32_t Draw_init(bool _3d)
 	for (uint32_t i = 0; i < DEF_DRAW_MAX_NUM_OF_SPRITE_SHEETS; i++)
 		util_draw_sheet_texture_free[i] = true;
 
-	osTickCounterStart(&util_draw_frame_time_stopwatch);
-
-	result = Draw_load_texture("romfs:/gfx/draw/wifi_signal.t3x", 0, texture_cache, 0, 9);
-	if(result != DEF_SUCCESS)
-	{
-		DEF_LOG_RESULT(Draw_load_texture, false, result);
-		goto error_other;
-	}
-	for(uint8_t i = 0; i < DEF_UTIL_ARRAY_NUM_OF_ELEMENTS(util_draw_wifi_icon_image); i++)
-		util_draw_wifi_icon_image[i].c2d = texture_cache[i];
-
-	result = Draw_load_texture("romfs:/gfx/draw/battery_level.t3x", 1, texture_cache, 0, 21);
-	if(result != DEF_SUCCESS)
-	{
-		DEF_LOG_RESULT(Draw_load_texture, false, result);
-		goto error_other;
-	}
-	for(uint8_t i = 0; i < DEF_UTIL_ARRAY_NUM_OF_ELEMENTS(util_draw_battery_level_icon_image); i++)
-		util_draw_battery_level_icon_image[i].c2d = texture_cache[i];
-
-	result = Draw_load_texture("romfs:/gfx/draw/battery_charge.t3x", 2, texture_cache, 0, 1);
-	if(result != DEF_SUCCESS)
-	{
-		DEF_LOG_RESULT(Draw_load_texture, false, result);
-		goto error_other;
-	}
-	for(uint8_t i = 0; i < DEF_UTIL_ARRAY_NUM_OF_ELEMENTS(util_draw_battery_charge_icon_image); i++)
-		util_draw_battery_charge_icon_image[i].c2d = texture_cache[i];
-
-	result = Draw_load_texture("romfs:/gfx/draw/eco.t3x", 3, texture_cache, 0, 2);
-	if(result != DEF_SUCCESS)
-	{
-		DEF_LOG_RESULT(Draw_load_texture, false, result);
-		goto error_other;
-	}
-	for(uint8_t i = 0; i < DEF_UTIL_ARRAY_NUM_OF_ELEMENTS(util_draw_eco_image); i++)
-		util_draw_eco_image[i].c2d = texture_cache[i];
-
-	result = Draw_load_texture("romfs:/gfx/draw/square.t3x", 4, texture_cache, 0, 1);
+	result = Draw_load_texture("romfs:/gfx/draw/square.t3x", 0, texture_cache, 0, 1);
 	if(result != DEF_SUCCESS)
 	{
 		DEF_LOG_RESULT(Draw_load_texture, false, result);
 		goto error_other;
 	}
 
-	util_draw_bot_ui.c2d = texture_cache[0];
 	util_draw_empty_image.c2d = texture_cache[0];
 	util_draw_reset_fps_counter_time = osGetTime() + 1000;
 	util_draw_is_3d = _3d;
@@ -305,14 +236,6 @@ void Draw_set_refresh_needed(bool is_refresh_needed)
 	Util_sync_lock(&util_draw_need_refresh_mutex, UINT64_MAX);
 	util_draw_is_refresh_needed = is_refresh_needed;
 	Util_sync_unlock(&util_draw_need_refresh_mutex);
-}
-
-double Draw_query_frametime(void)
-{
-	if(!util_draw_init)
-		return 0;
-	else
-		return util_draw_frametime;
 }
 
 double Draw_query_fps(void)
@@ -609,47 +532,6 @@ Draw_image_data Draw_get_empty_image(void)
 	return util_draw_empty_image;
 }
 
-void Draw_get_text_size(const char* text, float text_size_x, float text_size_y, double* out_text_size_x, double* out_text_size_y)
-{
-	float sx, sy;
-	float used_x_max = 0;
-	float total_y = 0;
-
-	if(!util_draw_init || !text || !out_text_size_x || !out_text_size_y)
-		return;
-
-	if(text[0] == '\0')
-	{
-		*out_text_size_x = 0;
-		*out_text_size_y = 0;
-		return;
-	}
-
-	sx = text_size_x * 1.2f;
-	sy = text_size_y * 1.2f;
-
-	for(const char* p = text;;)
-	{
-		const char* nl = strchr(p, '\n');
-		size_t len = nl ? (size_t)(nl - p) : strlen(p);
-		float w, h;
-
-		Font_measure_span(p, len, sx, sy, &w, &h);
-		{
-			float lh = fmaxf(h, 25.0f * sy);
-			if(w > used_x_max)
-				used_x_max = w;
-			total_y += lh;
-		}
-		if(!nl)
-			break;
-		p = nl + 1;
-	}
-
-	*out_text_size_x = used_x_max;
-	*out_text_size_y = total_y;
-}
-
 void Draw_c(const char* text, float x, float y, float text_size_x, float text_size_y, uint32_t abgr8888)
 {
 	Draw_internal(text, x, y, text_size_x, text_size_y, abgr8888, DRAW_X_ALIGN_LEFT, DRAW_Y_ALIGN_TOP, 0, 0, DRAW_BACKGROUND_NONE, NULL, DEF_DRAW_NO_COLOR);
@@ -663,27 +545,6 @@ void Draw(const Str_data* text, float x, float y, float text_size_x, float text_
 	Draw_internal(text->buffer, x, y, text_size_x, text_size_y, abgr8888, DRAW_X_ALIGN_LEFT, DRAW_Y_ALIGN_TOP, 0, 0, DRAW_BACKGROUND_NONE, NULL, DEF_DRAW_NO_COLOR);
 }
 
-void Draw_align_c(const char* text, float x, float y, float text_size_x, float text_size_y, uint32_t abgr8888, Draw_text_align_x x_align,
-Draw_text_align_y y_align, float box_size_x, float box_size_y)
-{
-	Draw_internal(text, x, y, text_size_x, text_size_y, abgr8888, x_align, y_align, box_size_x, box_size_y, DRAW_BACKGROUND_NONE, NULL, DEF_DRAW_NO_COLOR);
-}
-
-void Draw_align(const Str_data* text, float x, float y, float text_size_x, float text_size_y, uint32_t abgr8888, Draw_text_align_x x_align,
-Draw_text_align_y y_align, float box_size_x, float box_size_y)
-{
-	if(!Util_str_has_data(text))
-		return;
-
-	Draw_internal(text->buffer, x, y, text_size_x, text_size_y, abgr8888, x_align, y_align, box_size_x, box_size_y, DRAW_BACKGROUND_NONE, NULL, DEF_DRAW_NO_COLOR);
-}
-
-void Draw_with_background_c(const char* text, float x, float y, float text_size_x, float text_size_y, uint32_t abgr8888, Draw_text_align_x x_align,
-Draw_text_align_y y_align, float box_size_x, float box_size_y, Draw_background texture_position, Draw_image_data* background_image, uint32_t texture_abgr8888)
-{
-	Draw_internal(text, x, y, text_size_x, text_size_y, abgr8888, x_align, y_align, box_size_x, box_size_y, texture_position, background_image, texture_abgr8888);
-}
-
 void Draw_with_background(const Str_data* text, float x, float y, float text_size_x, float text_size_y, uint32_t abgr8888, Draw_text_align_x x_align,
 Draw_text_align_y y_align, float box_size_x, float box_size_y, Draw_background texture_position, Draw_image_data* background_image, uint32_t texture_abgr8888)
 {
@@ -691,19 +552,6 @@ Draw_text_align_y y_align, float box_size_x, float box_size_y, Draw_background t
 		return;
 
 	Draw_internal(text->buffer, x, y, text_size_x, text_size_y, abgr8888, x_align, y_align, box_size_x, box_size_y, texture_position, background_image, texture_abgr8888);
-}
-
-uint32_t Draw_get_free_sheet_num(void)
-{
-	if(!util_draw_init)
-		return UINT32_MAX;
-
-	for(uint32_t i = 0; i < DEF_DRAW_MAX_NUM_OF_SPRITE_SHEETS; i++)
-	{
-		if(util_draw_sheet_texture_free[i])
-			return i;
-	}
-	return UINT32_MAX;
 }
 
 uint32_t Draw_load_texture(const char* file_path, uint32_t sheet_map_num, C2D_Image return_image[], uint32_t start_num, uint32_t num_of_array)
@@ -758,50 +606,6 @@ void Draw_free_texture(uint32_t sheet_map_num)
 	}
 }
 
-void Draw_top_ui(bool is_eco, bool is_charging, uint8_t wifi_signal, uint8_t battery_level, const char* message)
-{
-	uint8_t max_wifi_signal = 0;
-	Draw_image_data background = Draw_get_empty_image();
-	Str_data temp = { 0, };
-
-	if(!util_draw_init)
-		return;
-
-	max_wifi_signal = (DEF_UTIL_ARRAY_NUM_OF_ELEMENTS(util_draw_wifi_icon_image) - 1);
-	if(wifi_signal >= max_wifi_signal)
-		wifi_signal = max_wifi_signal;
-
-	if(battery_level > 100)
-		battery_level = 100;
-
-	Util_str_init(&temp);
-
-	Draw_texture(&background, DEF_DRAW_BLACK, 0.0, 0.0, 400.0, 15.0);
-	Draw_texture(&util_draw_wifi_icon_image[wifi_signal], DEF_DRAW_NO_COLOR, 360.0, 0.0, 15.0, 15.0);
-	Draw_texture(&util_draw_battery_level_icon_image[battery_level / 5], DEF_DRAW_NO_COLOR, 315.0, 0.0, 30.0, 15.0);
-	Draw_texture(&util_draw_eco_image[is_eco], DEF_DRAW_NO_COLOR, 345.0, 0.0, 15.0, 15.0);
-	if (is_charging)
-		Draw_texture(&util_draw_battery_charge_icon_image[0], DEF_DRAW_NO_COLOR, 295.0, 0.0, 20.0, 15.0);
-
-	if(message)
-		Draw_c(message, 0.0, 0.0, DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, DEF_DRAW_GREEN);
-
-	Util_str_format(&temp, "%" PRIi8, battery_level);
-	Draw(&temp, 322.5, 1.25, DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, DEF_DRAW_BLACK);
-
-	Util_str_free(&temp);
-}
-
-void Draw_bot_ui(void)
-{
-	/* Removed: was main-menu “exit app” control on bottom screen. */
-}
-
-Draw_image_data* Draw_get_bot_ui_button(void)
-{
-	return &util_draw_bot_ui;
-}
-
 void Draw_texture(Draw_image_data* image, uint32_t abgr8888, float x, float y, float x_size, float y_size)
 {
 	Draw_texture_with_rotation(image, abgr8888, x, y, x_size, y_size, 0, 0, 0);
@@ -820,98 +624,6 @@ void Draw_texture_with_rotation(Draw_image_data* image, uint32_t abgr8888, float
 	image->x_size = x_size;
 	image->y_size = y_size;
 	Draw_texture_internal(image->c2d, abgr8888, x, y, x_size, y_size, angle, center_x, center_y);
-}
-
-void Draw_line(float x_0, float y_0, uint32_t abgr8888_0, float x_1, float y_1, uint32_t abgr8888_1, float width)
-{
-	if(!util_draw_init)
-		return;
-
-	C2D_DrawLine(x_0, y_0, abgr8888_0, x_1, y_1, abgr8888_1, width, 0);
-}
-
-void Draw_debug_info(bool is_night, uint32_t free_ram, uint32_t free_linear_ram)
-{
-	uint32_t color = DEF_DRAW_BLACK;
-	Draw_image_data background = Draw_get_empty_image();
-	Str_data temp = { 0, };
-	//Reduce stack usage.
-	static Hid_info key = { 0, };
-
-	if(!util_draw_init)
-		return;
-
-	Util_hid_query_key_state(&key);
-	Util_str_init(&temp);
-
-	if (is_night)
-		color = DEF_DRAW_WHITE;
-
-	Util_str_format(&temp, "A:%s (%" PRIu16 ", %" PRIu32 "ms) B:%s (%" PRIu16 ", %" PRIu32 "ms)", Short_hid_state_get_name((Short_hid_state)key.a.state),
-	key.a.click_count, key.a.held_ms, Short_hid_state_get_name((Short_hid_state)key.b.state), key.b.click_count, key.b.held_ms);
-	Draw_with_background(&temp, 0, 40, DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, color, DRAW_X_ALIGN_LEFT, DRAW_Y_ALIGN_CENTER, 300, 10, DRAW_BACKGROUND_UNDER_TEXT, &background, DEF_DRAW_WEAK_BLUE);
-
-	Util_str_format(&temp, "X:%s (%" PRIu16 ", %" PRIu32 "ms) Y:%s (%" PRIu16 ", %" PRIu32 "ms)", Short_hid_state_get_name((Short_hid_state)key.x.state),
-	key.x.click_count, key.x.held_ms, Short_hid_state_get_name((Short_hid_state)key.y.state), key.y.click_count, key.y.held_ms);
-	Draw_with_background(&temp, 0, 50, DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, color, DRAW_X_ALIGN_LEFT, DRAW_Y_ALIGN_CENTER, 300, 10, DRAW_BACKGROUND_UNDER_TEXT, &background, DEF_DRAW_WEAK_BLUE);
-
-	Util_str_format(&temp, "L:%s (%" PRIu16 ", %" PRIu32 "ms) R:%s (%" PRIu16 ", %" PRIu32 "ms)", Short_hid_state_get_name((Short_hid_state)key.l.state),
-	key.l.click_count, key.l.held_ms, Short_hid_state_get_name((Short_hid_state)key.r.state), key.r.click_count, key.r.held_ms);
-	Draw_with_background(&temp, 0, 60, DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, color, DRAW_X_ALIGN_LEFT, DRAW_Y_ALIGN_CENTER, 300, 10, DRAW_BACKGROUND_UNDER_TEXT, &background, DEF_DRAW_WEAK_BLUE);
-
-	Util_str_format(&temp, "ZL:%s (%" PRIu16 ", %" PRIu32 "ms) ZR:%s (%" PRIu16 ", %" PRIu32 "ms)", Short_hid_state_get_name((Short_hid_state)key.zl.state),
-	key.zl.click_count, key.zl.held_ms, Short_hid_state_get_name((Short_hid_state)key.zr.state), key.zr.click_count, key.zr.held_ms);
-	Draw_with_background(&temp, 0, 70, DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, color, DRAW_X_ALIGN_LEFT, DRAW_Y_ALIGN_CENTER, 300, 10, DRAW_BACKGROUND_UNDER_TEXT, &background, DEF_DRAW_WEAK_BLUE);
-
-	Util_str_format(&temp, "C↓:%s (%" PRIu16 ", %" PRIu32 "ms) C→:%s (%" PRIu16 ", %" PRIu32 "ms)", Short_hid_state_get_name((Short_hid_state)key.c_down.state),
-	key.c_down.click_count, key.c_down.held_ms, Short_hid_state_get_name((Short_hid_state)key.c_right.state), key.c_right.click_count, key.c_right.held_ms);
-	Draw_with_background(&temp, 0, 80, DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, color, DRAW_X_ALIGN_LEFT, DRAW_Y_ALIGN_CENTER, 300, 10, DRAW_BACKGROUND_UNDER_TEXT, &background, DEF_DRAW_WEAK_BLUE);
-
-	Util_str_format(&temp, "C↑:%s (%" PRIu16 ", %" PRIu32 "ms) C←:%s (%" PRIu16 ", %" PRIu32 "ms)", Short_hid_state_get_name((Short_hid_state)key.c_up.state),
-	key.c_up.click_count, key.c_up.held_ms, Short_hid_state_get_name((Short_hid_state)key.c_left.state), key.c_left.click_count, key.c_left.held_ms);
-	Draw_with_background(&temp, 0, 90, DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, color, DRAW_X_ALIGN_LEFT, DRAW_Y_ALIGN_CENTER, 300, 10, DRAW_BACKGROUND_UNDER_TEXT, &background, DEF_DRAW_WEAK_BLUE);
-
-	Util_str_format(&temp, "D↓:%s (%" PRIu16 ", %" PRIu32 "ms) D→:%s (%" PRIu16 ", %" PRIu32 "ms)", Short_hid_state_get_name((Short_hid_state)key.d_down.state),
-	key.d_down.click_count, key.d_down.held_ms, Short_hid_state_get_name((Short_hid_state)key.d_right.state), key.d_right.click_count, key.d_right.held_ms);
-	Draw_with_background(&temp, 0, 100, DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, color, DRAW_X_ALIGN_LEFT, DRAW_Y_ALIGN_CENTER, 300, 10, DRAW_BACKGROUND_UNDER_TEXT, &background, DEF_DRAW_WEAK_BLUE);
-
-	Util_str_format(&temp, "D↑:%s (%" PRIu16 ", %" PRIu32 "ms) D←:%s (%" PRIu16 ", %" PRIu32 "ms)", Short_hid_state_get_name((Short_hid_state)key.d_up.state),
-	key.d_up.click_count, key.d_up.held_ms, Short_hid_state_get_name((Short_hid_state)key.d_left.state), key.d_left.click_count, key.d_left.held_ms);
-	Draw_with_background(&temp, 0, 110, DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, color, DRAW_X_ALIGN_LEFT, DRAW_Y_ALIGN_CENTER, 300, 10, DRAW_BACKGROUND_UNDER_TEXT, &background, DEF_DRAW_WEAK_BLUE);
-
-	Util_str_format(&temp, "CS↓:%s (%" PRIu16 ", %" PRIu32 "ms) CS→:%s (%" PRIu16 ", %" PRIu32 "ms)", Short_hid_state_get_name((Short_hid_state)key.cs_down.state),
-	key.cs_down.click_count, key.cs_down.held_ms, Short_hid_state_get_name((Short_hid_state)key.cs_right.state), key.cs_right.click_count, key.cs_right.held_ms);
-	Draw_with_background(&temp, 0, 120, DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, color, DRAW_X_ALIGN_LEFT, DRAW_Y_ALIGN_CENTER, 300, 10, DRAW_BACKGROUND_UNDER_TEXT, &background, DEF_DRAW_WEAK_BLUE);
-
-	Util_str_format(&temp, "CS↑:%s (%" PRIu16 ", %" PRIu32 "ms) CS←:%s (%" PRIu16 ", %" PRIu32 "ms)", Short_hid_state_get_name((Short_hid_state)key.cs_up.state),
-	key.cs_up.click_count, key.cs_up.held_ms, Short_hid_state_get_name((Short_hid_state)key.cs_left.state), key.cs_left.click_count, key.cs_left.held_ms);
-	Draw_with_background(&temp, 0, 130, DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, color, DRAW_X_ALIGN_LEFT, DRAW_Y_ALIGN_CENTER, 300, 10, DRAW_BACKGROUND_UNDER_TEXT, &background, DEF_DRAW_WEAK_BLUE);
-
-	Util_str_format(&temp, "START:%s (%" PRIu16 ", %" PRIu32 "ms) SELECT:%s (%" PRIu16 ", %" PRIu32 "ms)", Short_hid_state_get_name((Short_hid_state)key.start.state),
-	key.start.click_count, key.start.held_ms, Short_hid_state_get_name((Short_hid_state)key.select.state), key.select.click_count, key.select.held_ms);
-	Draw_with_background(&temp, 0, 140, DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, color, DRAW_X_ALIGN_LEFT, DRAW_Y_ALIGN_CENTER, 300, 10, DRAW_BACKGROUND_UNDER_TEXT, &background, DEF_DRAW_WEAK_BLUE);
-
-	Util_str_format(&temp, "TOUCH:%s (%" PRIu16 ", %" PRIu32 "ms) XY:%" PRIi16 ", %" PRIi16, Short_hid_state_get_name((Short_hid_state)key.touch.state),
-	key.touch.click_count, key.touch.held_ms, key.touch_x, key.touch_y);
-	Draw_with_background(&temp, 0, 150, DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, color, DRAW_X_ALIGN_LEFT, DRAW_Y_ALIGN_CENTER, 300, 10, DRAW_BACKGROUND_UNDER_TEXT, &background, DEF_DRAW_WEAK_BLUE);
-
-	//%f expects double.
-	Util_str_format(&temp, "CPU:%.3fms GPU:%.3fms", (double)C3D_GetProcessingTime(), (double)C3D_GetDrawingTime());
-	Draw_with_background(&temp, 0, 160, DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, color, DRAW_X_ALIGN_LEFT, DRAW_Y_ALIGN_CENTER, 300, 10, DRAW_BACKGROUND_UNDER_TEXT, &background, DEF_DRAW_WEAK_BLUE);
-
-	Util_str_format(&temp, "Frametime:%.4fms", util_draw_frametime);
-	Draw_with_background(&temp, 0, 170, DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, color, DRAW_X_ALIGN_LEFT, DRAW_Y_ALIGN_CENTER, 300, 10, DRAW_BACKGROUND_UNDER_TEXT, &background, DEF_DRAW_WEAK_BLUE);
-
-	Util_str_format(&temp, "RAM:%.3fMB", (free_ram / 1000.0 / 1000.0));
-	Draw_with_background(&temp, 0, 180, DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, color, DRAW_X_ALIGN_LEFT, DRAW_Y_ALIGN_CENTER, 300, 10, DRAW_BACKGROUND_UNDER_TEXT, &background, DEF_DRAW_WEAK_BLUE);
-
-	Util_str_format(&temp, "Linear RAM:%.3fMB", (free_linear_ram / 1000.0 / 1000.0));
-	Draw_with_background(&temp, 0, 190, DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, color, DRAW_X_ALIGN_LEFT, DRAW_Y_ALIGN_CENTER, 300, 10, DRAW_BACKGROUND_UNDER_TEXT, &background, DEF_DRAW_WEAK_BLUE);
-
-	Util_str_format(&temp, "Watch:%" PRIu32 "/%" PRIu32 "(%.1f%%)", Util_watch_get_total_usage(), DEF_WATCH_MAX_VARIABLES, ((double)Util_watch_get_total_usage() / DEF_WATCH_MAX_VARIABLES * 100));
-	Draw_with_background(&temp, 0, 200, DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, color, DRAW_X_ALIGN_LEFT, DRAW_Y_ALIGN_CENTER, 300, 10, DRAW_BACKGROUND_UNDER_TEXT, &background, DEF_DRAW_WEAK_BLUE);
-
-	Util_str_free(&temp);
 }
 
 void Draw_frame_ready(void)
@@ -942,8 +654,6 @@ void Draw_apply_draw(void)
 	/* Keep flags=0: flush the whole linear heap, including uploaded video textures,
 	 * before GPU execution. Texture upload paths rely on this shared flush. */
 	C3D_FrameEnd(0);
-	osTickCounterUpdate(&util_draw_frame_time_stopwatch);
-	util_draw_frametime = osTickCounterRead(&util_draw_frame_time_stopwatch);
 
 	util_draw_rendered_frames_cache++;
 	if(osGetTime() >= util_draw_reset_fps_counter_time)

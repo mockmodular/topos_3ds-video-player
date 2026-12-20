@@ -29,22 +29,4 @@
 #define DEF_ERR_DISABLED							(uint32_t)(0xDDDDDDDD)	//This feature has been disabled.
 #define DEF_ERR_NO_RESULT_CODE						(uint32_t)(0x12345678)	//No result codes available.
 
-#define DEF_ERR_OTHER_STR							(const char*)"Something went wrong."
-#define DEF_ERR_OUT_OF_MEMORY_STR					(const char*)"Out of memory."
-#define DEF_ERR_OUT_OF_LINEAR_MEMORY_STR			(const char*)"Out of linear memory."
-#define DEF_ERR_GAS_RETURNED_NOT_SUCCESS_STR		(const char*)"Google apps script returned NOT success."
-#define DEF_ERR_STB_IMG_RETURNED_NOT_SUCCESS_STR	(const char*)"stb image returned NOT success."
-#define DEF_ERR_FFMPEG_RETURNED_NOT_SUCCESS_STR		(const char*)"FFmpeg returned NOT success."
-#define DEF_ERR_INVALID_ARG_STR						(const char*)"Invalid arg."
-#define DEF_ERR_JSMN_RETURNED_NOT_SUCCESS_STR		(const char*)"Jsmn returned NOT success."
-#define DEF_ERR_TRY_AGAIN_STR						(const char*)"Try again later."
-#define DEF_ERR_ALREADY_INITIALIZED_STR				(const char*)"Already initialized."
-#define DEF_ERR_NOT_INITIALIZED_STR					(const char*)"Not initialized."
-#define DEF_ERR_NINTENDO_RETURNED_NOT_SUCCESS_STR	(const char*)"Nintendo API returned NOT success."
-#define DEF_ERR_NEED_MORE_INPUT_STR					(const char*)"Need more input to produce the output."
-#define DEF_ERR_DECODER_TRY_AGAIN_NO_OUTPUT_STR		(const char*)"Try again (video output was made)."
-#define DEF_ERR_DECODER_TRY_AGAIN_STR				(const char*)"Try again."
-#define DEF_ERR_MBEDTLS_RETURNED_NOT_SUCCESS_STR	(const char*)"Mbed TLS returned NOT success."
-#define DEF_ERR_DISABLED_STR						(const char*)"This function is disabled."
-
 #endif //!defined(DEF_ERR_TYPES_H)

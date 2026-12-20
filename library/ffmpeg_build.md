@@ -52,4 +52,4 @@ make -j 8 && sudo make install
 cd ../
 ```
 
-Then, continue to : [mbedtls](mbedtls_build.md)
+Then, continue to : [finalize](copy_libraries.md)

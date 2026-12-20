@@ -335,31 +335,6 @@ bool Util_queue_check_event_exist(const Queue_data* queue, uint32_t event_id)
 	return exist;
 }
 
-uint32_t Util_queue_get_free_space(const Queue_data* queue)
-{
-	uint32_t free = 0;
-
-	if(!util_queue_init)
-		return 0;
-
-	if(!queue)
-		return 0;
-
-	Util_sync_lock(&util_queue_mutex, UINT64_MAX);
-
-	if(!queue->data || !queue->event_id || queue->deleting)
-	{
-		Util_sync_unlock(&util_queue_mutex);
-		return 0;
-	}
-
-	free = queue->max_items - queue->next_index;
-
-	Util_sync_unlock(&util_queue_mutex);
-
-	return free;
-}
-
 void Util_queue_delete(Queue_data* queue)
 {
 	if(!util_queue_init)
