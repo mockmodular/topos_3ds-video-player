@@ -1,0 +1,68 @@
+
+2026-12-21 04:20 Topos 播放器四阶段架构调整
+
+以当前工作目录为基线，保留原有未提交工作。没有提交或推送。原始 source、include、scripts、Makefile、架构说明、3DSX 和 CIA 在 C:/chatgpt/topos/player-refactor/architecture-20261221-0403/original。
+
+一、数据归属
+移除 11 个源文件直接访问的全局 vid_player 对象。媒体模块持有每部影片的信息并提供只读访问。控制线程持有跳转计划和播放会话，跨线程进度由 vid_progress.c 管理。渲染使用带修订号的显示快照，自行维护每只眼的翻帧时间，缓冲进度由控制线程使用已获取的缓冲数量发布。
+二、消息接口
+VidConveyor 统一控制命令、优先级、去重、版本号、读包请求、等待、唤醒和关闭确认。控制线程在逐包复制确认之后复用解码器暂存位置。保留原有 ONESHOT 等待和硬件清理顺序。
+三、职责拆分
+拆出视频解码、画面转换、媒体信息、播放调度、面板控件与上屏绘制。原 vid_worker.c 已由独立源文件替代。私有播放会话头仅供控制线程的两个实现文件使用。
+四、后端
+按每条视频轨道在打开和重新打开时绑定后端。硬件初始化失败时按可用能力选择后端。单帧的纹理尺寸、直接写入条件和 DMA 引用寿命仍由后端检查。更新模块边界检查及 ARCHITECTURE.md。
+
+涉及文件（相对本次备份实际比较）
+source/app/vid_lifecycle.c
+source/media/frame_backend.h
+source/media/vid_audio.c
+source/media/vid_backend_config.c
+source/media/vid_convert.c
+source/media/vid_conveyor.c
+source/media/vid_frame_backend.c
+source/media/vid_frame_upload.c
+source/media/vid_media.c
+source/media/vid_media_info.c
+source/media/vid_progress.c
+source/media/vid_reader.c
+source/media/vid_video_decode.c
+source/media/vid_worker.c
+source/player/playback_session.h
+source/player/vid_control.c
+source/player/vid_decode.c
+source/player/vid_pump.c
+source/player/vid_seek_engine.c
+source/renderer/vid_draw.c
+source/renderer/vid_layout.c
+source/renderer/vid_texture.c
+source/ui/panel_widgets.h
+source/ui/vid_panel.c
+source/ui/vid_panel_top.c
+source/ui/vid_panel_widgets.c
+include/vid_conveyor.h
+include/vid_layout.h
+include/vid_media.h
+include/vid_progress.h
+include/vid_state.h
+include/vid_texture.h
+include/vid_worker.h
+scripts/check_audio_track.py
+scripts/check_conveyor_seek.py
+scripts/check_module_boundaries.py
+scripts/check_mvd_output.py
+scripts/check_packet_refill.py
+scripts/check_playback_flow.py
+scripts/check_player_controls.py
+scripts/check_safety_fixes.py
+scripts/check_session_switch.py
+scripts/check_subtitle_depth.py
+scripts/check_timeline.py
+ARCHITECTURE.md
+topos-latest.3dsx、topos-latest.cia 和本地链接输出。
+
+验证结果
+- 四阶段均通过 devkitARM 编译和针对性测试。独立目录正式构建 VID_PIPELINE_DIAG=0 和 check_cia_banner 通过，release.log 无编译警告。CIA 大小不变，3DSX 增加 228 字节。
+- 22 项主机脚本通过，含模块边界检查（49 个播放器实现单元、20 个 UI 单元）、监测开关各 200 次跳转、四种音轨选项、真实 FFmpeg 双音轨与字幕、解码回退、3 万次并发显示快照发布和重置。MVD 脚本先用 --quick 跑故障注入，另用原始 Avatar 3614 帧和临时生成的 800×240 H.264 3018 帧逐字节对照，原始图像、2D、SBS 均通过。指定第二部 wmmfr3d_h264.mkv 缺失，使用临时测试副本替换路径，没有修改原脚本的样片要求。
+- 隔离 Azahar 三轮各 55 步、43 个检查点及退出标记均通过。改造前常规 558 样本、跳转 15/15，改造后常规 558 样本、跳转 14/14。差别出现在连续提交 2700、4200、850 毫秒三个目标，中间请求合并，最后目标生效。两轮暂停定位结果分别都是 1620、3158 毫秒，两轮最低可用线性内存为 52269840、52267792 字节，最后样本均为 68597968 字节。
+- 改造后四槽压力测试 560 样本，满队列重试 224 次，发送音频 2972 段，跳转 14/14。测试副本及临时构建目录已清理。构建和主机日志在 C:/chatgpt/topos/player-refactor/architecture-20261221-0403，三轮采样见 traces 下的 before、after、stress。
+- 未验证真实 3DS 的 MVD、Y2R、立体屏、功耗和实际帧率，未在真机安装 CIA。本次比较使用固定场景采样，未测得真机性能增益。

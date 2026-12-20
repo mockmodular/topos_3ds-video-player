@@ -9,7 +9,7 @@ foreach ($p in @('a half.mkv','film.mkv'), @('o interlaced.ts','ts.ts'), @('l 2d
 foreach ($n in 'film','ts') { Copy-Item "$Work\s.srt" "$Work\$n.srt" }
 function T($file, [string[]]$opt) {
   "--- $file  $opt"
-  $r = @(& "$Work\CoreTest.exe" $ff "$Work\$file" "$Work\out" 0 @opt)
+  $r = @(& "$Work\CoreTest.exe" $ff "$Work\$file" "$Work\out" 0 burn_external=1 @opt)
   $r | Where-Object { $_ -notmatch '^\d+x\d+ sar' } | ForEach-Object { "  $_" }
   $n = [regex]::Match(($r -join "`n"), 'OK (.*?\.mkv)').Groups[1].Value
   if (-not $n) { return }
@@ -17,14 +17,19 @@ function T($file, [string[]]$opt) {
   '  ' + [regex]::Match($i, 'Video: .*').Value.Trim() + '  ' + [math]::Round((Get-Item "$Work\out\$n").Length / 1MB, 2) + ' MB'
   $b = "$Work\out\" + $n.Substring(0, $n.Length - 4)
   if (Test-Path "${b}_preview.png") {
-    foreach ($q in @('preview','result'), @('preview','raw'), @('result','raw')) {
+    foreach ($q in @('glance','raw'), @('glance','preview'), @('result','preview')) {
       $o = & $ff -hide_banner -i "${b}_$($q[0]).png" -i "${b}_$($q[1]).png" -lavfi '[0:v]format=gbrp[a];[1:v]format=gbrp[b];[a][b]psnr' -f null - 2>&1 | Out-String
       "  $($q[0]) / $($q[1]): " + [regex]::Match($o, 'average:\S+').Value
     }
   }
 }
 T 'film.mkv' 'check=1','preview=8','show=1'
-T 'film.mkv' 'encoder=Nvidia','preview=9.5','show=1'
+T 'film.mkv' 'encoder=Nvidia','preview=9.5'
+foreach ($t in 0,0.03,0.3,5.02,13.37,23.9) { T 'film.mkv' "preview=$t",'speed=veryfast' }
+T 'film.mkv' 'preview=13.37','keyframe=1'
+T 'film.mkv' 'preview=13.37','gpu_glance=1'
+T 'flat.mkv' 'preview=17.77','encoder=Nvidia'
+T 'tb.mkv' 'preview=3.33','fit=Pad','squeezed=1'
 T 'ts.ts' 'preview=8'
 T 'film.mkv' 'gpu_decode=0','codec=Mpeg2','preview=8'
 T 'film.mkv' 'fine_scale=0','limit=10'

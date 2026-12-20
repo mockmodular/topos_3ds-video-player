@@ -13,6 +13,7 @@ typedef struct {
 } VidSubPrefs;
 
 void VidSub_init(VidSubPrefs prefs);
+void VidSub_exit(void);
 void VidSub_open(const char *path, const struct AVFormatContext *fmt);
 void VidSub_close(void);
 void VidSub_apply(VidSubPrefs prefs, double ms);

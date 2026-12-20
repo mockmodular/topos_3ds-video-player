@@ -20,7 +20,7 @@ void Vid_textures_exit(void);
 bool Vid_textures_lock(uint64_t timeout);
 void Vid_textures_unlock(void);
 void Vid_textures_reset_locked(void);
-bool Vid_textures_allocate(uint8_t tracks);
+bool Vid_textures_allocate(uint8_t tracks, bool sbs, const Media_v_info *video);
 bool Vid_textures_stereo(void);
 // Borrow only the converter's reserved slot or a slot protected by the renderer lock.
 Large_image *Vid_texture_slot(uint8_t slot, uint8_t eye);

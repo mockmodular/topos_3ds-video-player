@@ -107,6 +107,10 @@ endif
 MVD_COPY ?= 0
 CFLAGS += -DTOPOS_MVD_COPY=$(MVD_COPY)
 
+# Optional pipeline conveyor/seek telemetry (0 = compiled out cleanly).
+VID_PIPELINE_DIAG ?= 0
+CFLAGS += -DVID_PIPELINE_DIAG=$(VID_PIPELINE_DIAG)
+
 ASFLAGS		:= $(ARCH)
 LDFLAGS		= -pipe -specs=3dsx.specs $(ARCH) -Wl,-Map,$(notdir $*.map) -z noexecstack
 

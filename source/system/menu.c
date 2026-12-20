@@ -23,9 +23,28 @@
 #include "video_player.h"
 #include "vid_skin.h"
 
-static void Menu_hid_callback(void);
+static void Menu_poll_input(void);
 
 static bool menu_must_exit = false;
+static aptHookCookie menu_apt_hook;
+static bool menu_apt_hooked = false;
+
+static void Menu_apt_callback(APT_HookType hook, void* arg)
+{
+	(void)arg;
+#ifdef DEF_VID_ENABLE
+	if(!Vid_query_running_flag())
+		return;
+	if(hook == APTHOOK_ONSUSPEND)
+		Vid_home_suspend(true);
+	else if(hook == APTHOOK_ONSLEEP)
+		Vid_home_suspend(false);
+	else if(hook == APTHOOK_ONRESTORE || hook == APTHOOK_ONWAKEUP)
+		Vid_home_resume();
+#else
+	(void)hook;
+#endif
+}
 
 static bool Menu_top_screen_3d_from_config(const Sem_config* cfg, bool slider_on)
 {
@@ -95,7 +114,6 @@ void Menu_init(void)
 	Draw_apply_draw();
 
 	DEF_LOG_RESULT_SMART(result, Util_hid_init(), (result == DEF_SUCCESS), result);
-	DEF_LOG_RESULT_SMART(result, Util_hid_add_callback(Menu_hid_callback), result, result);
 	DEF_LOG_RESULT_SMART(result, Util_err_init(), (result == DEF_SUCCESS), result);
 	DEF_LOG_RESULT_SMART(result, Util_fake_pthread_init(), (result == DEF_SUCCESS), result);
 	DEF_LOG_RESULT_SMART(result, Util_cpu_usage_init(), (result == DEF_SUCCESS), result);
@@ -105,6 +123,8 @@ void Menu_init(void)
 #ifdef DEF_VID_ENABLE
 	Vid_init(true);
 #endif
+	aptHook(&menu_apt_hook, Menu_apt_callback, NULL);
+	menu_apt_hooked = true;
 
 	DEF_LOG_STRING("Initialized.");
 }
@@ -113,8 +133,11 @@ void Menu_exit(void)
 {
 	DEF_LOG_STRING("Exiting...");
 	bool draw = !aptShouldClose();
-	// Remove the producer before tearing down the player command queues.
-	Util_hid_remove_callback(Menu_hid_callback);
+	if(menu_apt_hooked)
+	{
+		aptUnhook(&menu_apt_hook);
+		menu_apt_hooked = false;
+	}
 
 #ifdef DEF_VID_ENABLE
 	if(Vid_query_init_flag())
@@ -151,6 +174,9 @@ void Menu_exit(void)
 
 void Menu_main(void)
 {
+	/* Sample input and dispatch UI actions on the main thread before drawing. */
+	Menu_poll_input();
+
 	Sem_config config = { 0, };
 	Sem_get_config(&config);
 
@@ -177,9 +203,10 @@ void Menu_main(void)
 		Menu_set_must_exit_flag(true);
 }
 
-static void Menu_hid_callback(void)
+static void Menu_poll_input(void)
 {
 	Hid_info key = { 0, };
+	Util_hid_poll();
 	Util_hid_query_key_state(&key);
 
 #ifdef DEF_VID_ENABLE

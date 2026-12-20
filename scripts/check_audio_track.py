@@ -44,7 +44,8 @@ PREAMBLE = r'''
 #define DEF_SEM_MODEL_N3DS 1
 #define DEF_SEM_MODEL_O3DS 0
 static VidSettings settings;
-static struct { uint8_t active_audio_track, num_of_audio_tracks; } vid_player;
+static struct { uint8_t active_audio_track, num_of_audio_tracks; } media;
+#define Vid_media_info() (&media)
 static int settings_lock;
 #define LightLock_Init(p) (*(p)=0)
 #define DEF_VID_SPEAKER_SESSION_ID 0
@@ -174,24 +175,24 @@ int main(void) {
  Vid_load_settings(); assert(!settings.seek_exact); /* older settings omit seek mode */
  puts("PASS: keyframe default, saved exact mode, legacy settings");
  for(int track=0;track<4;track++) {
-  vid_player.active_audio_track=1;unsigned prior_writes=writes;
+  media.active_audio_track=1;unsigned prior_writes=writes;
   set_track(3-track);assert(settings.audio_track==track && get_track()==3-track);
-  assert(vid_player.active_audio_track==1 && writes==prior_writes+1);
+  assert(media.active_audio_track==1 && writes==prior_writes+1);
   char expected[32];snprintf(expected,sizeof(expected),"<28>%d</28>",track);
   assert(strstr(disk,expected));
   settings.audio_track=255;Vid_load_settings();assert(settings.audio_track==track);
  }
  /* The current session is immutable when the menu changes; reopen applies it. */
- set_track(0);vid_player.num_of_audio_tracks=4;open_session(4);assert(vid_player.active_audio_track==3);
- set_track(3);assert(settings.audio_track==0 && vid_player.active_audio_track==3);
+ set_track(0);media.num_of_audio_tracks=4;open_session(4);assert(media.active_audio_track==3);
+ set_track(3);assert(settings.audio_track==0 && media.active_audio_track==3);
  for(int i=0;i<4;i++)assert(accept_packet((uint8_t)i)==(i==3));
- open_session(4);assert(vid_player.active_audio_track==0);
+ open_session(4);assert(media.active_audio_track==0);
  for(int i=0;i<4;i++)assert(accept_packet((uint8_t)i)==(i==0));
  for(int track=0;track<4;track++) {
   const uint8_t expected[4][5]={{0,0,0,0,0},{0,0,1,1,1},{0,0,0,2,2},{0,0,0,0,3}};
   set_track(3-track);
   for(int count=0;count<=4;count++) {
-   open_session((uint8_t)count);assert(vid_player.active_audio_track==expected[track][count]);
+   open_session((uint8_t)count);assert(media.active_audio_track==expected[track][count]);
    assert(settings.audio_track==track); /* fallback does not overwrite preference */
   }
  }
@@ -224,10 +225,10 @@ def main():
     decode = (ROOT / "source/media/vid_media.c").read_text(encoding="utf-8")
     seek = decode.split("bool Vid_media_reopen(", 1)[1].split("void Vid_media_close", 1)[0]
     assert "Vid_settings_read" not in seek and "open_audio(" not in seek
-    assert "vid_player.active_audio_track" in seek and "route_audio();" in seek
+    assert "media.active_audio_track" in seek and "route_audio();" in seek
     start = decode.index("static void open_audio(")
-    end = decode.index("static bool configure_output(", start)
-    assignments = list(re.finditer(r"vid_player\.active_audio_track\s*=(?!=)", decode))
+    end = decode.index("static bool open_video(", start)
+    assignments = list(re.finditer(r"media\.active_audio_track\s*=(?!=)", decode))
     reset = decode.index("void Vid_init_audio_data(")
     assert len(assignments) >= 2 and all(start < m.start() < end or
         (m.start() > reset and decode[m.end():].lstrip().startswith("0;")) for m in assignments), \
@@ -248,9 +249,9 @@ def main():
     code += "static int get_track(void){" + get_case.replace("Player_view()->settings.", "settings.") + "}\n"
     code += "static void set_track(int v){switch(VP_SETTING_ID_AUDIO_TRACK){case VP_SETTING_ID_AUDIO_TRACK:" + set_case.replace("next.", "settings.") + "}\n if(v>=0 && v<=3) Vid_save_settings();}\n" # the real one saves a little later
     snapshot = re.search(r"uint8_t requested_audio_track = [^;]+;", decode).group()
-    selection = re.search(r"vid_player\.active_audio_track = [^;]+;", decode).group()
-    decode = (ROOT / "source/player/vid_decode.c").read_text(encoding="utf-8")
-    packet_gate = re.search(r"if\((vid_player.num_of_audio_tracks > packet_index && packet_index == vid_player.active_audio_track)\)", decode).group(1)
+    selection = re.search(r"media\.active_audio_track = [^;]+;", decode).group()
+    decode = (ROOT / "source/player/vid_pump.c").read_text(encoding="utf-8")
+    packet_gate = re.search(r"if\((Vid_media_info\(\)->num_of_audio_tracks > packet_index && packet_index == Vid_media_info\(\)->active_audio_track)\)", decode).group(1)
     code += "static void open_session(uint8_t num_of_audio_tracks){" + snapshot.replace("options.", "settings.") + selection + "}\n"
     code += "static bool accept_packet(uint8_t packet_index){return " + packet_gate + ";}\n" + TESTS
     with tempfile.TemporaryDirectory(prefix="topos-audio-track-") as temp:

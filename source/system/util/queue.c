@@ -10,54 +10,24 @@
 
 #include "system/util/err_types.h"
 #include "system/util/log.h"
-#include "system/util/sync.h"
 #include "system/util/util.h"
-
-//Defines.
-//N/A.
-
-//Typedefs.
-//N/A.
-
-//Prototypes.
-//N/A.
 
 //Variables.
 static bool util_queue_init = false;
-static Sync_data util_queue_mutex = { 0, };
 
 //Code.
 uint32_t Util_queue_init(void)
 {
-	uint32_t result = DEF_ERR_OTHER;
-
 	if(util_queue_init)
-		goto already_inited;
-
-	result = Util_sync_create(&util_queue_mutex, SYNC_TYPE_NON_RECURSIVE_MUTEX);
-	if(result != DEF_SUCCESS)
-	{
-		DEF_LOG_RESULT(Util_sync_create, false, result);
-		goto error_other;
-	}
+		return DEF_ERR_ALREADY_INITIALIZED;
 
 	util_queue_init = true;
 	return DEF_SUCCESS;
-
-	already_inited:
-	return DEF_ERR_ALREADY_INITIALIZED;
-
-	error_other:
-	return result;
 }
 
 void Util_queue_exit(void)
 {
-	if(!util_queue_init)
-		return;
-
 	util_queue_init = false;
-	Util_sync_destroy(&util_queue_mutex);
 }
 
 uint32_t Util_queue_create(Queue_data* queue, uint32_t max_items)
@@ -68,12 +38,11 @@ uint32_t Util_queue_create(Queue_data* queue, uint32_t max_items)
 	if(!queue || max_items == 0 || max_items == UINT32_MAX)
 		goto invalid_arg;
 
-	Util_sync_lock(&util_queue_mutex, UINT64_MAX);
-
 	if(queue->data || queue->event_id)
 		goto queue_already_inited;
 
 	memset(queue, 0x0, sizeof(Queue_data));
+	LightLock_Init(&queue->lock);
 
 	queue->data = (void**)malloc(max_items * sizeof(void*));
 	queue->event_id = (uint32_t*)malloc(max_items * sizeof(uint32_t));
@@ -89,8 +58,6 @@ uint32_t Util_queue_create(Queue_data* queue, uint32_t max_items)
 	LightEvent_Init(&queue->receive_wait_event, RESET_ONESHOT);
 	LightEvent_Init(&queue->send_wait_event, RESET_ONESHOT);
 
-	Util_sync_unlock(&util_queue_mutex);
-
 	return DEF_SUCCESS;
 
 	api_not_inited:
@@ -100,7 +67,6 @@ uint32_t Util_queue_create(Queue_data* queue, uint32_t max_items)
 	return DEF_ERR_INVALID_ARG;
 
 	queue_already_inited:
-	Util_sync_unlock(&util_queue_mutex);
 	return DEF_ERR_ALREADY_INITIALIZED;
 
 	out_of_memory:
@@ -108,7 +74,6 @@ uint32_t Util_queue_create(Queue_data* queue, uint32_t max_items)
 	free(queue->event_id);
 	queue->data = NULL;
 	queue->event_id = NULL;
-	Util_sync_unlock(&util_queue_mutex);
 	return DEF_ERR_OUT_OF_MEMORY;
 }
 
@@ -120,7 +85,7 @@ uint32_t Util_queue_add(Queue_data* queue, uint32_t event_id, void* data, int64_
 	if(!queue)
 		goto invalid_arg;
 
-	Util_sync_lock(&util_queue_mutex, UINT64_MAX);
+	LightLock_Lock(&queue->lock);
 
 	if(!queue->data || !queue->event_id || queue->deleting)
 		goto queue_not_inited;
@@ -130,9 +95,9 @@ uint32_t Util_queue_add(Queue_data* queue, uint32_t event_id, void* data, int64_
 	if(queue->next_index >= queue->max_items && wait_us > 0)
 	{
 		//No spaces are available, wait for a space.
-		Util_sync_unlock(&util_queue_mutex);
+		LightLock_Unlock(&queue->lock);
 		LightEvent_WaitTimeout(&queue->send_wait_event, wait_us * 1000);
-		Util_sync_lock(&util_queue_mutex, UINT64_MAX);
+		LightLock_Lock(&queue->lock);
 
 		//It may possible to start deleting this queue on different thread while waiting.
 		if(queue->deleting)
@@ -176,13 +141,17 @@ uint32_t Util_queue_add(Queue_data* queue, uint32_t event_id, void* data, int64_
 		queue->data[index] = data;
 		queue->event_id[index] = event_id;
 		queue->next_index++;
+#if VID_PIPELINE_DIAG
+		if(queue->next_index > queue->peak_depth)
+			queue->peak_depth = queue->next_index;
+#endif
 
 		LightEvent_Clear(&queue->send_wait_event);
 		LightEvent_Signal(&queue->receive_wait_event);
 	}
 
 	queue->reference_count--;
-	Util_sync_unlock(&util_queue_mutex);
+	LightLock_Unlock(&queue->lock);
 
 	return DEF_SUCCESS;
 
@@ -193,22 +162,22 @@ uint32_t Util_queue_add(Queue_data* queue, uint32_t event_id, void* data, int64_
 	return DEF_ERR_INVALID_ARG;
 
 	queue_not_inited:
-	Util_sync_unlock(&util_queue_mutex);
+	LightLock_Unlock(&queue->lock);
 	return DEF_ERR_NOT_INITIALIZED;
 
 	deleting:
 	queue->reference_count--;
-	Util_sync_unlock(&util_queue_mutex);
+	LightLock_Unlock(&queue->lock);
 	return DEF_ERR_NOT_INITIALIZED;
 
 	out_of_memory:
 	queue->reference_count--;
-	Util_sync_unlock(&util_queue_mutex);
+	LightLock_Unlock(&queue->lock);
 	return DEF_ERR_OUT_OF_MEMORY;
 
 	already_exist://Treat it as success.
 	queue->reference_count--;
-	Util_sync_unlock(&util_queue_mutex);
+	LightLock_Unlock(&queue->lock);
 	return DEF_SUCCESS;
 }
 
@@ -220,7 +189,7 @@ uint32_t Util_queue_get(Queue_data* queue, uint32_t* event_id, void** data, int6
 	if(!queue || !event_id)
 		goto invalid_arg;
 
-	Util_sync_lock(&util_queue_mutex, UINT64_MAX);
+	LightLock_Lock(&queue->lock);
 
 	if(!queue->data || !queue->event_id || queue->deleting)
 		goto queue_not_inited;
@@ -230,11 +199,11 @@ uint32_t Util_queue_get(Queue_data* queue, uint32_t* event_id, void** data, int6
 	if(queue->next_index == 0 && wait_us > 0)
 	{
 		//No messages are available, wait for a message.
-		Util_sync_unlock(&util_queue_mutex);
+		LightLock_Unlock(&queue->lock);
 		LightEvent_WaitTimeout(&queue->receive_wait_event, wait_us * 1000);
-		Util_sync_lock(&util_queue_mutex, UINT64_MAX);
+		LightLock_Lock(&queue->lock);
 
-		//It may possible to start delting this queue on different thread while waiting.
+		//It may possible to start deleting this queue on different thread while waiting.
 		if(queue->deleting)
 			goto deleting;
 	}
@@ -248,13 +217,10 @@ uint32_t Util_queue_get(Queue_data* queue, uint32_t* event_id, void** data, int6
 	{
 		//Queue is not empty.
 		*event_id = queue->event_id[0];
-		if(queue->data[0])
-		{
-			if(data)
-				*data = queue->data[0];
-			else
-				free(queue->data[0]);
-		}
+		if(data)
+			*data = queue->data[0];
+		else if(queue->data[0])
+			free(queue->data[0]);
 
 		//Delete old data as it is no longer necessary.
 		queue->data[0] = NULL;
@@ -278,7 +244,7 @@ uint32_t Util_queue_get(Queue_data* queue, uint32_t* event_id, void** data, int6
 	}
 
 	queue->reference_count--;
-	Util_sync_unlock(&util_queue_mutex);
+	LightLock_Unlock(&queue->lock);
 
 	return DEF_SUCCESS;
 
@@ -289,71 +255,116 @@ uint32_t Util_queue_get(Queue_data* queue, uint32_t* event_id, void** data, int6
 	return DEF_ERR_INVALID_ARG;
 
 	queue_not_inited:
-	Util_sync_unlock(&util_queue_mutex);
+	LightLock_Unlock(&queue->lock);
 	return DEF_ERR_NOT_INITIALIZED;
 
 	deleting:
 	queue->reference_count--;
-	Util_sync_unlock(&util_queue_mutex);
+	LightLock_Unlock(&queue->lock);
 	return DEF_ERR_NOT_INITIALIZED;
 
 	try_again:
 	queue->reference_count--;
-	Util_sync_unlock(&util_queue_mutex);
+	LightLock_Unlock(&queue->lock);
 	return DEF_ERR_TRY_AGAIN;
 }
+
+#if VID_PIPELINE_DIAG
+uint32_t Util_queue_peak_depth(Queue_data* queue, bool reset)
+{
+	LightLock_Lock(&queue->lock);
+	uint32_t peak = queue->peak_depth;
+	if(reset)
+		queue->peak_depth = queue->next_index;
+	LightLock_Unlock(&queue->lock);
+	return peak;
+}
+#endif
 
 bool Util_queue_check_event_exist(const Queue_data* queue, uint32_t event_id)
 {
 	bool exist = false;
 
-	if(!util_queue_init)
+	if(!util_queue_init || !queue)
 		return false;
 
-	if(!queue)
-		return false;
+	// Lock is conceptually mutable on a const Queue_data* query.
+	Queue_data* q = (Queue_data*)(uintptr_t)queue;
+	LightLock_Lock(&q->lock);
 
-	Util_sync_lock(&util_queue_mutex, UINT64_MAX);
-
-	if(!queue->data || !queue->event_id || queue->deleting)
+	if(!q->data || !q->event_id || q->deleting)
 	{
-		Util_sync_unlock(&util_queue_mutex);
+		LightLock_Unlock(&q->lock);
 		return false;
 	}
 
-	for(uint32_t i = 0; i < queue->next_index; i++)
+	for(uint32_t i = 0; i < q->next_index; i++)
 	{
-		if(queue->event_id[i] == event_id)
+		if(q->event_id[i] == event_id)
 		{
 			exist = true;
 			break;
 		}
 	}
 
-	Util_sync_unlock(&util_queue_mutex);
+	LightLock_Unlock(&q->lock);
 
 	return exist;
 }
 
+void Util_queue_wake(Queue_data* queue)
+{
+	if(!util_queue_init || !queue)
+		return;
+
+	LightLock_Lock(&queue->lock);
+	if(queue->data && queue->event_id && !queue->deleting)
+		LightEvent_Signal(&queue->receive_wait_event);
+	LightLock_Unlock(&queue->lock);
+}
+
+void Util_queue_wait_wake(Queue_data* queue, int64_t wait_us)
+{
+	if(!util_queue_init || !queue || wait_us <= 0)
+		return;
+
+	LightLock_Lock(&queue->lock);
+	if(!queue->data || !queue->event_id || queue->deleting)
+	{
+		LightLock_Unlock(&queue->lock);
+		return;
+	}
+	queue->reference_count++;
+	LightLock_Unlock(&queue->lock);
+
+	LightEvent_WaitTimeout(&queue->receive_wait_event, wait_us * 1000);
+
+	LightLock_Lock(&queue->lock);
+	queue->reference_count--;
+	LightLock_Unlock(&queue->lock);
+}
+
 void Util_queue_delete(Queue_data* queue)
 {
-	if(!util_queue_init)
+	if(!util_queue_init || !queue || !queue->data || !queue->event_id)
 		return;
 
-	if(!queue || !queue->data || !queue->event_id || queue->deleting)
+	LightLock_Lock(&queue->lock);
+	if(!queue->data || !queue->event_id || queue->deleting)
+	{
+		LightLock_Unlock(&queue->lock);
 		return;
-
-	Util_sync_lock(&util_queue_mutex, UINT64_MAX);
+	}
 	queue->deleting = true;
 
 	//Wait for all threads to exit Util_queue*() functions.
 	while(queue->reference_count > 0)
 	{
-		Util_sync_unlock(&util_queue_mutex);
+		LightLock_Unlock(&queue->lock);
 		LightEvent_Signal(&queue->receive_wait_event);
 		LightEvent_Signal(&queue->send_wait_event);
 		Util_sleep(1000);
-		Util_sync_lock(&util_queue_mutex, UINT64_MAX);
+		LightLock_Lock(&queue->lock);
 	}
 
 	for(uint32_t i = 0; i < queue->max_items; i++)
@@ -367,7 +378,9 @@ void Util_queue_delete(Queue_data* queue)
 	free(queue->event_id);
 	queue->data = NULL;
 	queue->event_id = NULL;
-	memset(queue, 0x0, sizeof(Queue_data));
+	queue->max_items = 0;
+	queue->next_index = 0;
+	queue->deleting = false;
 
-	Util_sync_unlock(&util_queue_mutex);
+	LightLock_Unlock(&queue->lock);
 }

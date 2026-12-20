@@ -55,7 +55,6 @@ static void Vid_init_hidden_settings(void)
 
 	Sem_get_state(&state);
 
-	vid_player.thread_mode = MEDIA_THREAD_TYPE_AUTO;
 
 	if(DEF_SEM_MODEL_IS_NEW(state.console_model))
 	{
@@ -87,7 +86,6 @@ static void Vid_init_thread(void* arg);
 static void Vid_exit_thread(void* arg);
 
 //Variables.
-Vid_player vid_player;
 static struct {
     bool inited, main_run;
     Thread init_thread, exit_thread;
@@ -113,8 +111,7 @@ void Vid_resume(void)
 	Util_hid_reset_key_state(HID_KEY_BIT_ALL);
 	Draw_set_refresh_needed(true);
 
-	for(uint32_t i = 0; i < EYE_MAX; i++)
-		vid_player.next_frame_update_time[i] = (osGetTime() + vid_player.video_frametime[i]);
+	Vid_draw_reset_schedule();
 }
 
 void Vid_init(bool draw)
@@ -124,7 +121,6 @@ void Vid_init(bool draw)
 
 	//Reset everything first.
 	memset(&lifecycle,0,sizeof(lifecycle));
-	memset(&vid_player, 0x00, sizeof(Vid_player));
 	Player_control_init();
 	VidSeekEngine_init();
 
@@ -186,7 +182,6 @@ void Vid_exit(bool draw)
 	Vid_panel_exit();
 
 	//Reset everything.
-	memset(&vid_player, 0x00, sizeof(Vid_player));
 	VidSeekEngine_mark_playback_not_started();
 
 	DEF_LOG_STRING("Exited.");
@@ -194,8 +189,9 @@ void Vid_exit(bool draw)
 
 static void Vid_init_variable(void)
 {
+	Vid_progress_init();
+	Vid_media_init();
 	Vid_init_settings();
-	vid_player.num_of_threads = Vid_get_default_num_of_threads();
 	Vid_init_player_data();
 	Vid_session_reset();
 	Vid_media_reset();
@@ -204,8 +200,7 @@ static void Vid_init_variable(void)
 
 static void Vid_init_player_data(void)
 {
-	Player_transition(PLAYER_STATE_IDLE);
-	vid_player.sub_state = PLAYER_SUB_STATE_NONE;
+	Playback_reset();
 	VidSeekEngine_mark_playback_not_started();
 }
 
@@ -257,6 +252,7 @@ static void Vid_exit_thread(void* arg)
 		Vid_pipeline_shutdown();
 	lifecycle.main_run = false;
 
+	VidSub_exit();
 	Player_control_exit();
 	Vid_textures_exit();
 

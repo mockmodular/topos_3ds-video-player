@@ -148,8 +148,8 @@ static int get_value(VpSettingId id)
 {
     Sem_config cfg = { 0, };
     switch (id) {
-        case VP_SETTING_ID_FONT_SOURCE: return __atomic_load_n(&Player_view()->settings.sarasa, __ATOMIC_ACQUIRE);
-        case VP_SETTING_ID_FONT: return __atomic_load_n(&Player_view()->settings.font_choice, __ATOMIC_ACQUIRE);
+        case VP_SETTING_ID_FONT_SOURCE: return Player_view()->settings.sarasa;
+        case VP_SETTING_ID_FONT: return Player_view()->settings.font_choice;
         case VP_SETTING_ID_SKIN: return Player_view()->settings.skin;
         case VP_SETTING_ID_PAD_TURN: return Player_view()->settings.pad_turn;
         case VP_SETTING_ID_SUB_ENABLE: return Player_view()->settings.subtitles.enabled;
@@ -229,12 +229,12 @@ static void set_value(VpSettingId id, int v)
     bool refresh_layout = false;
     switch (id) {
         case VP_SETTING_ID_FONT_SOURCE:
-            __atomic_store_n(&next.sarasa, v != 0, __ATOMIC_RELEASE);
+            next.sarasa = v != 0;
             Draw_set_refresh_needed(true);
             break;
         case VP_SETTING_ID_FONT:
             if (v < 0 || v >= VID_FONT_COUNT) break;
-            __atomic_store_n(&next.font_choice, (uint8_t)v, __ATOMIC_RELEASE);
+            next.font_choice = (uint8_t)v;
             Draw_set_refresh_needed(true);
             break;
         case VP_SETTING_ID_SKIN:

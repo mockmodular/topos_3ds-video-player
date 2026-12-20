@@ -6,12 +6,6 @@
 
 #include "vid_state.h"
 
-// Buffer progress and media information.
-void   Vid_update_buffer_progress(void);
-double Vid_get_media_duration(double video_track_0_duration, double video_track_1_duration, double audio_track_duration);
-bool   Vid_has_video(uint8_t num_of_video_tracks, double video_frametimes[EYE_MAX]);
-void   Vid_log_media_info(void);
-
 // Worker threads.
 void Vid_decode_video_thread(void* arg);
 void Vid_convert_thread(void* arg);

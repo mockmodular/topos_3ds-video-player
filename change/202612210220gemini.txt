@@ -1,0 +1,62 @@
+时间：2026-12-21 02:20
+
+本次改动：
+1. 底层系统原语与内存分配安全修复：
+   - speaker.c：修复 Util_speaker_get_available_buffer_size() 在 NDSP 异步切换播放块时 `nsamples - ndspChnGetSamplePos()` 可能触发的 uint32_t 无符号下溢，改用 `sample_pos < nsamples` 保护。
+   - sync.c：修复 Util_sync_cond_wait() 在 wrong_owner 异常分支漏减 cond_data/lock_data 的 ref_count 导致销毁死锁的问题；为 Sync_internal_data 增加 deleting 标记，销毁开始后拒绝新的加锁/等待/发信号请求，同时仍允许既有持有者完成解锁。
+   - fake_pthread.c：修复 __wrap_pthread_once() 在初始化回调执行期间其他线程看到 status==1 直接返回的竞态，改为基于条件变量等待 status==2 后再返回（且不持锁执行回调，支持嵌套调用）。
+   - util.c：Util_is_heap_low() 改为在 util_malloc_mutex 内读写缓存时间戳与低内存标记，消除 32 位 ARM 上 64 位时间戳撕裂；__wrap_calloc() 增加 `items * size` 乘法溢出检查。
+2. 渲染转码越界修复、Y2R 回退与转换线程拆分：
+   - vid_worker.c：MVD 2D 路径仅在单纹理且 `width <= tex->width && height <= tex->height && width % 8 == 0` 时走 Vid_mvd_2d_morton_opt 快路径，超 1024 多瓦片（如 720p/1080p）改为原地补齐 alpha 后走 Vid_large_texture_set_data() 多瓦片上传；非 Y2R SBS 路径增加尺寸边界校验，非 8 像素对齐宽度自动回退 2 像素步进的 vid_sbs_morton_at_half()（并兼容奇数半宽）；拆分 Vid_convert_thread() 中的转色与纹理上传逻辑为独立辅助函数，合并重复的 subtex 填充并移除重复的 Vid_mvd_sbs_morton_opt()。
+   - vid_media.c：Util_converter_y2r_init() 失败时清除硬转色位并回退软件转色，不再直接整片打开失败。
+   - vid_layout.c：Renderer_draw_thumbnail() 改为经 Vid_layout_read() 读取布局快照，并对 `sar_width/sar_height <= 0` 做 1.0 兜底。
+3. 修复 HOME 暂停与待处理切片的窗口竞态：
+   - vid_playback.c / vid_playback.h / vid_control.c / vid_lifecycle.c：将 HOME 暂停作为应用级状态（不绑定可能过期的 session_id），Player_home_pause() 置顶发送 PAUSE 请求并等待 Playback_read().home 生效；Player_transition() 在 IDLE / PREPARE_PLAYING 期间保留 home 状态，若打开完成进入 PLAYING 时仍处于 HOME 则自动暂停扬声器并停在 PAUSE，待 Player_home_resume() 返回后恢复；启动初始化通过 Playback_reset() 复位状态。
+4. 播放中途开启字幕 catch_up() 异步化：
+   - vid_subtitle.c / vid_subtitle.h / vid_lifecycle.c：在 3DS 构建下为 VidSub_apply() 由关转开时的 catch_up() 引入按需单后台低优先级工作线程与待处理请求合并，避免阻塞 HID 输入线程；interrupt_open/interrupt_probe 统一检查 generation、enabled、stopping 与超时，关闭字幕、换片或退出时立即取消扫描；新增 VidSub_exit() 在退出流程中取消并安全 join 回收线程。
+5. 观影记录与文件面板跨线程同步及清理：
+   - vid_watch.c：引入 LightLock 保护 s_film、s_film_key、s_open、s_dirty 与 s_slot[] 状态机（增加 SLOT_LOADING 态），并将 SDMC 读写移出锁外；Vid_watch_sample() 在锁内校验 s_open、unit_ms 与 cell 范围，消除切片时除零/越界写及槽位淘汰竞态。
+   - vid_panel.c / vid_panel_draw.h / vid_skin.c：引入 s_list_lock 保护文件列表/路径/选中与滚动状态，目录扫描先在锁外写入临时 FsListing 缓冲再短锁交换，不阻塞绘制；current_panel 改为原子读写；在底部面板、classic 及皮肤的顶/底屏绘制入口加锁读取列表。
+   - vid_panel_settings.c / vid_draw.c：清理对局部/线程私有副本多余的 __atomic_* 读写；删除空文件 source/video_playeranalysis.md。
+   - scripts/check_safety_fixes.py / scripts/check_mvd_output.py：新增涵盖扬声器下溢、sync/pthread_once、MVD/SBS 边界、HOME+open 竞态及异步字幕取消/回收的宿主机测试脚本，并更新 check_mvd_output.py 适配移除的重复函数。
+
+涉及的文件：
+- include/vid_panel_draw.h
+- include/vid_playback.h
+- include/vid_subtitle.h
+- source/app/vid_lifecycle.c
+- source/media/vid_media.c
+- source/media/vid_worker.c
+- source/player/vid_control.c
+- source/player/vid_playback.c
+- source/renderer/vid_draw.c
+- source/renderer/vid_layout.c
+- source/storage/vid_watch.c
+- source/subtitles/vid_subtitle.c
+- source/system/util/fake_pthread.c
+- source/system/util/speaker.c
+- source/system/util/sync.c
+- source/system/util/util.c
+- source/ui/vid_panel.c
+- source/ui/vid_panel_settings.c
+- source/ui/vid_skin.c
+- source/video_playeranalysis.md（已删除）
+- scripts/check_mvd_output.py
+- scripts/check_safety_fixes.py（新增）
+- topos-latest.3dsx / topos-latest.cia（重新构建）
+
+验证结果：
+- 宿主机模块边界与单元测试全部通过：
+  - check_module_boundaries.py、check_session_switch.py、check_player_controls.py、check_display_policy.py、check_subtitle_depth.py
+  - check_timeline.py、check_pipeline.py、check_playback_flow.py、check_packet_refill.py、check_subtitle_encoding.py
+  - check_y2r_frame_ref.py、check_audio_track.py、check_settings_path.py、check_panel_font.py、test_bottom_lcd.py
+  - check_safety_fixes.py（新增 5 组专项测试全部通过）
+  - check_subtitles.py 与 check_demux_audio.py（使用真 Avatar MKV 片源与 Azahar 目录下的 FFmpeg 7 DLL 全部通过）
+  - check_mvd_output.py（所有核心测试与 AvatarFireAsh_trailter_h264.mkv 3614 帧逐字节对比全部通过；仅末尾本地缺少可选样片 wmmfr3d_h264.mkv）
+- devkitARM 全量编译：
+  - `make BUILD=build-fix TARGET=topos-latest all check_cia_banner` 零警告、零错误生成 topos-latest.3dsx 与 topos-latest.cia，CIA 横幅与音频二进制校验通过（临时构建目录已清理）。
+- Azahar 模拟器 55 步自动化回归（runtime_probe.py）：
+  - 在 C:\games\azahar-windows-mxe-2127.1.1 下运行隔离构建的 probe.3dsx（90.9s 自动完成退出，事后已恢复 SDMC 配置并清理临时样片与副本）：`PASS 43 checkpoints, 558 samples, shutdown`。
+
+未验证事项：
+- 实机 3DS（O3DS/N3DS）上的真实 MVD 720p/1080p 硬解多瓦片显示效果、真实 Y2R 硬件转色、3D 滑杆与单眼切换、真实 HOME 菜单返回、播放中切换字幕时的 SD 卡实际流畅度，以及 CIA 安装后的 HOME 横幅声音仍需在真机上回归确认。

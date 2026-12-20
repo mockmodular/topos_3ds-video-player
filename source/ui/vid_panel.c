@@ -42,7 +42,12 @@ static int s_seek_x = -1;
 static Vid_panel current_panel;
 Vid_panel Vid_panel_current(void)
 {
-    return current_panel;
+    return (Vid_panel)__atomic_load_n(&current_panel, __ATOMIC_ACQUIRE);
+}
+
+static void panel_set_current(Vid_panel next)
+{
+    __atomic_store_n(&current_panel, next, __ATOMIC_RELEASE);
 }
 
 void Vid_panel_poll(void)
@@ -69,7 +74,8 @@ static Vid_panel   s_panel_before_setting = VID_PANEL_PLAYER;
 /* Lawvere 信息覆盖层（仅设置面板） */
 static bool        s_quick_menu_open = false;
 
-/* File browser */
+/* File browser (guarded by s_list_lock across HID and draw threads; SDMC scan runs outside lock) */
+static LightLock s_list_lock = 1;
 static FsListing s_listing       = { { { {0}, 0 } }, 0 };
 static char      s_path[FS_PATH_LEN];
 static int       s_selected      = 0;
@@ -92,10 +98,6 @@ static int       s_fs_scroll0    = 0;   /* s_scroll_off (rows) at drag start */
 /* Settings panel: slider under the finger, -1 = none */
 static int       s_slider_row    = -1;
 
-/* Marker beside the selected row: where it is drawn now, -1 = put it at the row at once */
-static float     s_cursor_y      = -1.0f;
-static u64       s_cursor_ts     = 0;
-
 /* Files: the current folder has a parent we may go to (refreshed with the listing) */
 static bool      s_can_go_up     = false;
 
@@ -108,10 +110,7 @@ static OptionBounds s_bounds;
 static u64       s_volume_until  = 0;
 static u64       s_sub_until     = 0;
 static u64       s_unsaved_since = 0;    /* settings not written yet when != 0 */
-static u64       s_top_until     = 0;    /* time line on the top screen */
 #define VP_MESSAGE_MS     1300u
-#define VP_TOP_TIME_MS    1500u
-#define VP_TOP_FADE_MS    250u
 #define VP_SAVE_AFTER_MS  1000u
 
 /* Player panel seek state: -1 = not seeking, >=0 = current seek-line screen X */
@@ -119,172 +118,6 @@ static u64       s_top_until     = 0;    /* time line on the top screen */
 /* FILES：从列表打开失败（非空路径但无法播放） */
 static bool            s_files_play_err_visible = false;
 static Draw_image_data s_files_play_err_ok      = { 0, };
-
-/* ──────────────────────────────────────────────────────────────────────────────
- * Internal drawing helpers
- * ────────────────────────────────────────────────────────────────────────────*/
-
-/* citro2d 的 z 不用于层叠：同一层全部 0.5f，靠绘制顺序覆盖；只有整页提示用更高的 z。 */
-
-void p_rect(float x, float y, float w, float h, u32 color)
-{
-    if (w > 0.0f && h > 0.0f)
-        C2D_DrawRectSolid(x, y, VP_Z, w, h, color);
-}
-
-static u32 p_alpha(u32 color, float a)
-{
-    u32 v = (u32)((float)(color >> 24) * a + 0.5f);
-    return (color & 0x00FFFFFFu) | (v << 24);
-}
-
-static float p_text_z(const char *str, float x, float cy, float z, float scale, u32 color, VpAlign align)
-{
-    return Font_label(str, x, cy, z, scale, color, (FontAlign)align);
-}
-
-float p_text(const char *str, float x, float cy, float scale, u32 color, VpAlign align)
-{
-    return p_text_z(str, x, cy, VP_Z, scale, color, align);
-}
-
-/* Arrow tip pointing right (dir = 1) or left (dir = -1) */
-void p_chevron(float x, float cy, int dir, u32 color)
-{
-    for (int k = -3; k <= 3; k++)
-        p_rect(x + (float)(dir * (1 - abs(k))), cy + (float)k, 2, 1, color);
-}
-
-/* ── Large numerals (vid_numerals.c): one alpha texture, tinted like text ── */
-
-static C3D_Tex s_num_tex;
-static bool    s_num_ready = false;
-
-static void p_num_init(void)
-{
-    if (s_num_ready || !C3D_TexInit(&s_num_tex, VID_NUMERAL_TEX_W, VID_NUMERAL_TEX_H, GPU_A8)) return;
-    C3D_TexUpload(&s_num_tex, vid_numerals_tex);
-    /* Linear: exact at full size on whole pixels, and a clean 2x2 average at half size. */
-    C3D_TexSetFilter(&s_num_tex, GPU_LINEAR, GPU_LINEAR);
-    C3D_TexSetWrap(&s_num_tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
-    s_num_ready = true;
-}
-
-static void p_num_exit(void)
-{
-    if (s_num_ready) C3D_TexDelete(&s_num_tex);
-    s_num_ready = false;
-}
-
-/* str uses VID_NUMERAL_CHARS only. (x, y) = pen and top of the digits, size = 1 or 0.5.
- * Returns the width; draws nothing when color is 0. */
-float p_num(const char *str, float x, float y, float size, u32 color)
-{
-    static const char chars[] = VID_NUMERAL_CHARS;
-    C2D_ImageTint tint;
-    float pen = floorf(x + 0.5f);
-    const float start = pen;
-
-    C2D_PlainImageTint(&tint, color, 1.0f);
-    y = floorf(y + 0.5f);
-    for (; *str; str++) {
-        const char *at = strchr(chars, *str);
-        if (!at) continue;
-        const VidNumeral *g = &vid_numerals[at - chars];
-        if (color && s_num_ready) {
-            const Tex3DS_SubTexture sub = {
-                g->w, g->h,
-                (float)g->x / VID_NUMERAL_TEX_W,          1.0f - (float)g->y / VID_NUMERAL_TEX_H,
-                (float)(g->x + g->w) / VID_NUMERAL_TEX_W, 1.0f - (float)(g->y + g->h) / VID_NUMERAL_TEX_H,
-            };
-            C2D_DrawImageAt((C2D_Image){ &s_num_tex, &sub }, pen + g->off_x * size, y + g->off_y * size, VP_Z,
-                            &tint, size, size);
-        }
-        pen += g->advance * size;
-    }
-    return pen - start;
-}
-
-/* ── Scales: everything that has a size is drawn as the same row of ticks ── */
-
-/* The marker: red = where the film is, white = where you are. */
-void p_needle(float x, float y0, float y1, u32 color)
-{
-    p_rect(floorf(x + 0.5f) - 1.0f, y0, 2, y1 - y0, color);
-}
-
-/* Ticks at round times, so that their number says how long the film is. Lit up to lit_ms.
- * The last tick is the end of the film. */
-void p_time_scale(float x, float w, float base, double duration_ms, double lit_ms, u32 lit, u32 unlit)
-{
-    static const struct { double ms; int major; } steps[] = {
-        { 1e3, 5 }, { 5e3, 6 }, { 10e3, 6 }, { 30e3, 10 }, { 60e3, 5 }, { 120e3, 5 },
-        { 300e3, 6 }, { 600e3, 6 }, { 1800e3, 4 }, { 3600e3, 6 },
-    };
-    unsigned i = 0;
-    if (!(duration_ms > 0.0)) return;
-    while (i + 1 < sizeof(steps) / sizeof(steps[0]) && (double)w * steps[i].ms / duration_ms < 8.0) i++;
-    const double step = Util_max_d(steps[i].ms, duration_ms / 64.0);
-    for (int k = 0; (double)w * (duration_ms - (double)k * step) / duration_ms >= 4.0; k++) {
-        const float h = (k % steps[i].major) ? VP_TICK_MINOR : VP_TICK_MAJOR;
-        const double t = (double)k * step;
-        p_rect(floorf(x + w * (float)(t / duration_ms)), base - h, 1, h, t <= lit_ms ? lit : unlit);
-    }
-    p_rect(x + w - 1, base - VP_TICK_MAJOR, 1, VP_TICK_MAJOR, duration_ms <= lit_ms ? lit : unlit);
-}
-
-/* A plain amount, 0..1: even ticks, lit up to the value. */
-void p_value_scale(float x, float w, float cy, float value, u32 lit, u32 needle)
-{
-    const float at = floorf(w * value + 0.5f);
-    for (float t = 0.0f; t <= w; t += VP_SCALE_STEP)
-        p_rect(x + t, cy - 3, 1, 6, t <= at ? lit : VP_COL_LINE);
-    p_needle(x + at, cy - 7, cy + 7, needle);
-}
-
-/* List position: ticks at the right edge, lit where the visible rows are. */
-void p_scroll_scale(int top, int track, int total, int visible, int offset, bool dragging)
-{
-    if (total <= visible) return;
-    int h = track * visible / total;
-    if (h < 12) h = 12;
-    const int y0 = (track - h) * offset / (total - visible);
-    for (int y = VP_SCROLL_TICK_STEP / 2; y < track; y += VP_SCROLL_TICK_STEP)
-        p_rect(VP_SCROLL_TICK_X, (float)(top + y), VP_SCROLL_TICK_W, 1,
-               (y < y0 || y >= y0 + h) ? VP_COL_PRESSED : dragging ? VP_COL_TEXT : VP_COL_FAINT);
-}
-
-/* The selected row. The marker slides there instead of jumping, unless the list is dragged by hand. */
-float p_cursor_glide(float cy, bool snap)
-{
-    const u64 now = osGetTime();
-    const float dt = (float)(now - s_cursor_ts);
-    /* In eco mode the last drawn frame can be long ago: start moving now, not at the end. */
-    if (snap || s_cursor_y < 0.0f) s_cursor_y = cy;
-    else s_cursor_y += (cy - s_cursor_y) * (1.0f - expf(-(dt < 17.0f ? dt : 17.0f) / 40.0f));
-    s_cursor_ts = now;
-    if (fabsf(cy - s_cursor_y) < 0.5f) s_cursor_y = cy;
-    else Draw_set_refresh_needed(true);
-    return s_cursor_y;
-}
-
-void p_row_cursor(float cy, u32 color)
-{
-    p_rect(VP_CURSOR_X, floorf(cy) - VP_CURSOR_H / 2, VP_CURSOR_W, VP_CURSOR_H, color);
-}
-
-/* with_hours: digits keep their place for the whole film. */
-void p_clock(double ms, bool with_hours, char sign, char *out, size_t cap)
-{
-    char lead[2] = { sign, '\0' };
-    if (!isfinite(ms) || ms < 0.0) ms = 0.0;
-    if (ms > 359999000.0) ms = 359999000.0;
-    unsigned sec = (unsigned)(ms / 1000.0);
-    if (with_hours || sec >= 3600)
-        snprintf(out, cap, "%s%u:%02u:%02u", lead, sec / 3600, sec / 60 % 60, sec % 60);
-    else
-        snprintf(out, cap, "%s%u:%02u", lead, sec / 60, sec % 60);
-}
 
 /* files / player / settings: same place on every panel, with the button that goes there. */
 void p_draw_tabs(void)
@@ -315,25 +148,11 @@ void p_draw_tabs(void)
     }
 }
 
-void p_draw_header(const char *title, bool can_go_back, const char *right)
-{
-    char fit[FS_NAME_LEN];
-    float x = VP_MARGIN;
-    p_rect(0, 0, VP_SCREEN_W, VP_HEADER_H, VP_COL_BG);
-    if (can_go_back) {
-        p_chevron(x + 2, VP_HEADER_CY, -1, VP_COL_DIM);
-        x += 13.0f;
-    }
-    p_text(Font_fit(title, VP_FONT_SMALL, 220.0f - x, fit, sizeof(fit)), x, VP_HEADER_CY, VP_FONT_SMALL, VP_COL_DIM, VP_LEFT);
-    if (right)
-        p_text(right, VP_RIGHT, VP_HEADER_CY, VP_FONT_SMALL, VP_COL_FAINT, VP_RIGHT_ALIGN);
-}
-
 /* ──────────────────────────────────────────────────────────────────────────────
  * Internal: file browser helpers
  * ────────────────────────────────────────────────────────────────────────────*/
 
-static void panel_reload_listing(void);
+static void panel_reload_listing_to(const char *new_path);
 
 /* 设置项「媒体目录」在卡上的实际路径：优先 sdmc:/movies，兼容旧版 sdmc:/movie；均无则返回 NULL → 回退 TF 根。 */
 static const char *panel_media_sdmc_path(void)
@@ -363,35 +182,51 @@ void Vid_panel_files_sync_after_settings_load(void)
     char root[FS_PATH_LEN];
 
     panel_effective_files_root(root, sizeof(root));
-    snprintf(s_path, sizeof(s_path), "%s", root);
     /* 须始终刷新列表：否则当前若在 PLAYER，s_path 已随存档更新而 s_listing 仍是 init 时默认根目录的快照 */
-    panel_reload_listing();
+    panel_reload_listing_to(root);
 }
 
 void Vid_panel_files_on_root_mode_changed(void)
 {
-    char root[FS_PATH_LEN];
+    char root[FS_PATH_LEN], next_path[FS_PATH_LEN];
 
     panel_effective_files_root(root, sizeof(root));
-    fs_path_clamp_to_root(s_path, root);
+    LightLock_Lock(&s_list_lock);
+    snprintf(next_path, sizeof(next_path), "%s", s_path);
+    LightLock_Unlock(&s_list_lock);
+    fs_path_clamp_to_root(next_path, root);
     /* 与 s_path 保持一致，避免在设置里改根目录后进入文件页仍显示旧目录列表 */
-    panel_reload_listing();
+    panel_reload_listing_to(next_path);
 }
 
-static void panel_reload_listing(void)
+static void panel_reload_listing_to(const char *new_path)
 {
-    fs_list(s_path, &s_listing);
+    char root[FS_PATH_LEN], parent[FS_PATH_LEN];
+    panel_effective_files_root(root, sizeof(root));
+    snprintf(parent, sizeof(parent), "%s", new_path);
+    bool can_up = fs_path_up_bounded(parent, root) != 0;
+
+    /* Scan into a staging buffer outside s_list_lock so SDMC I/O never stalls rendering. */
+    FsListing *staged = (FsListing *)malloc(sizeof(FsListing));
+    if (staged) {
+        fs_list(new_path, staged);
+        LightLock_Lock(&s_list_lock);
+        snprintf(s_path, sizeof(s_path), "%s", new_path);
+        s_listing = *staged;
+    } else {
+        LightLock_Lock(&s_list_lock);
+        snprintf(s_path, sizeof(s_path), "%s", new_path);
+        fs_list(s_path, &s_listing);
+    }
     s_list_generation++;
     s_selected    = 0;
     s_scroll_off  = 0;
     s_flash_row   = -1;
-    s_cursor_y    = -1.0f;
+    p_cursor_reset();
     s_flash_until = 0;
-
-    char root[FS_PATH_LEN], parent[FS_PATH_LEN];
-    panel_effective_files_root(root, sizeof(root));
-    snprintf(parent, sizeof(parent), "%s", s_path);
-    s_can_go_up = fs_path_up_bounded(parent, root) != 0;
+    s_can_go_up   = can_up;
+    LightLock_Unlock(&s_list_lock);
+    free(staged);
 }
 
 static int p_visible_rows(void) { return Player_view()->settings.skin == VID_SKIN_CLASSIC ? VID_CLASSIC_ROWS : VP_VISIBLE_ROWS; }
@@ -521,6 +356,7 @@ static bool p_list_is_playing_folder(void)
 void Vid_panel_init(void)
 {
     LightLock_Init(&s_option_lock);
+    LightLock_Init(&s_list_lock);
     p_num_init();
     vid_panel_settings_init();
 
@@ -528,12 +364,11 @@ void Vid_panel_init(void)
         char root0[FS_PATH_LEN];
 
         panel_effective_files_root(root0, sizeof(root0));
-        snprintf(s_path, sizeof(s_path), "%s", root0);
+        panel_reload_listing_to(root0);
     }
-    panel_reload_listing();
 
     s_panel_before_setting = VID_PANEL_PLAYER;
-    current_panel = VID_PANEL_PLAYER;
+    panel_set_current(VID_PANEL_PLAYER);
 
     s_files_play_err_ok = Draw_get_empty_image();
     s_files_play_err_ok.selected = false;
@@ -607,87 +442,6 @@ float p_ratio(double pos, double duration)
     return (float)Util_min_d(Util_max_d(pos / duration, 0.0), 1.0);
 }
 
-/* ── Top screen ── */
-
-void Vid_panel_show_top_time(void)
-{
-    s_top_until = osGetTime() + VP_TOP_TIME_MS;
-}
-
-/* Once per frame, before either eye is drawn. */
-bool Vid_panel_prepare_top_time(void)
-{
-    static bool last_paused = true;
-    const u64 now = osGetTime();
-    const bool paused = Player_view()->user_playback_paused;
-
-    if (Player_view()->state == PLAYER_STATE_IDLE || Player_view()->state == PLAYER_STATE_PREPARE_PLAYING) {
-        last_paused = paused;
-        s_top_until = 0;
-        return false;
-    }
-    const VidSeekEngineView sv = VidSeekEngine_get_view();
-    if (sv.is_drag_active || sv.is_seeking || paused != last_paused)
-        Vid_panel_show_top_time();
-    last_paused = paused;
-    if (now >= s_top_until) return false;
-    Draw_set_refresh_needed(true); /* keep drawing until it has faded out */
-    return true;
-}
-
-/* Half of the distance between both eyes' pictures, in pixels: > 0 in front of the screen, < 0 behind it.
- * Follows the 3D slider; nothing moves in 2D. */
-static float p_depth(bool right_eye, float depth)
-{
-    if (!Draw_is_3d_mode()) return 0.0f;
-    const float d = depth * osGet3DSliderState();
-    return right_eye ? -d : d;
-}
-
-void Vid_panel_draw_top_time(bool right_eye)
-{
-    const VidSeekEngineView sv = VidSeekEngine_get_view();
-    const u64 now = osGetTime();
-    const u64 left = s_top_until > now ? s_top_until - now : 0;
-    const float a = left < VP_TOP_FADE_MS ? (float)left / (float)VP_TOP_FADE_MS : 1.0f;
-    const u32 shade = C2D_Color32(0, 0, 0, (u8)(0xD0 * a)), clear = C2D_Color32(0, 0, 0, 0);
-    const float x = 20.0f + floorf(p_depth(right_eye, 2.0f) + 0.5f), w = 360.0f, base = 62.0f;
-    const bool hours = sv.duration_ms >= 3600e3;
-    char buf[24];
-
-    C2D_DrawRectangle(0, 0, VP_Z, 400, 96, shade, shade, clear, clear);
-    p_clock(sv.display_pos_ms, hours, '\0', buf, sizeof(buf));
-    p_num(buf, x, 16, 0.5f, p_alpha(VP_COL_TEXT, a));
-    if (sv.duration_ms > 0.0) {
-        const float head = p_ratio(Player_view()->media_current_pos, sv.duration_ms) * w;
-        p_clock(sv.duration_ms - sv.display_pos_ms, hours, '-', buf, sizeof(buf));
-        p_text(buf, x + w, 28, VP_FONT_SMALL, p_alpha(VP_COL_TEXT, a), VP_RIGHT_ALIGN);
-        p_time_scale(x, w, base, sv.duration_ms, Player_view()->media_current_pos, p_alpha(VP_COL_TEXT, a),
-                     p_alpha(VP_COL_TEXT, 0.4f * a));
-        p_needle(x + head, base - 17, base + 4, p_alpha(VP_COL_ACCENT, a));
-        if (sv.is_drag_active || sv.is_seeking)
-            p_needle(x + p_ratio(sv.display_pos_ms, sv.duration_ms) * w, base - 21, base + 4, p_alpha(VP_COL_TEXT, a));
-    }
-}
-
-/* Nothing playing: the name, and a time scale running away into the screen. */
-void Vid_panel_draw_top_idle(bool right_eye)
-{
-    if (Player_view()->settings.skin == VID_SKIN_CLASSIC) {
-        Vid_classic_draw_top_idle();
-        return;
-    }
-    const float x0 = 36.0f, end = 456.0f, cy = 152.0f;
-    for (int i = 30; i > 0; i--) {
-        const float near = 1.0f / (1.0f + 0.1f * (float)i);
-        const float h = floorf(((i % 5) ? 26.0f : 56.0f) * near * 0.5f + 0.5f);
-        p_rect(floorf(end - (end - x0) * near + p_depth(right_eye, -4.5f * (1.0f - near)) + 0.5f), cy - h, 1, h * 2.0f,
-               p_alpha(VP_COL_TEXT, near * 0.95f));
-    }
-    p_needle(x0 + 1, cy - 30, cy + 30, VP_COL_ACCENT);
-    p_num("topos", x0 + 4.0f + floorf(p_depth(right_eye, 3.0f) + 0.5f), 58, 1.0f, VP_COL_TEXT);
-}
-
 /* ── Player buttons that have no settings row of their own ── */
 
 void Vid_panel_volume_step(int delta)
@@ -725,15 +479,16 @@ void Vid_panel_toggle_subtitles(void)
 
 void Vid_panel_draw_bottom(void)
 {
-
-    switch (current_panel) {
+    switch (Vid_panel_current()) {
         case VID_PANEL_FILES:
             Font_file_text(true);
+            LightLock_Lock(&s_list_lock);
             Panel_draw_files(&(FilesView){
                 &s_listing, s_path, s_selected, s_scroll_off,
                 osGetTime() < s_flash_until ? s_flash_row : -1,
                 s_fs_drag, s_can_go_up, p_list_is_playing_folder()
             });
+            LightLock_Unlock(&s_list_lock);
             Font_file_text(false);
             break;
         case VID_PANEL_SETTING: {
@@ -753,12 +508,17 @@ void Vid_panel_draw_bottom(void)
 /* Put the cursor on the open file if its folder is listed. */
 void Vid_panel_select_playing_file(void)
 {
-    if (!p_list_is_playing_folder()) return;
-    for (int i = 0; i < s_listing.count; i++) {
-        if (s_listing.entries[i].type == FS_DIR || strcmp(s_listing.entries[i].name, Player_view()->name)) continue;
-        Vid_ui_list_select(i);
-        return;
+    int match = -1;
+    LightLock_Lock(&s_list_lock);
+    if (p_list_is_playing_folder()) {
+        for (int i = 0; i < s_listing.count; i++) {
+            if (s_listing.entries[i].type == FS_DIR || strcmp(s_listing.entries[i].name, Player_view()->name)) continue;
+            match = i;
+            break;
+        }
     }
+    LightLock_Unlock(&s_list_lock);
+    if (match >= 0) Vid_ui_list_select(match);
 }
 
 void Vid_panel_go_files(void)
@@ -766,8 +526,8 @@ void Vid_panel_go_files(void)
     s_seek_x          = -1;
     s_quick_menu_open = false;
     VidSeekEngine_cancel_kbd_preview();
-    current_panel  = VID_PANEL_FILES;
-    s_cursor_y = -1.0f;
+    panel_set_current(VID_PANEL_FILES);
+    p_cursor_reset();
     Sem_reset_bottom_lcd_idle_timer();
     Draw_set_refresh_needed(true);
 }
@@ -776,7 +536,7 @@ void Vid_panel_go_player(void)
 {
     s_quick_menu_open = false;
     VidSeekEngine_cancel_kbd_preview();
-    current_panel = VID_PANEL_PLAYER;
+    panel_set_current(VID_PANEL_PLAYER);
     Sem_reset_bottom_lcd_idle_timer();
     Draw_set_refresh_needed(true);
 }
@@ -784,9 +544,10 @@ void Vid_panel_go_player(void)
 void Vid_panel_toggle_player_files(void)
 {
     s_seek_x = -1;
-    if (current_panel == VID_PANEL_FILES)
+    Vid_panel cur = Vid_panel_current();
+    if (cur == VID_PANEL_FILES)
         Vid_panel_go_player();
-    else if (current_panel == VID_PANEL_PLAYER)
+    else if (cur == VID_PANEL_PLAYER)
         Vid_panel_go_files();
 }
 
@@ -796,16 +557,16 @@ void Vid_panel_go_settings(void)
     s_quick_menu_open      = false;
     VidSeekEngine_cancel_kbd_preview();
     s_slider_row           = -1;
-    s_panel_before_setting = current_panel;
-    current_panel       = VID_PANEL_SETTING;
-    s_cursor_y = -1.0f;
+    s_panel_before_setting = Vid_panel_current();
+    panel_set_current(VID_PANEL_SETTING);
+    p_cursor_reset();
     Sem_reset_bottom_lcd_idle_timer();
     Draw_set_refresh_needed(true);
 }
 
 void Vid_panel_leave_settings(void)
 {
-    if (current_panel != VID_PANEL_SETTING)
+    if (Vid_panel_current() != VID_PANEL_SETTING)
         return;
     s_quick_menu_open = false;
     s_slider_row = -1;
@@ -818,7 +579,7 @@ void Vid_panel_leave_settings(void)
 
 void Vid_panel_back(void)
 {
-    switch (current_panel) {
+    switch (Vid_panel_current()) {
         case VID_PANEL_SETTING:
             /* B：关掉信息层 -> 回到上一级 -> 离开设置 */
             if (s_quick_menu_open)
@@ -829,17 +590,20 @@ void Vid_panel_back(void)
                 Vid_panel_leave_settings();
             break;
         case VID_PANEL_FILES: {
-            char root[FS_PATH_LEN];
+            char root[FS_PATH_LEN], next_path[FS_PATH_LEN];
 
             /* Stop at effective root: sdmc:/ 或媒体目录（movies / 旧 movie，存在时）。 */
             panel_effective_files_root(root, sizeof(root));
-            if (fs_path_up_bounded(s_path, root))
-                panel_reload_listing();
+            LightLock_Lock(&s_list_lock);
+            snprintf(next_path, sizeof(next_path), "%s", s_path);
+            LightLock_Unlock(&s_list_lock);
+            if (fs_path_up_bounded(next_path, root))
+                panel_reload_listing_to(next_path);
             break;
         }
         default:
             VidSeekEngine_cancel_kbd_preview();
-            current_panel = VID_PANEL_PLAYER;
+            panel_set_current(VID_PANEL_PLAYER);
             Sem_reset_bottom_lcd_idle_timer();
             Draw_set_refresh_needed(true);
             break;
@@ -963,33 +727,41 @@ void Vid_panel_list_press(int px, int py)
 /* Called on physical press-down: flash the row under the finger immediately */
 void Vid_panel_list_press_flash(int px, int py)
 {
-    if (current_panel != VID_PANEL_FILES || Player_view()->settings.skin == VID_SKIN_CLASSIC) return;
+    if (Vid_panel_current() != VID_PANEL_FILES || Player_view()->settings.skin == VID_SKIN_CLASSIC) return;
     /* Ignore the scrollbar column; row_from_y() ignores header and tabs */
     if (px >= VP_SCROLLBAR_X)
     { s_press_row = -1; return; }
+    LightLock_Lock(&s_list_lock);
     int row = row_from_y(py);
-    if (row < 0 || row >= s_listing.count) { s_press_row = -1; return; }
+    if (row < 0 || row >= s_listing.count) {
+        s_press_row = -1;
+        LightLock_Unlock(&s_list_lock);
+        return;
+    }
     s_press_row   = row;
     s_flash_row   = row;
     s_flash_until = (u64)osGetTime() + VP_FLASH_MS_PRESS;
+    LightLock_Unlock(&s_list_lock);
 }
 
 /* Files scrollbar drag: map touch_y → s_scroll_off */
 static void fs_scroll_to_bar(int touch_y)
 {
+    LightLock_Lock(&s_list_lock);
     int total = s_listing.count;
-    if (total <= VP_VISIBLE_ROWS) return;
+    if (total <= VP_VISIBLE_ROWS) { LightLock_Unlock(&s_list_lock); return; }
     int visible      = VP_VISIBLE_ROWS;
     int track_h      = VP_LIST_CONTENT_BOT - VP_LIST_Y;
     int thumb_h      = track_h * visible / total;
     if (thumb_h < 12) thumb_h = 12;
     int track_travel = track_h - thumb_h;
-    if (track_travel <= 0) return;
+    if (track_travel <= 0) { LightLock_Unlock(&s_list_lock); return; }
     int rel = touch_y - VP_LIST_Y - thumb_h / 2;
     if (rel < 0) rel = 0;
     if (rel > track_travel) rel = track_travel;
     s_scroll_off = rel * (total - visible) / track_travel;
     panel_clamp_scroll();
+    LightLock_Unlock(&s_list_lock);
 }
 
 void Vid_panel_list_scroll(int px, int py)
@@ -1015,9 +787,11 @@ void Vid_panel_list_scroll(int px, int py)
                 s_fs_drag = 2;
         }
         if (s_fs_drag == 2) {
-            int delta    = (s_fs_touch_y0 - py) / VP_ROW_H;
+            int delta = (s_fs_touch_y0 - py) / VP_ROW_H;
+            LightLock_Lock(&s_list_lock);
             s_scroll_off = s_fs_scroll0 + delta;
             panel_clamp_scroll();
+            LightLock_Unlock(&s_list_lock);
         }
         return;
     }
@@ -1094,25 +868,38 @@ void Vid_panel_list_release(int px, int py)
         if (!was_tap) return;
 
         /* List item tap: first tap selects, second tap on same selected row opens */
-        int row = row_from_y(tap_y);
-        if (row < 0 || row >= s_listing.count) return;
+        bool do_open = false;
+        FsType entry_type = FS_FILE;
+        char entry_name[FS_NAME_LEN];
+        char dir_path[FS_PATH_LEN];
 
-        if (row == s_selected) {
-            /* Second tap on already-selected row: open it */
-            s_flash_row   = row;
-            s_flash_until = (u64)osGetTime() + VP_FLASH_MS_TAP;
-            const FsEntry *e = &s_listing.entries[row];
-            if (e->type == FS_DIR) {
-                fs_path_enter(s_path, e->name);
-                panel_reload_listing();
+        LightLock_Lock(&s_list_lock);
+        int row = row_from_y(tap_y);
+        if (row >= 0 && row < s_listing.count) {
+            if (row == s_selected) {
+                /* Second tap on already-selected row: open it */
+                s_flash_row   = row;
+                s_flash_until = (u64)osGetTime() + VP_FLASH_MS_TAP;
+                entry_type    = s_listing.entries[row].type;
+                snprintf(entry_name, sizeof(entry_name), "%s", s_listing.entries[row].name);
+                snprintf(dir_path, sizeof(dir_path), "%s", s_path);
+                do_open = true;
             } else {
-                panel_open_file(e->name, s_path);
+                /* First tap: just select and highlight */
+                s_selected    = row;
+                s_flash_row   = row;
+                s_flash_until = (u64)osGetTime() + VP_FLASH_MS_TAP;
             }
-        } else {
-            /* First tap: just select and highlight */
-            s_selected    = row;
-            s_flash_row   = row;
-            s_flash_until = (u64)osGetTime() + VP_FLASH_MS_TAP;
+        }
+        LightLock_Unlock(&s_list_lock);
+
+        if (do_open) {
+            if (entry_type == FS_DIR) {
+                fs_path_enter(dir_path, entry_name);
+                panel_reload_listing_to(dir_path);
+            } else {
+                panel_open_file(entry_name, dir_path);
+            }
         }
         return;
     } else if (current_panel == VID_PANEL_SETTING) {
@@ -1153,25 +940,37 @@ void Vid_panel_list_release(int px, int py)
 
 void Vid_panel_confirm(void)
 {
-    if (current_panel != VID_PANEL_FILES) return;
-    if (s_selected < 0 || s_selected >= s_listing.count) return;
+    if (Vid_panel_current() != VID_PANEL_FILES) return;
+    bool ok = false;
+    FsType entry_type = FS_FILE;
+    char entry_name[FS_NAME_LEN];
+    char dir_path[FS_PATH_LEN];
 
-    s_flash_row   = s_selected;
-    s_flash_until = (u64)osGetTime() + VP_FLASH_MS_TAP;
+    LightLock_Lock(&s_list_lock);
+    if (s_selected >= 0 && s_selected < s_listing.count) {
+        s_flash_row   = s_selected;
+        s_flash_until = (u64)osGetTime() + VP_FLASH_MS_TAP;
+        entry_type    = s_listing.entries[s_selected].type;
+        snprintf(entry_name, sizeof(entry_name), "%s", s_listing.entries[s_selected].name);
+        snprintf(dir_path, sizeof(dir_path), "%s", s_path);
+        ok = true;
+    }
+    LightLock_Unlock(&s_list_lock);
+    if (!ok) return;
 
-    const FsEntry *e = &s_listing.entries[s_selected];
-    if (e->type == FS_DIR) {
-        fs_path_enter(s_path, e->name);
-        panel_reload_listing();
+    if (entry_type == FS_DIR) {
+        fs_path_enter(dir_path, entry_name);
+        panel_reload_listing_to(dir_path);
     } else {
-        panel_open_file(e->name, s_path);
+        panel_open_file(entry_name, dir_path);
     }
 }
 
 void Vid_panel_nav_select(int delta)
 {
-    if (current_panel != VID_PANEL_FILES) return;
-    if (s_listing.count == 0) return;
+    if (Vid_panel_current() != VID_PANEL_FILES) return;
+    LightLock_Lock(&s_list_lock);
+    if (s_listing.count == 0) { LightLock_Unlock(&s_list_lock); return; }
 
     s_selected += delta;
     if (s_selected < 0)                   s_selected = 0;
@@ -1184,6 +983,7 @@ void Vid_panel_nav_select(int delta)
         s_scroll_off = s_selected - p_visible_rows() + 1;
 
     panel_clamp_scroll();
+    LightLock_Unlock(&s_list_lock);
 }
 
 void Vid_panel_nav_page(int dir) { Vid_panel_nav_select(dir * (p_visible_rows() - 1)); }
@@ -1231,7 +1031,9 @@ void Vid_panel_draw_bottom_screen(bool     is_bottom_lcd_on,
 
     if (Vid_skin_on())
     {
+        LightLock_Lock(&s_list_lock);
         Vid_skin_draw_bottom();
+        LightLock_Unlock(&s_list_lock);
         if (is_err_shown)
             Util_err_draw();
         p_draw_files_play_error_overlay();
@@ -1239,14 +1041,16 @@ void Vid_panel_draw_bottom_screen(bool     is_bottom_lcd_on,
     else if (Player_view()->settings.skin == VID_SKIN_CLASSIC)
     {
         Draw_screen_ready(DRAW_SCREEN_BOTTOM, DEF_DRAW_BLACK);
-        if (current_panel == VID_PANEL_PLAYER && Player_view()->settings.osd)
+        if (Vid_panel_current() == VID_PANEL_PLAYER && Player_view()->settings.osd)
             p_draw_status(&vid_classic_status);
+        LightLock_Lock(&s_list_lock);
         Vid_classic_draw_bottom();
+        LightLock_Unlock(&s_list_lock);
         if (is_err_shown)
             Util_err_draw();
         p_draw_files_play_error_overlay();
     }
-    else if (current_panel != VID_PANEL_PLAYER)
+    else if (Vid_panel_current() != VID_PANEL_PLAYER)
     {
         /* FILES / SETTING 面板 */
         Draw_screen_ready(DRAW_SCREEN_BOTTOM, DEF_DRAW_BLACK);
@@ -1338,7 +1142,6 @@ bool  Vid_ui_font_missing(void)   { return Font_unavailable(); }
 bool  Vid_ui_about_open(void)     { return s_quick_menu_open; }
 bool  Vid_ui_volume_shown(void)   { return osGetTime() < s_volume_until; }
 bool  Vid_ui_subtitle_shown(void) { return osGetTime() < s_sub_until; }
-float Vid_ui_depth(bool right_eye, float depth) { return p_depth(right_eye, depth); }
 
 bool Vid_ui_error_button(float x, float y, float w, float h)
 {
@@ -1349,12 +1152,17 @@ bool Vid_ui_error_button(float x, float y, float w, float h)
     return s_files_play_err_ok.selected;
 }
 
+void Vid_ui_list_lock(void)   { LightLock_Lock(&s_list_lock); }
+void Vid_ui_list_unlock(void) { LightLock_Unlock(&s_list_lock); }
+
 int Vid_ui_list_scroll(void) { return s_scroll_off; }
 
 void Vid_ui_list_set_scroll(int row)
 {
+    LightLock_Lock(&s_list_lock);
     s_scroll_off = row;
     panel_clamp_scroll();
+    LightLock_Unlock(&s_list_lock);
 }
 
 const FsListing *Vid_ui_list(void)     { return &s_listing; }
@@ -1363,7 +1171,7 @@ const char *Vid_ui_list_path(void)     { return s_path; }
 int  Vid_ui_list_selected(void)        { return s_selected; }
 bool Vid_ui_list_can_go_up(void)       { return s_can_go_up; }
 
-void Vid_ui_list_select(int index)
+static void list_select_locked(int index)
 {
     if (index < 0 || index >= s_listing.count) return;
     s_selected = index;
@@ -1372,25 +1180,48 @@ void Vid_ui_list_select(int index)
     panel_clamp_scroll();
 }
 
+void Vid_ui_list_select(int index)
+{
+    LightLock_Lock(&s_list_lock);
+    list_select_locked(index);
+    LightLock_Unlock(&s_list_lock);
+}
+
 void Vid_ui_list_open(int index)
 {
-    if (index < 0 || index >= s_listing.count) return;
-    const FsEntry *e = &s_listing.entries[index];
-    Vid_ui_list_select(index);
-    if (e->type == FS_DIR) {
-        fs_path_enter(s_path, e->name);
-        panel_reload_listing();
+    bool ok = false;
+    FsType entry_type = FS_FILE;
+    char entry_name[FS_NAME_LEN];
+    char dir_path[FS_PATH_LEN];
+
+    LightLock_Lock(&s_list_lock);
+    if (index >= 0 && index < s_listing.count) {
+        entry_type = s_listing.entries[index].type;
+        snprintf(entry_name, sizeof(entry_name), "%s", s_listing.entries[index].name);
+        snprintf(dir_path, sizeof(dir_path), "%s", s_path);
+        list_select_locked(index);
+        ok = true;
+    }
+    LightLock_Unlock(&s_list_lock);
+    if (!ok) return;
+
+    if (entry_type == FS_DIR) {
+        fs_path_enter(dir_path, entry_name);
+        panel_reload_listing_to(dir_path);
     } else
-        panel_open_file(e->name, s_path);
+        panel_open_file(entry_name, dir_path);
 }
 
 bool Vid_ui_list_select_name(const char *name)
 {
+    LightLock_Lock(&s_list_lock);
     for (int i = 0; i < s_listing.count; i++) {
         if (strcmp(s_listing.entries[i].name, name)) continue;
-        Vid_ui_list_select(i);
+        list_select_locked(i);
+        LightLock_Unlock(&s_list_lock);
         return true;
     }
+    LightLock_Unlock(&s_list_lock);
     return false;
 }
 

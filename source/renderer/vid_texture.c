@@ -327,18 +327,17 @@ void Vid_textures_reset_locked(void)
 }
 
 // Workers are quiescent here. Reset frees any slots created before an error.
-bool Vid_textures_allocate(uint8_t tracks)
+bool Vid_textures_allocate(uint8_t tracks, bool sbs, const Media_v_info *video)
 {
 	if(Util_sync_lock(&texture_lock, UINT64_MAX) != DEF_SUCCESS)
 		return false;
 	bool ok = true;
-	const bool sbs = vid_player.is_sbs_3d;
 	const unsigned eyes = sbs ? EYE_MAX : tracks;
 	for(unsigned i = 0; ok && i < VIDEO_BUFFERS; ++i)
 	{
 		for(unsigned eye = 0; eye < eyes; ++eye)
 		{
-			const Media_v_info *info = &vid_player.video_info[sbs ? EYE_LEFT : eye];
+			const Media_v_info *info = &video[sbs ? EYE_LEFT : eye];
 			Large_image *slot = &slots[i][eye];
 			if(Vid_large_texture_init(slot, info->codec_width / (sbs ? 2 : 1), info->codec_height,
 			                          RAW_PIXEL_ABGR8888, true) != DEF_SUCCESS)

@@ -19,7 +19,9 @@
 #define WATCH_DIR    "/3ds/topos/watch/"
 #define WATCH_MAGIC  0x31575654u /* "TVW1" */
 
-/* The open film. Written by the HID thread while s_open is false; the cells by the draw thread while it is true. */
+/* The open film and slot cache are shared between the HID and draw threads.
+ * Disk I/O always runs outside s_watch_lock so the renderer never blocks on SDMC. */
+static LightLock s_watch_lock = 1;
 static VidWatch s_film;
 static uint64_t s_film_key;
 static bool     s_open;
@@ -32,8 +34,8 @@ static unsigned s_revision;
 /* Average of the pictures seen during the current cell (draw thread). */
 static struct { int cell; unsigned n; float r, g, b; u64 next; } s_mean = { .cell = -1 };
 
-/* List entries. The draw thread asks (WANTED), the HID thread reads the file (READY). */
-enum { SLOT_FREE, SLOT_WANTED, SLOT_READY };
+/* List entries. Draw thread requests (WANTED), HID thread claims (LOADING), reads SDMC, and publishes (READY). */
+enum { SLOT_FREE, SLOT_WANTED, SLOT_LOADING, SLOT_READY };
 typedef struct { uint64_t key; unsigned used; int state; VidWatchBand band; } Slot;
 #define SLOTS 24
 static Slot     s_slot[SLOTS];
@@ -104,20 +106,37 @@ static bool p_read(uint64_t key, VidWatch *out)
 
 void Vid_watch_flush(void)
 {
-    if (!s_dirty || !s_film_key) return;
-    char name[24];
-    p_file_name(s_film_key, name);
+    static VidWatch snap;
+    uint64_t key = 0;
+
+    LightLock_Lock(&s_watch_lock);
+    if (!s_dirty || !s_film_key) {
+        LightLock_Unlock(&s_watch_lock);
+        return;
+    }
+    snap = s_film;
+    key = s_film_key;
     s_dirty = false;
+    LightLock_Unlock(&s_watch_lock);
+
+    char name[24];
+    p_file_name(key, name);
     /* true = replace the old record; with false it would be added to the end of the file. */
-    (void)Util_file_save_to_file(name, WATCH_DIR, (const uint8_t *)&s_film, sizeof(s_film), true);
+    (void)Util_file_save_to_file(name, WATCH_DIR, (const uint8_t *)&snap, sizeof(snap), true);
+
+    LightLock_Lock(&s_watch_lock);
     for (int i = 0; i < SLOTS; i++)
-        if (s_slot[i].key == s_film_key && __atomic_load_n(&s_slot[i].state, __ATOMIC_ACQUIRE) == SLOT_READY)
-            __atomic_store_n(&s_slot[i].state, SLOT_WANTED, __ATOMIC_RELEASE);
+        if (s_slot[i].key == key && s_slot[i].state == SLOT_READY)
+            s_slot[i].state = SLOT_WANTED;
+    LightLock_Unlock(&s_watch_lock);
 }
 
 const VidWatch *Vid_watch_last(void)
 {
-    return s_film_key ? &s_film : NULL;
+    LightLock_Lock(&s_watch_lock);
+    bool have = s_film_key != 0;
+    LightLock_Unlock(&s_watch_lock);
+    return have ? &s_film : NULL;
 }
 
 const VidWatch *Vid_watch_current(void)
@@ -130,7 +149,7 @@ unsigned Vid_watch_revision(void)
     return __atomic_load_n(&s_revision, __ATOMIC_ACQUIRE);
 }
 
-static void p_changed(void)
+static void p_changed_locked(void)
 {
     s_dirty = true;
     __atomic_add_fetch(&s_revision, 1, __ATOMIC_ACQ_REL);
@@ -143,14 +162,19 @@ void Vid_watch_from_start(bool from_start)
 
 void Vid_watch_toggle_knot(double ms)
 {
+    LightLock_Lock(&s_watch_lock);
     VidWatch *w = &s_film;
-    if (!s_open) return;
+    if (!s_open || !w->unit_ms) {
+        LightLock_Unlock(&s_watch_lock);
+        return;
+    }
     const double near = Vid_watch_cell_ms(w) * 2.0;
     for (int i = 0; i < w->knots; i++) {
         if (fabs((double)w->knot[i] - ms) >= near) continue;
         memmove(&w->knot[i], &w->knot[i + 1], (size_t)(w->knots - i - 1) * sizeof(w->knot[0]));
         w->knots--;
-        p_changed();
+        p_changed_locked();
+        LightLock_Unlock(&s_watch_lock);
         return;
     }
     if (w->knots == VID_WATCH_KNOTS) { /* the oldest one goes */
@@ -158,7 +182,8 @@ void Vid_watch_toggle_knot(double ms)
         w->knots--;
     }
     w->knot[w->knots++] = (uint32_t)ms;
-    p_changed();
+    p_changed_locked();
+    LightLock_Unlock(&s_watch_lock);
 }
 
 /* ── The open film ── */
@@ -167,17 +192,26 @@ static void p_open(uint64_t key, double duration_ms, double pos)
 {
     const bool from_start = s_from_start;
     s_from_start = false;
-    static VidWatch disk;
-    if (!Vid_watch_layout(&s_film, duration_ms)) { /* no time line: nothing to keep */
+    static VidWatch next, disk;
+    if (!Vid_watch_layout(&next, duration_ms)) { /* no time line: nothing to keep */
+        LightLock_Lock(&s_watch_lock);
         s_film_key = 0;
+        LightLock_Unlock(&s_watch_lock);
         return;
     }
+    if (p_read(key, &disk) && fabs((double)disk.duration_ms - duration_ms) < 1000.0)
+        next = disk;
+
+    LightLock_Lock(&s_watch_lock);
+    s_film = next;
     s_film_key = key;
-    if (p_read(key, &disk) && fabs((double)disk.duration_ms - duration_ms) < 1000.0) s_film = disk;
-    const double at = s_film.at_ms;
     s_dirty = false;
+    s_mean.cell = -1;
+    const double at = s_film.at_ms;
     __atomic_store_n(&s_open, true, __ATOMIC_RELEASE);
     __atomic_add_fetch(&s_revision, 1, __ATOMIC_ACQ_REL);
+    LightLock_Unlock(&s_watch_lock);
+
     /* Go on where it was left, but not for a few seconds, and not when only the skin was changed. */
     s_resume_ms = (!from_start && at > 5000.0 && pos < 3000.0) ? at : 0.0;
     s_resume_until = osGetTime() + 5000;
@@ -185,24 +219,47 @@ static void p_open(uint64_t key, double duration_ms, double pos)
 
 static void p_close(void)
 {
-    if (!s_open) return;
+    LightLock_Lock(&s_watch_lock);
+    if (!s_open) {
+        LightLock_Unlock(&s_watch_lock);
+        return;
+    }
     __atomic_store_n(&s_open, false, __ATOMIC_RELEASE);
+    s_mean.cell = -1;
     __atomic_add_fetch(&s_revision, 1, __ATOMIC_ACQ_REL);
+    LightLock_Unlock(&s_watch_lock);
     Vid_watch_flush();
 }
 
 static void p_load_one_slot(void)
 {
     static VidWatch w;
+    int idx = -1;
+    uint64_t key = 0;
+
+    LightLock_Lock(&s_watch_lock);
     for (int i = 0; i < SLOTS; i++) {
-        Slot *s = &s_slot[i];
-        if (__atomic_load_n(&s->state, __ATOMIC_ACQUIRE) != SLOT_WANTED) continue;
-        if (p_read(s->key, &w)) Vid_watch_make_band(&s->band, &w);
-        else memset(&s->band, 0, sizeof(s->band));
-        __atomic_store_n(&s->state, SLOT_READY, __ATOMIC_RELEASE);
-        Draw_set_refresh_needed(true);
-        return;
+        if (s_slot[i].state == SLOT_WANTED) {
+            s_slot[i].state = SLOT_LOADING;
+            idx = i;
+            key = s_slot[i].key;
+            break;
+        }
     }
+    LightLock_Unlock(&s_watch_lock);
+    if (idx < 0) return;
+
+    VidWatchBand band;
+    if (p_read(key, &w)) Vid_watch_make_band(&band, &w);
+    else memset(&band, 0, sizeof(band));
+
+    LightLock_Lock(&s_watch_lock);
+    if (s_slot[idx].state == SLOT_LOADING && s_slot[idx].key == key) {
+        s_slot[idx].band = band;
+        s_slot[idx].state = SLOT_READY;
+    }
+    LightLock_Unlock(&s_watch_lock);
+    Draw_set_refresh_needed(true);
 }
 
 void Vid_watch_tick(void)
@@ -302,19 +359,32 @@ static uint16_t p_dye(const float c[3])
 void Vid_watch_sample(const Large_image *picture)
 {
     if (!Vid_watch_current()) {
+        LightLock_Lock(&s_watch_lock);
         s_mean.cell = -1;
+        LightLock_Unlock(&s_watch_lock);
         return;
     }
     if (Player_view()->state != PLAYER_STATE_PLAYING) return;
     const u64 now = osGetTime();
-    const double pos = Player_view()->media_current_pos, step = Vid_watch_cell_ms(&s_film);
+    const double pos = Player_view()->media_current_pos;
     if (!(pos >= 0.0)) return;
-    const int cell = (int)(pos / step);
-    if (cell >= s_film.cells || (cell == s_mean.cell && (now < s_mean.next || s_mean.n >= 6))) return;
 
     float c[3];
-    if (!p_mean_colour(picture, c)) {
-        if (picture) return; /* no texture yet */
+    bool have_colour = p_mean_colour(picture, c);
+    if (!have_colour && picture) return; /* no texture yet */
+
+    LightLock_Lock(&s_watch_lock);
+    if (!s_open || !s_film.unit_ms || !s_film.cells || !s_film.duration_ms) {
+        LightLock_Unlock(&s_watch_lock);
+        return;
+    }
+    const double step = Vid_watch_cell_ms(&s_film);
+    const int cell = (int)(pos / step);
+    if (cell < 0 || cell >= s_film.cells || (cell == s_mean.cell && (now < s_mean.next || s_mean.n >= 6))) {
+        LightLock_Unlock(&s_watch_lock);
+        return;
+    }
+    if (!have_colour) {
         const u32 hue = Vid_skin_hue((float)(pos / s_film.duration_ms), 0.62f, 0.10f, 1.0f);
         for (int i = 0; i < 3; i++) c[i] = (float)(hue >> (8 * i) & 255u);
     }
@@ -328,9 +398,11 @@ void Vid_watch_sample(const Large_image *picture)
     s_mean.next = now + (u64)Util_max_d(step / 6.0, 80.0);
     const float k = 1.0f / (float)s_mean.n, mean[3] = { s_mean.r * k, s_mean.g * k, s_mean.b * k };
     const uint16_t dyed = p_dye(mean);
-    if (s_film.cell[cell] == dyed) return;
-    s_film.cell[cell] = dyed;
-    p_changed();
+    if (s_film.cell[cell] != dyed) {
+        s_film.cell[cell] = dyed;
+        p_changed_locked();
+    }
+    LightLock_Unlock(&s_watch_lock);
 }
 
 /* ── Lists ── */
@@ -378,24 +450,39 @@ const VidWatchBand *Vid_watch_band_of(const VidWatch *w)
 const VidWatchBand *Vid_watch_band(const char *directory, const char *name)
 {
     static const VidWatchBand none;
+    static VidWatchBand draw_band;
     const uint64_t key = p_key(directory, name);
     Slot *oldest = NULL;
-    if (s_open && key == s_film_key) return Vid_watch_band_of(&s_film);
+
+    LightLock_Lock(&s_watch_lock);
+    if (s_open && key == s_film_key) {
+        draw_band = *Vid_watch_band_of(&s_film);
+        LightLock_Unlock(&s_watch_lock);
+        return &draw_band;
+    }
     s_clock++;
     for (int i = 0; i < SLOTS; i++) {
         Slot *s = &s_slot[i];
-        const int state = __atomic_load_n(&s->state, __ATOMIC_ACQUIRE);
+        const int state = s->state;
         if (state != SLOT_FREE && s->key == key) {
             s->used = s_clock;
-            return state == SLOT_READY || s->band.known ? &s->band : &none;
+            if (state == SLOT_READY || s->band.known) {
+                draw_band = s->band;
+                LightLock_Unlock(&s_watch_lock);
+                return &draw_band;
+            }
+            LightLock_Unlock(&s_watch_lock);
+            return &none;
         }
-        if (state == SLOT_WANTED) continue; /* the other thread has it */
+        if (state == SLOT_WANTED || state == SLOT_LOADING) continue; /* the other thread has it */
         if (!oldest || state == SLOT_FREE || (oldest->state != SLOT_FREE && s->used < oldest->used)) oldest = s;
     }
-    if (!oldest) return &none;
-    oldest->key  = key;
-    oldest->used = s_clock;
-    memset(&oldest->band, 0, sizeof(oldest->band));
-    __atomic_store_n(&oldest->state, SLOT_WANTED, __ATOMIC_RELEASE);
+    if (oldest) {
+        oldest->key  = key;
+        oldest->used = s_clock;
+        memset(&oldest->band, 0, sizeof(oldest->band));
+        oldest->state = SLOT_WANTED;
+    }
+    LightLock_Unlock(&s_watch_lock);
     return &none;
 }

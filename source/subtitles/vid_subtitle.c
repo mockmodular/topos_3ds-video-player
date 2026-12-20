@@ -3,6 +3,10 @@
 #include <3ds.h>
 #include <stdlib.h>
 #include <stdio.h>
+#ifdef __3DS__
+#include "system/draw/draw.h"
+#include "system/util/thread_types.h"
+#endif
 
 #define HISTORY 256
 #define MAX_VISIBLE 8
@@ -17,6 +21,7 @@ typedef struct { SubCue cue; int stream; } Recent;
 /* The decode owner attaches once per movie. The decoder may reopen the
  * same file on seek; keep the external index and already seen cues. */
 static LightLock lock;
+static bool sub_inited;
 static VidSubPrefs pref;
 static char *movie;
 static Track *tracks;
@@ -24,9 +29,21 @@ static int count, selected;
 static SubFile side;
 static Recent history[HISTORY];
 static unsigned cursor, generation;
+static unsigned enabled_atomic, stopping;
 static int64_t origin;
 static unsigned serial;
 unsigned vid_sub_embedded;
+#ifdef __3DS__
+typedef struct {
+    char *path;
+    unsigned session;
+    int64_t start;
+    double ms;
+} CatchUpJob;
+static CatchUpJob pending_job;
+static Thread catchup_thread;
+static bool catchup_running;
+#endif
 
 static bool supported(enum AVCodecID id)
 {
@@ -98,18 +115,121 @@ static void select_source(void)
 void VidSub_init(VidSubPrefs prefs)
 {
     LightLock_Init(&lock);
+    sub_inited = true;
+    __atomic_store_n(&stopping, 0, __ATOMIC_RELEASE);
     pref = prefs;
+    __atomic_store_n(&enabled_atomic, (unsigned)prefs.enabled, __ATOMIC_RELEASE);
 }
 
 static void catch_up(const char *path, unsigned session, int64_t start, double ms);
+
+#ifdef __3DS__
+static void catchup_worker(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        LightLock_Lock(&lock);
+        if (__atomic_load_n(&stopping, __ATOMIC_ACQUIRE) || !pending_job.path) {
+            free(pending_job.path);
+            pending_job = (CatchUpJob){0};
+            catchup_running = false;
+            LightLock_Unlock(&lock);
+            break;
+        }
+        CatchUpJob job = pending_job;
+        pending_job = (CatchUpJob){0};
+        LightLock_Unlock(&lock);
+
+        catch_up(job.path, job.session, job.start, job.ms);
+        free(job.path);
+        Draw_set_refresh_needed(true);
+    }
+    threadExit(0);
+}
+
+static void catchup_schedule(char *path, unsigned session, int64_t start, double ms)
+{
+    Thread finished = NULL;
+
+    LightLock_Lock(&lock);
+    if (__atomic_load_n(&stopping, __ATOMIC_ACQUIRE) || !pref.enabled || session != generation) {
+        LightLock_Unlock(&lock);
+        free(path);
+        return;
+    }
+    free(pending_job.path);
+    pending_job = (CatchUpJob){ path, session, start, ms };
+    if (catchup_running) {
+        LightLock_Unlock(&lock);
+        return;
+    }
+    finished = catchup_thread;
+    catchup_thread = NULL;
+    catchup_running = true;
+    LightLock_Unlock(&lock);
+
+    if (finished) {
+        threadJoin(finished, UINT64_MAX);
+        threadFree(finished);
+    }
+
+    Thread t = threadCreate(catchup_worker, NULL, DEF_THREAD_STACKSIZE,
+                            DEF_THREAD_PRIORITY_LOW, 0, false);
+    if (t) {
+        LightLock_Lock(&lock);
+        catchup_thread = t;
+        LightLock_Unlock(&lock);
+        return;
+    }
+
+    // Fallback when thread creation fails: run synchronously rather than dropping subtitles.
+    LightLock_Lock(&lock);
+    CatchUpJob fallback = pending_job;
+    pending_job = (CatchUpJob){0};
+    catchup_running = false;
+    LightLock_Unlock(&lock);
+    if (fallback.path) {
+        catch_up(fallback.path, fallback.session, fallback.start, fallback.ms);
+        free(fallback.path);
+        Draw_set_refresh_needed(true);
+    }
+}
+#endif
+
+void VidSub_exit(void)
+{
+    if (!sub_inited) return;
+    __atomic_store_n(&stopping, 1, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&generation, 1, __ATOMIC_ACQ_REL);
+    __atomic_store_n(&enabled_atomic, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&vid_sub_embedded, 0, __ATOMIC_RELEASE);
+#ifdef __3DS__
+    LightLock_Lock(&lock);
+    free(pending_job.path);
+    pending_job = (CatchUpJob){0};
+    Thread t = catchup_thread;
+    catchup_thread = NULL;
+    LightLock_Unlock(&lock);
+    if (t) {
+        threadJoin(t, UINT64_MAX);
+        threadFree(t);
+    }
+#endif
+    VidSub_close();
+}
 
 void VidSub_apply(VidSubPrefs prefs, double ms)
 {
     LightLock_Lock(&lock);
     bool was_enabled = pref.enabled;
     pref = prefs;
+    __atomic_store_n(&enabled_atomic, (unsigned)pref.enabled, __ATOMIC_RELEASE);
     if (!pref.enabled) {
         __atomic_store_n(&vid_sub_embedded, 0, __ATOMIC_RELEASE);
+#ifdef __3DS__
+        free(pending_job.path);
+        pending_job = (CatchUpJob){0};
+#endif
         Sub_free(&side);
         clear_recent();
         free(tracks);
@@ -121,13 +241,20 @@ void VidSub_apply(VidSubPrefs prefs, double ms)
     char *path = !was_enabled && pref.enabled && movie ? strdup(movie) : NULL;
     LightLock_Unlock(&lock);
     if (path) {
+#ifdef __3DS__
+        catchup_schedule(path, session, start, ms);
+#else
         catch_up(path, session, start, ms);
         free(path);
+#endif
     }
 }
 
 static void discover(const AVFormatContext *fmt)
 {
+    free(tracks);
+    tracks = NULL;
+    count = selected = 0;
     tracks = calloc(fmt->nb_streams, sizeof(*tracks));
     for (unsigned i = 0; tracks && i < fmt->nb_streams; ++i) {
         AVStream *s = fmt->streams[i];
@@ -147,8 +274,9 @@ static void discover(const AVFormatContext *fmt)
 void VidSub_open(const char *path, const AVFormatContext *fmt)
 {
     LightLock_Lock(&lock);
-    ++generation;
+    __atomic_add_fetch(&generation, 1, __ATOMIC_ACQ_REL);
     origin = DecoderClock_origin(fmt);
+    free(movie);
     movie = strdup(path);
     /* With subtitles off only remember the movie for a possible live
      * enable. No directory walk, track parsing, allocations for cues or work
@@ -161,7 +289,11 @@ void VidSub_close(void)
 {
     LightLock_Lock(&lock);
     __atomic_store_n(&vid_sub_embedded, 0, __ATOMIC_RELEASE);
-    ++generation;
+    __atomic_add_fetch(&generation, 1, __ATOMIC_ACQ_REL);
+#ifdef __3DS__
+    free(pending_job.path);
+    pending_job = (CatchUpJob){0};
+#endif
     free(movie); movie = NULL;
     free(tracks); tracks = NULL;
     count = selected = 0;
@@ -234,11 +366,23 @@ void VidSub_packet(const AVFormatContext *fmt, const AVPacket *pkt)
     store_packet(fmt, pkt, NULL);
 }
 
-typedef struct { uint64_t deadline; } Probe;
+typedef struct { uint64_t deadline; unsigned session; bool has_session; } Probe;
+
+static bool probe_cancelled(const Probe *p)
+{
+    if (__atomic_load_n(&stopping, __ATOMIC_ACQUIRE) || osGetTime() >= p->deadline)
+        return true;
+    if (p->has_session) {
+        if (!__atomic_load_n(&enabled_atomic, __ATOMIC_ACQUIRE)
+            || __atomic_load_n(&generation, __ATOMIC_ACQUIRE) != p->session)
+            return true;
+    }
+    return false;
+}
 
 static int interrupt_probe(void *opaque)
 {
-    return !VidSub_reading() || osGetTime() >= ((Probe *)opaque)->deadline;
+    return !VidSub_reading() || probe_cancelled((const Probe *)opaque);
 }
 
 /* No decoding. Stop at the target, or a little beyond it for a live
@@ -279,7 +423,7 @@ static void scan(AVFormatContext *fmt, double ms, const unsigned *session, Probe
 void VidSub_preroll(AVFormatContext *fmt, double ms)
 {
     if (ms < 1) return;
-    Probe probe = {osGetTime() + 600};
+    Probe probe = {osGetTime() + 600, 0, false};
     AVIOInterruptCB saved = fmt->interrupt_callback;
     fmt->interrupt_callback = (AVIOInterruptCB){interrupt_probe, &probe};
     scan(fmt, ms, NULL, &probe);
@@ -288,26 +432,32 @@ void VidSub_preroll(AVFormatContext *fmt, double ms)
 
 static int interrupt_open(void *opaque)
 {
-    return osGetTime() >= ((Probe *)opaque)->deadline;
+    return probe_cancelled((const Probe *)opaque);
 }
 
 /* Only when turning subtitles on mid-movie. A temporary reader
  * leaves the playing and paused A/V queues and seek position untouched. */
 static void catch_up(const char *path, unsigned session, int64_t start, double ms)
 {
+    Probe probe = {osGetTime() + 950, session, true};
+    if (probe_cancelled(&probe)) return;
     AVFormatContext *fmt = avformat_alloc_context();
     if (!fmt) return;
-    Probe probe = {osGetTime() + 950};
     fmt->interrupt_callback = (AVIOInterruptCB){interrupt_open, &probe};
     if (avformat_open_input(&fmt, path, NULL, NULL) >= 0) {
         fmt->start_time = start;
         LightLock_Lock(&lock);
-        if (session == generation && pref.enabled) discover(fmt);
+        if (session == generation && pref.enabled && !__atomic_load_n(&stopping, __ATOMIC_ACQUIRE))
+            discover(fmt);
         LightLock_Unlock(&lock);
-        if (VidSub_reading()) scan(fmt, ms, &session, &probe);
+        if (VidSub_reading() && !probe_cancelled(&probe)) {
+            fmt->interrupt_callback = (AVIOInterruptCB){interrupt_probe, &probe};
+            scan(fmt, ms, &session, &probe);
+        }
     } else {
         LightLock_Lock(&lock);
-        if (session == generation && pref.enabled) select_source();
+        if (session == generation && pref.enabled && !__atomic_load_n(&stopping, __ATOMIC_ACQUIRE))
+            select_source();
         LightLock_Unlock(&lock);
     }
     avformat_close_input(&fmt);

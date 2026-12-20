@@ -647,6 +647,7 @@ void Vid_skin_frame(bool has_picture)
     if (s->dt > 0.05f) s->dt = 0.05f; /* also after a pause in eco mode */
     last = now;
 
+    Vid_ui_list_lock();
     const bool first = skin != Player_view()->settings.skin;
     skin = Player_view()->settings.skin;
     if (first) {
@@ -673,9 +674,10 @@ void Vid_skin_frame(bool has_picture)
         }
     }
 
-    /* The index can be out of range for a moment while the other thread changes page or folder. */
     const int files = Vid_ui_list()->count, rows = Vid_skin_set_count();
-    s->shelf_o = Vid_skin_clamp(p_glide(s->shelf_o, (float)Vid_ui_list_selected(), 17.0f), 0.0f, files > 0 ? (float)(files - 1) : 0.0f);
+    const int selected = Vid_ui_list_selected();
+    Vid_ui_list_unlock();
+    s->shelf_o = Vid_skin_clamp(p_glide(s->shelf_o, (float)selected, 17.0f), 0.0f, files > 0 ? (float)(files - 1) : 0.0f);
     s->set_o   = Vid_skin_clamp(p_glide(s->set_o, (float)Vid_skin_set_selected(), 17.0f), 0.0f, (float)(rows - 1));
     if (w) {
         const float row = Vid_skin_clamp((float)(int)(v.display_pos_ms / w->unit_ms), 0.0f, (float)(w->rows - 1));
@@ -717,8 +719,10 @@ void Vid_skin_draw_bottom(void)
 void Vid_skin_draw_top(bool right_eye)
 {
     if (vid_skin.cover >= 1.0f) return;
+    Vid_ui_list_lock();
     if (p_cloth()) Vid_cloth_draw_top(right_eye);
     else Vid_fibre_draw_top(right_eye);
+    Vid_ui_list_unlock();
 }
 
 bool Vid_skin_film_visible(void)

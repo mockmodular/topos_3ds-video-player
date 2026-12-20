@@ -1,3 +1,4 @@
+#include "vid_conveyor.h"
 #include "vid_lifetime.h"
 #include "vid_playback.h"
 #include "vid_pipeline.h"
@@ -55,8 +56,7 @@ static void post_locked(void)
 {
     if(!request.pending || request.posted || !playable() || Player_phase() == PLAYER_STATE_PREPARE_SEEKING)
         return;
-    if(Util_queue_add(Vid_channel(VID_CONTROL), Vid_tag(Vid_session_id(), DECODE_THREAD_SEEK_REQUEST),
-        NULL, 0, QUEUE_OPTION_SEND_TO_FRONT | QUEUE_OPTION_DO_NOT_ADD_IF_EXIST) == DEF_SUCCESS)
+    if(VidConveyor_command(DECODE_THREAD_SEEK_REQUEST, Vid_session_id()))
         request.posted = true;
 }
 
@@ -78,6 +78,21 @@ bool VidSeekEngine_take(double *target)
     {
         *target = request.target;
         request.pending = false;
+        request.started = osGetTime();
+    }
+    LightLock_Unlock(&lock);
+    return accepted;
+}
+
+bool VidSeekEngine_take_pending(double *target)
+{
+    LightLock_Lock(&lock);
+    bool accepted = request.pending && playable();
+    if(accepted)
+    {
+        *target = request.target;
+        request.pending = false;
+        request.posted = false;
         request.started = osGetTime();
     }
     LightLock_Unlock(&lock);

@@ -42,6 +42,8 @@ bool  Vid_ui_about_open(void);
 bool  Vid_ui_error_button(float x, float y, float w, float h);   /* true = held down */
 
 /* The file list. The generation changes when another folder has been read. */
+void        Vid_ui_list_lock(void);
+void        Vid_ui_list_unlock(void);
 const FsListing *Vid_ui_list(void);
 unsigned    Vid_ui_list_generation(void);
 const char *Vid_ui_list_path(void);

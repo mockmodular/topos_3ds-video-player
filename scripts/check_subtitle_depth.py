@@ -65,7 +65,7 @@ code += function("source/renderer/vid_display.c","Vid_display_views")
 for name in ("reset_subtitles","Font_prepare_subtitle","Font_draw_subtitle"):
     code += function(font,name)
 code += function("source/ui/vid_panel.c","Vid_panel_draw_subtitle")
-code += "static void render(bool slider_on){\n" + gate + "\n" + r"""
+code += "static void render(bool slider_on){\n    const struct { bool sbs; unsigned tracks; } display={vid_player.is_sbs_3d, vid_player.num_of_video_tracks};\n" + gate + "\n" + r"""
     bool mono=!vid_player.is_sbs_3d && vid_player.num_of_video_tracks==1;
     const Vid_eye mapping[2][2]={{EYE_LEFT,EYE_RIGHT},{EYE_RIGHT,EYE_LEFT}};
     const Vid_eye *eyes=mapping[vid_player.settings.sbs_swap_eyes];

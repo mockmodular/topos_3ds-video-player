@@ -16,12 +16,12 @@ function T($file, [string[]]$opt) {
 }
 $sbs = 'kind=Stereo'
 T 'half 1080 & (film).mkv' '1',$sbs
-T 'half 1080 & (film).mkv' '2',$sbs
-T 'half 1080 & (film).mkv' '3',$sbs
+T 'half 1080 & (film).mkv' '1',$sbs,'fps=20'
+T 'half 1080 & (film).mkv' '1',$sbs,'squeezed=1','audio_mp2=0','audio_kbps=128'
 T 'half 1080 & (film).mkv' '0','kind=Flat'
 T 'half 1080 & (film).mkv' '0','kind=Flat','pixels=Stretched'
 T 'full_scope.mkv' '0',$sbs,'fit=Pad'
-T 'full_scope.mkv' '3',$sbs,'fit=Pad'
+T 'full_scope.mkv' '1',$sbs,'squeezed=1','fit=Pad'
 T 'half 1080 & (film).mkv' '0',$sbs,'arrange=TopBottom'
 T 'full_tb.mkv' '0',$sbs,'arrange=TopBottom','fit=Pad'
 T 'noaudio60.mkv' '0',$sbs,'fps=30'

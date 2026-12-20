@@ -1,3 +1,5 @@
+#include "vid_conveyor.h"
+#include "vid_media.h"
 #include "vid_lifetime.h"
 #include "vid_playback.h"
 #include "vid_pipeline.h"
@@ -66,12 +68,6 @@ void Player_set_file(const Vid_file *file)
     LightLock_Unlock(&control_lock);
 }
 
-static bool command(uint32_t event, Queue_option flags)
-{
-    return Util_queue_add(Vid_channel(VID_CONTROL), event, NULL,
-                          QUEUE_OP_TIMEOUT_US, flags) == DEF_SUCCESS;
-}
-
 bool Player_open(const char *filename, const char *directory)
 {
     if(!filename || !*filename || !directory)
@@ -92,8 +88,7 @@ bool Player_open(const char *filename, const char *directory)
 
     // Never wait for a queue slot while holding the mailbox lock.
     LightLock_Lock(&control_lock);
-    bool ok = pending || Util_queue_add(Vid_channel(VID_CONTROL),
-        DECODE_THREAD_PLAY_REQUEST, NULL, 0, QUEUE_OPTION_SEND_TO_FRONT) == DEF_SUCCESS;
+    bool ok = pending || VidConveyor_command(DECODE_THREAD_PLAY_REQUEST, 0);
     if(ok)
     {
         free(pending);
@@ -109,7 +104,7 @@ bool Player_open(const char *filename, const char *directory)
 void Player_toggle(void)
 {
     // Interpret consecutive taps in order, on the controller thread.
-    command(Vid_tag(Vid_session_id(), DECODE_THREAD_TOGGLE_REQUEST), QUEUE_OPTION_NONE);
+    VidConveyor_command(DECODE_THREAD_TOGGLE_REQUEST, Vid_session_id());
 }
 
 void Player_stop(void)
@@ -121,45 +116,43 @@ void Player_stop(void)
     stop_requested = true;
     uint32_t id = Vid_session_id();
     LightLock_Unlock(&control_lock);
-    command(Vid_tag(id, DECODE_THREAD_ABORT_REQUEST), QUEUE_OPTION_SEND_TO_FRONT);
+    VidConveyor_command(DECODE_THREAD_ABORT_REQUEST, id);
 }
-
-static uint32_t home_session;
 
 bool Player_home_pause(void)
 {
-    home_session = Vid_session_id();
-    if(!command(Vid_tag(home_session, DECODE_THREAD_PAUSE_REQUEST), QUEUE_OPTION_NONE))
+    // HOME is process-wide: do not tag with an older session that may be replaced
+    // by a pending open before the controller processes this request.
+    if(!VidConveyor_command(DECODE_THREAD_PAUSE_REQUEST, 0))
         return false;
-    while(home_session == Vid_session_id() && Vid_pipeline_running() &&
-          (Player_phase() == PLAYER_STATE_PREPARE_PLAYING || Player_phase() == PLAYER_STATE_PLAYING))
+    while(Vid_pipeline_running() && !Playback_read().home)
         Util_sleep(10000);
     return true;
 }
 
 void Player_home_resume(void)
 {
-    command(Vid_tag(home_session, DECODE_THREAD_RESUME_REQUEST), QUEUE_OPTION_NONE);
+    VidConveyor_command(DECODE_THREAD_RESUME_REQUEST, 0);
 }
 
 static void capture_metadata(PlayerView *view)
 {
-    const Media_v_info *vi = &vid_player.video_info[EYE_LEFT];
+    const Media_v_info *vi = &Vid_media_info()->video_info[EYE_LEFT];
     bool visible = vi->is_av1_codec && vi->width && vi->height;
     view->width = visible ? vi->width : vi->codec_width;
     view->height = visible ? vi->height : vi->codec_height;
     view->framerate = vi->framerate;
     view->sar_width = vi->sar_width;
     view->sar_height = vi->sar_height;
-    view->has_video = vid_player.num_of_video_tracks != 0;
-    view->is_sbs_3d = vid_player.is_sbs_3d;
-    view->hardware_decode = (vid_player.sub_state & PLAYER_SUB_STATE_HW_DECODING) != 0;
-    view->hardware_conversion = (vid_player.sub_state & PLAYER_SUB_STATE_HW_CONVERSION) != 0;
+    view->has_video = Vid_media_info()->num_of_video_tracks != 0;
+    view->is_sbs_3d = Vid_media_info()->is_sbs_3d;
+    view->hardware_decode = (Vid_media_info()->sub_state & PLAYER_SUB_STATE_HW_DECODING) != 0;
+    view->hardware_conversion = (Vid_media_info()->sub_state & PLAYER_SUB_STATE_HW_CONVERSION) != 0;
     memcpy(view->video_codec, vi->short_format_name, sizeof(view->video_codec));
-    uint8_t track = vid_player.active_audio_track;
+    uint8_t track = Vid_media_info()->active_audio_track;
     if(track >= DEF_DECODER_MAX_AUDIO_TRACKS)
         track = 0;
-    memcpy(view->audio_codec, vid_player.audio_info[track].short_format_name, sizeof(view->audio_codec));
+    memcpy(view->audio_codec, Vid_media_info()->audio_info[track].short_format_name, sizeof(view->audio_codec));
 }
 
 void Player_refresh_metadata(void)

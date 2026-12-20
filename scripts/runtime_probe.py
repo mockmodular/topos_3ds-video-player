@@ -30,7 +30,7 @@ def fixtures(sd):
     (sd / "probe-bad.mkv").write_bytes(data[:50])
 
 
-def prepare(out):
+def prepare(out, audio_stress=False):
     if ROOT in out.parents:
         raise ValueError("Use a fresh directory outside the checkout")
     out.mkdir(parents=True, exist_ok=False)
@@ -50,6 +50,17 @@ def prepare(out):
             raise ValueError(f"Probe insertion point changed in {path}")
         f.write_text(text.replace(old, new), encoding="utf8")
 
+    if audio_stress:
+        # Apply only to the disposable copy. Exercise a full queue across seeks,
+        # switches and EOF, including several controller iterations per stall.
+        patch("Makefile", "VID_PIPELINE_DIAG ?= 0", "VID_PIPELINE_DIAG ?= 1")
+        patch("source/media/vid_pipeline.c", "created == VID_NOTICES ? 100 : 200",
+              "created == VID_AUDIO ? 4 : (created == VID_NOTICES ? 100 : 200)")
+        patch("source/media/vid_audio.c", "if(VidConveyor_is_gen_current(audio_data->seek_gen))",
+              "static unsigned delay_count;\n"
+              "                        if((delay_count++ % 12) == 0) Util_sleep(16000);\n"
+              "                        if(VidConveyor_is_gen_current(audio_data->seek_gen))")
+
     menu = "source/system/menu.c"
     patch(menu, "void Menu_main(void)", '#include "runtime_probe.h"\n\nvoid Menu_main(void)')
     patch(menu, "Vid_main(slider_on);", "{Vid_main(slider_on);probe();}")
@@ -62,7 +73,7 @@ def prepare(out):
     print(f"Build with make TARGET=probe 3dsx in {out}. Copy samples/* to an isolated SD root.")
 
 
-def verify(path):
+def verify(path, audio_stress=False):
     lines = path.read_text(encoding="utf8").splitlines()
     if not lines or lines[-1] != "SHUTDOWN OK":
         raise ValueError("Missing shutdown marker")
@@ -132,6 +143,12 @@ def verify(path):
     expect(52, "touch release", lambda r: not r["drag"] and r["phase"] == 3
            and r["seek"] != rows[48][-1]["seek"] and 1550 < r["pos"] < 3400)
     playing(53, "v.mkv")
+    if audio_stress:
+        peak, retries, sent, started, completed = map(
+            int, path.with_name("probe-diag.tsv").read_text(encoding="utf8").split())
+        if peak != 4 or not retries or not sent or not started or completed > started:
+            failures.append("Expected a saturated four-slot queue with successful retries")
+        print(f"Audio stress: peak={peak}, retries={retries}, sent={sent}, seeks={completed}/{started}")
     if failures:
         raise SystemExit("\n".join(failures))
     print(f"PASS {checks} checkpoints, {len(lines)-1} samples, shutdown")
@@ -141,5 +158,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("prepare", "verify"))
     parser.add_argument("path", type=Path)
+    parser.add_argument("--audio-stress", action="store_true",
+                        help="Use a four-slot audio queue and periodically stall the consumer")
     args = parser.parse_args()
-    (prepare if args.action == "prepare" else verify)(args.path.resolve())
+    (prepare if args.action == "prepare" else verify)(args.path.resolve(), args.audio_stress)

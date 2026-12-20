@@ -17,6 +17,10 @@ bool Vid_query_running_flag(void);
 
 void Vid_hid(const Hid_info* key);
 
+void Vid_home_suspend(bool wake_bottom);
+
+void Vid_home_resume(void);
+
 void Vid_resume(void);
 
 void Vid_init(bool draw);

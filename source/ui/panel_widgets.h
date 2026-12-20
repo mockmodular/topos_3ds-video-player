@@ -25,6 +25,10 @@ void Panel_draw_player(bool volume_msg, bool sub_msg);
 #define VP_Z_NOTE     0.60f
 
 typedef enum { VP_LEFT, VP_CENTER, VP_RIGHT_ALIGN } VpAlign;
+void p_num_init(void);
+void p_num_exit(void);
+void p_cursor_reset(void);
+float p_text_z(const char *str, float x, float cy, float z, float scale, u32 color, VpAlign align);
 float p_text(const char *str, float x, float cy, float scale, u32 color, VpAlign align);
 void p_rect(float x, float y, float w, float h, u32 color);
 float p_num(const char *str, float x, float y, float size, u32 color);

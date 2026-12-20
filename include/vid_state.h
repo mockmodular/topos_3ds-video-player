@@ -168,6 +168,7 @@ typedef struct
 {
 	bool is_key_frame;
 	uint8_t packet_index;
+	uint32_t seek_gen;
 } Vid_video_packet_data;
 
 typedef struct
@@ -177,68 +178,9 @@ typedef struct
 	double pos;
 	double start_pos;	/* Drop the samples before this time (ms); negative = keep all. */
 	uint8_t packet_index;
+	uint32_t seek_gen;
 } Vid_audio_decoded_data;
 
-typedef struct
-{
-	// Decoder choices frozen at open, including seek/reopen.
-	uint8_t use_hw_color_conversion;
-	bool use_multi_threaded_decoding;
-	bool is_sbs_3d;
-
-	//Other settings (user doesn't have permission to change).
-	uint8_t num_of_threads;
-	Media_thread_type thread_mode;
-
-	//Player.
-	Vid_player_sub_state sub_state;
-
-	//Media.
-	bool is_eof;
-	double seek_demux_target_ms;
-	/* Where the demuxer jumps to (ms): the target, or earlier (audio preroll, retry). */
-	double seek_demux_pos_ms;
-	uint8_t seek_retry_count;
-	/* Convert -> decode: progress during long keyframe preroll, never a guessed position. */
-	uint32_t seek_video_progress;
-	//Video.
-	uint8_t num_of_video_tracks;
-	/* Convert thread: true from just before it takes a decoded frame until that
-	 * frame is published to a texture slot (or dropped). Lets the end-of-playback
-	 * check see a frame that is neither a raw image nor a texture yet. */
-	volatile bool convert_frame_in_flight;
-	/* End-of-stream decoder drain (software decoding): VID_DRAIN_* below.
-	 * Decode thread: NONE -> REQUESTED, and back to NONE on play/seek/abort.
-	 * Video decode thread: REQUESTED -> DONE (compare-and-swap, so a reset wins). */
-	volatile uint8_t video_drain_state;
-	double next_frame_update_time[EYE_MAX];
-	double video_frametime[EYE_MAX];
-
-	Media_v_info video_info[EYE_MAX];
-	//Audio.
-	uint8_t num_of_audio_tracks;
-	uint8_t active_audio_track;	/* Fixed for this playback session, including decoder reopen on seek. */
-	/* Decode thread: set before a SEEK / ABORT request. The audio thread then stops waiting for
-	 * speaker space and drops its data; it clears the flag when it handles the request. */
-	bool audio_flush_requested;
-	/* Decoded audio chunks handed to the audio thread and not yet in the speaker queue (atomic). */
-	uint32_t audio_chunks_in_flight;
-	Media_a_info audio_info[DEF_DECODER_MAX_AUDIO_TRACKS];
-
-} Vid_player;
-
-//Globals (defined in vid_lifecycle.c).
-extern Vid_player vid_player;
-
-// Controller to converter. EOF may change while the converter waits for a frame.
-static inline bool Vid_input_ended(void)
-{
-	return __atomic_load_n(&vid_player.is_eof, __ATOMIC_ACQUIRE);
-}
-
-static inline void Vid_set_input_ended(bool ended)
-{
-	__atomic_store_n(&vid_player.is_eof, ended, __ATOMIC_RELEASE);
-}
+#include "vid_progress.h"
 
 #endif //!defined(DEF_VID_STATE_HPP)

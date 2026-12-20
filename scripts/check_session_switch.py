@@ -22,10 +22,11 @@ static bool stop_requested, full;
 static int lock, captures;
 #define LightLock_Lock(p) assert(!lock++)
 #define LightLock_Unlock(p) assert(!--lock)
-#define Util_queue_add(q,op,d,w,f) (full ? 1 : 0)
+static bool VidConveyor_command(unsigned op, uint32_t id) { (void)op; (void)id; return !full; }
+#define DECODE_THREAD_PLAY_REQUEST 2
 #define DEF_SUCCESS 0
 #define DECODE_THREAD_ABORT_REQUEST 1
-#define command(e,f) ((void)(e))
+
 #define capture_metadata(v) (++captures)
 #define Player_view() (&published)
 #define Vid_skin_on() true

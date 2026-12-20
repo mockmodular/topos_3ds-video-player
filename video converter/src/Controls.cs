@@ -15,7 +15,8 @@ namespace Topos
         public double Frame = 1 / 24.0;
         double time, duration;
         bool dragging;
-        public event Action<bool> Moved;      // true while the mouse button is still down
+        public event Action Moved;
+        public bool Stepping;                 // the last move was made with a key, one exact step
 
         public Scrubber()
         {
@@ -53,16 +54,16 @@ namespace Topos
             using (var p = new SolidBrush(Fill)) { g.FillRectangle(p, b.X, b.Y, x - b.X, b.Height); g.FillEllipse(p, x - r, b.Y + b.Height / 2f - r, 2 * r, 2 * r); }
         }
 
-        void Go(double t, bool more) { Time = t; if (Moved != null) Moved(more); }
+        void Go(double t, bool key) { Stepping = key; Time = t; if (Moved != null) Moved(); }
         double At(int x) { Rectangle b = Bar(); return Math.Max(0, Math.Min(1, (x - b.X) / (double)b.Width)) * Duration; }
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
             if (e.Button != MouseButtons.Left || Duration <= 0) return;
-            Focus(); dragging = true; Go(At(e.X), true);
+            Focus(); dragging = true; Go(At(e.X), false);
         }
-        protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); if (dragging) Go(At(e.X), true); }
+        protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); if (dragging) Go(At(e.X), false); }
         protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); if (dragging) { dragging = false; Go(At(e.X), false); } }
         protected override void OnMouseCaptureChanged(EventArgs e) { base.OnMouseCaptureChanged(e); if (dragging && !Capture) { dragging = false; Go(time, false); } }
         protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
@@ -73,7 +74,67 @@ namespace Topos
         {
             base.OnKeyDown(e);
             double step = e.KeyCode == Keys.Left ? -Frame : e.KeyCode == Keys.Right ? Frame : e.KeyCode == Keys.PageUp ? -10 : e.KeyCode == Keys.PageDown ? 10 : 0;
-            if (step != 0 && Duration > 0) { e.Handled = true; Go(time + step, false); }
+            if (step != 0 && Duration > 0) { e.Handled = true; Go(time + step, true); }
+        }
+    }
+
+    // A slider for a small whole number, with a mark at its usual value.
+    sealed class Slider : Control
+    {
+        public Color Track = Color.Silver, Fill = Color.Navy, Off = Color.Silver;
+        public float Scale_ = 1;
+        public int Minimum, Maximum = 10, Usual;
+        int number;
+        public event EventHandler ValueChanged;
+
+        public Slider()
+        {
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
+            TabStop = true;
+        }
+
+        public int Value
+        {
+            get { return number; }
+            set
+            {
+                int v = Math.Max(Minimum, Math.Min(Maximum, value));
+                if (v == number) return;
+                number = v; Invalidate();
+                if (ValueChanged != null) ValueChanged(this, EventArgs.Empty);
+            }
+        }
+        int Px(int v) { return (int)Math.Round(v * Scale_); }
+        Rectangle Bar() { int r = Px(7); return new Rectangle(r, Height / 2 - Math.Max(1, Px(1)), Math.Max(1, Width - Px(30) - 2 * r), Math.Max(2, Px(3))); }
+        int X(int v) { Rectangle b = Bar(); return b.X + (int)Math.Round(b.Width * (v - Minimum) / (double)(Maximum - Minimum)); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            Rectangle b = Bar();
+            Color on = Enabled ? Fill : Off;
+            int x = X(number), usual = X(Usual), r = Px(Focused ? 7 : 6);
+            using (var p = new SolidBrush(Track)) g.FillRectangle(p, b);
+            using (var p = new SolidBrush(on))
+            {
+                g.FillRectangle(p, usual - Math.Max(1, Px(2)) / 2, b.Y - Px(4), Math.Max(1, Px(2)), b.Height + Px(8));
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                g.FillEllipse(p, x - r, b.Y + b.Height / 2f - r, 2 * r, 2 * r);
+            }
+            TextRenderer.DrawText(g, number.ToString(), Font, new Rectangle(0, 0, Width, Height), Enabled ? ForeColor : Off, TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
+        }
+
+        void Follow(int x) { Rectangle b = Bar(); Value = Minimum + (int)Math.Round((x - b.X) / (double)b.Width * (Maximum - Minimum)); }
+        protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); if (e.Button == MouseButtons.Left) { Focus(); Follow(e.X); } }
+        protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); if (e.Button == MouseButtons.Left) Follow(e.X); }
+        protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
+        protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
+        protected override void OnEnabledChanged(EventArgs e) { base.OnEnabledChanged(e); Invalidate(); }
+        protected override bool IsInputKey(Keys k) { return k == Keys.Left || k == Keys.Right || base.IsInputKey(k); }
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            base.OnKeyDown(e);
+            if (e.KeyCode == Keys.Left || e.KeyCode == Keys.Right) { e.Handled = true; Value += e.KeyCode == Keys.Left ? -1 : 1; }
         }
     }
 

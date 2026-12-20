@@ -20,6 +20,13 @@ uint32_t Util_hid_init(void);
 void Util_hid_exit(void);
 
 /**
+ * @brief Poll HID hardware once and update key/touch/circle-pad state.
+ * Must be called once per frame on the main thread before querying key state.
+ * Do nothing if hid API is not initialized.
+*/
+void Util_hid_poll(void);
+
+/**
  * @brief Query current key state.
  * @param out_key_state (out) Pointer for key info.
  * @return On success DEF_SUCCESS, on failure DEF_ERR_*.

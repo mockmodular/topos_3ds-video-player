@@ -1,6 +1,8 @@
+#include "vid_media.h"
 #include "vid_state.h"
 #include "vid_playback.h"
 #include "vid_pipeline.h"
+#include "vid_conveyor.h"
 #include "video_player.h"
 #include "system/util/decoder_demux.h"
 #include "vid_decode.h"
@@ -25,16 +27,23 @@ void Vid_read_packet_thread(void *arg)
 
 	while(Vid_pipeline_running())
 	{
-		Vid_command event = NONE_REQUEST;
+		uint32_t raw_event = NONE_REQUEST;
+		uint32_t msg_gen = 0, op = NONE_REQUEST;
 
 		result =
-		    Util_queue_get(Vid_channel(VID_READER), (uint32_t *)&event, NULL, DEF_THREAD_ACTIVE_SLEEP_TIME);
+		    VidConveyor_receive(VID_READER, &raw_event, NULL, DEF_THREAD_ACTIVE_SLEEP_TIME);
 		if(result == DEF_SUCCESS)
 		{
-			switch(event)
+			VidConveyor_unpack(raw_event, &msg_gen, &op);
+			switch((Vid_command)op)
 			{
 				case READ_PACKET_THREAD_READ_PACKET_REQUEST:
 				{
+					if(!VidConveyor_is_gen_current(msg_gen))
+					{
+						VidConveyor_diag_inc_stale_read();
+						break;
+					}
 					// Do nothing if player state is idle or prepare playing.
 					if(Player_phase() == PLAYER_STATE_IDLE ||
 					   Player_phase() == PLAYER_STATE_PREPARE_PLAYING)
@@ -42,29 +51,25 @@ void Vid_read_packet_thread(void *arg)
 
 					while(true)
 					{
-						/* Check before reading: never overshoot high water. */
-						if(Util_decoder_get_available_packet_num(DEF_VID_DECORDER_SESSION_ID) >=
+						/* Check before reading: never overshoot high water and stop immediately on generation change. */
+						if(!VidConveyor_is_gen_current(msg_gen) ||
+						   Util_decoder_get_available_packet_num(DEF_VID_DECORDER_SESSION_ID) >=
 						       VID_PACKET_HIGH_WATER_MARK ||
 						   Util_decoder_io_abort_requested(DEF_VID_DECORDER_SESSION_ID) ||
-						   Util_queue_check_event_exist(Vid_channel(VID_READER),
-						                                READ_PACKET_THREAD_SEEK_REQUEST) ||
-						   Util_queue_check_event_exist(Vid_channel(VID_READER),
-						                                READ_PACKET_THREAD_ABORT_REQUEST))
+						   VidConveyor_reader_interrupted())
 						{
-							Util_queue_add(Vid_channel(VID_NOTICES),
-							               READ_PACKET_THREAD_FINISHED_READING_NOTIFICATION, NULL,
-							               QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_NONE);
+							if(!VidConveyor_is_gen_current(msg_gen))
+								VidConveyor_diag_inc_stale_read();
+							VidConveyor_notify(msg_gen, READ_PACKET_THREAD_FINISHED_READING_NOTIFICATION);
 							break;
 						}
 						result = Util_decoder_read_packet(DEF_VID_DECORDER_SESSION_ID);
 						if(result == DEF_ERR_END_OF_FILE)
 						{
-							// Notify we've reached EOF.
+							// Notify we've reached EOF (tagged with this read's seek generation).
 							DEF_LOG_RESULT_SMART(
 							    result,
-							    Util_queue_add(Vid_channel(VID_NOTICES),
-								               READ_PACKET_THREAD_FINISHED_READING_EOF_NOTIFICATION, NULL,
-								               QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_NONE),
+							    VidConveyor_notify(msg_gen, READ_PACKET_THREAD_FINISHED_READING_EOF_NOTIFICATION),
 							    (result == DEF_SUCCESS), result);
 
 							break;
@@ -79,12 +84,11 @@ void Vid_read_packet_thread(void *arg)
 							else
 							{
 								DEF_LOG_RESULT(Util_decoder_read_packet, false, result);
-								Vid_queue_add_control(
-								    Vid_channel(VID_NOTICES),
+								VidConveyor_notify_control(
+								    msg_gen,
 								    Util_decoder_io_abort_requested(DEF_VID_DECORDER_SESSION_ID)
 								        ? READ_PACKET_THREAD_FINISHED_READING_NOTIFICATION
-										: READ_PACKET_THREAD_FAILED_NOTIFICATION,
-								    QUEUE_OPTION_NONE);
+										: READ_PACKET_THREAD_FAILED_NOTIFICATION);
 
 								break;
 							}
@@ -96,6 +100,8 @@ void Vid_read_packet_thread(void *arg)
 
 				case READ_PACKET_THREAD_SEEK_REQUEST:
 				{
+					if(!VidConveyor_is_gen_current(msg_gen))
+						break;
 					// Do nothing if player state is idle or prepare playing.
 					if(Player_phase() == PLAYER_STATE_IDLE ||
 					   Player_phase() == PLAYER_STATE_PREPARE_PLAYING)
@@ -103,21 +109,20 @@ void Vid_read_packet_thread(void *arg)
 
 					// Video seeks reopen the file. Acknowledge the reader barrier without
 					// an expensive throwaway seek in the old context.
-					if(vid_player.num_of_video_tracks > 0)
+					if(Vid_media_info()->num_of_video_tracks > 0)
 					{
-						Vid_queue_add_control(Vid_channel(VID_NOTICES),
-						                      READ_PACKET_THREAD_QUIESCED_NOTIFICATION, QUEUE_OPTION_NONE);
+						VidConveyor_notify_control(msg_gen, READ_PACKET_THREAD_QUIESCED_NOTIFICATION);
 						break;
 					}
-					result = Util_decoder_seek(vid_player.seek_demux_pos_ms, MEDIA_SEEK_FLAG_BACKWARD,
+					result = Util_decoder_seek(Vid_seek_plan().demux_ms, MEDIA_SEEK_FLAG_BACKWARD,
 					                           DEF_VID_DECORDER_SESSION_ID);
 					if(result == DEF_SUCCESS)
 						Util_decoder_clear_cache_packet(DEF_VID_DECORDER_SESSION_ID);
-					Vid_queue_add_control(Vid_channel(VID_NOTICES),
-					                      result == DEF_SUCCESS
-					                          ? READ_PACKET_THREAD_FINISHED_SEEKING_NOTIFICATION
-											  : READ_PACKET_THREAD_FAILED_NOTIFICATION,
-					                      QUEUE_OPTION_NONE);
+					VidConveyor_notify_control(
+					    msg_gen,
+					    result == DEF_SUCCESS
+					        ? READ_PACKET_THREAD_FINISHED_SEEKING_NOTIFICATION
+							: READ_PACKET_THREAD_FAILED_NOTIFICATION);
 
 					break;
 				}
@@ -129,14 +134,13 @@ void Vid_read_packet_thread(void *arg)
 					// Flush the command queue.
 					while(true)
 					{
-						result = Util_queue_get(Vid_channel(VID_READER), (uint32_t *)&event, NULL, 0);
+						result = VidConveyor_receive(VID_READER, &raw_event, NULL, 0);
 						if(result != DEF_SUCCESS)
 							break;
 					}
 
 					// Notify we've done aborting.
-					Vid_queue_add_control(Vid_channel(VID_NOTICES),
-					                      READ_PACKET_THREAD_FINISHED_ABORTING_NOTIFICATION, QUEUE_OPTION_NONE);
+					VidConveyor_notify_control(0u, READ_PACKET_THREAD_FINISHED_ABORTING_NOTIFICATION);
 
 					break;
 				}

@@ -1,0 +1,22 @@
+Topos 播放器音频反压、跳转与监测修复，视频逐包确认评估
+
+这次在 Gemini 的工作目录改动上继续修改，未提交或推送。
+1. 音频队列满时保留当前已解码的音频，等待 5 毫秒后可返回控制循环，重试成功前不读下一包、不判片尾。跳转、关闭和错误清理释放暂存块。只在成功交接后完成纯音频跳转。队列满与分配失败分开处理。
+2. 音频清队列只采纳当前跳转编号，避免优先入队的连续跳转被旧编号覆盖，保留停止请求。视频和读包线程按带编号的命令查询，停止命令继续按原格式查询。
+3. 队列峰值在入队持锁期间记录，包含控制消息。诊断计数逐字段原子读取，增加队列满重试次数。正式版关闭监测。
+4. 增加主机回归和可选模拟器音频压力模式。运行说明见 ARCHITECTURE.md。正式程序不包含故障注入。
+
+涉及文件
+include/vid_conveyor.h、include/system/util/queue.h、include/system/util/queue_types.h
+source/media/vid_conveyor.c、source/media/vid_audio.c、source/media/vid_reader.c、source/media/vid_worker.c、source/player/vid_decode.c、source/system/util/queue.c
+scripts/check_conveyor_seek.py、scripts/check_packet_refill.py、scripts/check_playback_flow.py、scripts/runtime_probe.h、scripts/runtime_probe.py、ARCHITECTURE.md
+重新生成 topos-latest.3dsx、topos-latest.cia 及本地链接输出。
+
+验证结果
+- 22 个主机脚本中 21 个按原测试通过。check_demux_audio 和 check_subtitles 首次用 MSYS 绝对路径无法打开样片，改为相对路径后真实双音轨和字幕测试都通过。check_mvd_output 的故障注入和 Avatar 3614 帧逐字节对照通过，缺少 wmmfr3d_h264.mkv，临时用 800×240、3018 帧合成 H.264 样片补测也通过，未修改原脚本。
+- 监测开关各跑 200 次并发跳转，测试队列 200 项满载、暂存第 201 段、FIFO 交接、扬声器和队列同时堵满后跳转及中止、版本号回绕、停止优先级和在途计数。两种配置均通过。
+- devkitARM 独立目录正式构建及 check_cia_banner 通过。Azahar 隔离副本三轮各完成 55 步、43 个检查点并正常关闭。常规 559 个采样，跳转完成 15/15。四槽压力版 561 个采样，峰值 4，重试 226 次，成功发送 2973 段，跳转完成 14/14。视频计时版 560 个采样，跳转完成 14/14。测试副本和构建目录已清理。
+- 日志目录 C:\chatgpt\topos\player-refactor\verify-20261221-0336 ，baseline、audio-stress、timing 子目录保存各轮轨迹。timing\bench.tsv 前段是会话、播放阶段和发包到确认的微秒数。后段以 ready 开头，后三列是准备包耗时、发送时上一包剩余工作时间、入队前到准备包前的时间，单位微秒。
+
+第二步结论与未验证事项
+视频计时版 1877 组交接平均 5.606 毫秒，其中 5.208 毫秒与视频线程尚在处理上一包重叠，约 92.9%。准备包本身平均 0.019 毫秒。余下约 0.398 毫秒还包括调度和队列操作。现有 DecoderVideoSoft_route_from_demux 每轨只有一个暂存位置，确认前复用会覆盖引用。保留确认机制，未改成多包异步。后续若在真机复现视频解码繁忙导致音频断供，再针对有界 AVPacket 引用队列做对照测试。此次没有真实 3DS 硬件性能和听感验证，也没有运行缺失的原始样片。

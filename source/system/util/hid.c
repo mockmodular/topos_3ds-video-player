@@ -10,7 +10,6 @@
 #include "system/util/err_types.h"
 #include "system/util/log.h"
 #include "system/util/sync.h"
-#include "system/util/thread_types.h"
 
 //Defines.
 #define UPDATE_STATE_ARG(KEY, key)	(key_pressed & KEY), (key_held & KEY), (key_released & KEY), util_hid_info.ts, &util_hid_internal_keys.key, &util_hid_info.key
@@ -70,16 +69,14 @@ typedef struct
 static void Util_hid_update_key_state(bool is_pressed, bool is_held, bool is_released, uint64_t current_ts, Hid_internal_info* internal_key, Hid_key* key);
 static void util_hid_circle_cardinal_from_analog(int16_t dx, int16_t dy, bool *out_u, bool *out_d, bool *out_l, bool *out_r);
 static void util_hid_update_axis_virtual(bool raw_now, bool *prev_now, uint64_t current_ts, Hid_internal_info *internal_key, Hid_key *key);
-void Util_hid_scan_hid_thread(void* arg);
 
 //Variables.
-static bool util_hid_thread_run = false;
 static bool util_hid_init = false;
 static Hid_info util_hid_info = { 0, };
 static Hid_internal_keys util_hid_internal_keys = { 0, };
 static Sync_data util_hid_callback_mutex = { 0, }, util_hid_data_mutex = { 0, };
 static void (*util_hid_callbacks[DEF_HID_NUM_OF_CALLBACKS])(void) = { 0, };
-static Thread util_hid_scan_thread = NULL;
+static TickCounter util_hid_afk_counter = { 0, };
 
 /* Circle Pad 四向：上一帧是否在「激活区」内（用于边沿 → Util_hid_update_key_state） */
 static bool s_cpad_prev_u, s_cpad_prev_d, s_cpad_prev_l, s_cpad_prev_r;
@@ -118,24 +115,18 @@ uint32_t Util_hid_init(void)
 		goto nintendo_api_failed;
 	}
 
-	util_hid_thread_run = true;
-	util_hid_scan_thread = threadCreate(Util_hid_scan_hid_thread, NULL, DEF_THREAD_STACKSIZE, DEF_THREAD_PRIORITY_REALTIME, 0, false);
-	if(!util_hid_scan_thread)
-	{
-		result = DEF_ERR_OTHER;
-		DEF_LOG_RESULT(threadCreate, false, result);
-		goto nintendo_api_failed_0;
-	}
+	util_hid_info = (Hid_info){ 0, };
+	util_hid_internal_keys = (Hid_internal_keys){ 0, };
+	s_cpad_prev_u = s_cpad_prev_d = s_cpad_prev_l = s_cpad_prev_r = false;
+	s_dpad_merge_prev_u = s_dpad_merge_prev_d = s_dpad_merge_prev_l = s_dpad_merge_prev_r = false;
+	osTickCounterStart(&util_hid_afk_counter);
+	osTickCounterUpdate(&util_hid_afk_counter);
 
 	util_hid_init = true;
 	return DEF_SUCCESS;
 
 	already_inited:
 	return DEF_ERR_ALREADY_INITIALIZED;
-
-	nintendo_api_failed_0:
-	hidExit();
-	//Fallthrough.
 
 	nintendo_api_failed:
 	error_other:
@@ -150,9 +141,6 @@ void Util_hid_exit(void)
 		return;
 
 	util_hid_init = false;
-	util_hid_thread_run = false;
-	threadJoin(util_hid_scan_thread, DEF_THREAD_WAIT_TIME);
-	threadFree(util_hid_scan_thread);
 	hidExit();
 	Util_sync_destroy(&util_hid_callback_mutex);
 	Util_sync_destroy(&util_hid_data_mutex);
@@ -641,151 +629,140 @@ static void util_hid_update_axis_virtual(bool raw_now, bool *prev_now, uint64_t 
 	*prev_now = raw_now;
 }
 
-void Util_hid_scan_hid_thread(void* arg)
+void Util_hid_poll(void)
 {
-	(void)arg;
-	DEF_LOG_STRING("Thread started.");
-	TickCounter counter = { 0, };
+	uint32_t key_pressed = 0;
+	uint32_t key_held = 0;
+	uint32_t key_released = 0;
+	touchPosition touch_pos = { 0, };
+	circlePosition circle_pos = { 0, };
 
-	osTickCounterStart(&counter);
-	osTickCounterUpdate(&counter);
+	if(!util_hid_init)
+		return;
 
-	while (util_hid_thread_run)
+	hidScanInput();
+	hidTouchRead(&touch_pos);
+	hidCircleRead(&circle_pos);
+	key_pressed = hidKeysDown();
+	key_held = hidKeysHeld();
+	key_released = hidKeysUp();
+
+	Util_sync_lock(&util_hid_data_mutex, UINT64_MAX);
+
+	util_hid_info.ts = osGetTime();
+	osTickCounterUpdate(&util_hid_afk_counter);
+
+	util_hid_info.is_any_pressed = (key_pressed != 0);
+	util_hid_info.is_any_held = (key_held != 0);
+	util_hid_info.is_any_released = (key_released != 0);
+
+	Util_hid_update_key_state(UPDATE_STATE_ARG(KEY_A, a));
+	Util_hid_update_key_state(UPDATE_STATE_ARG(KEY_B, b));
+	Util_hid_update_key_state(UPDATE_STATE_ARG(KEY_X, x));
+	Util_hid_update_key_state(UPDATE_STATE_ARG(KEY_Y, y));
+	Util_hid_update_key_state(UPDATE_STATE_ARG(KEY_L, l));
+	Util_hid_update_key_state(UPDATE_STATE_ARG(KEY_R, r));
+	Util_hid_update_key_state(UPDATE_STATE_ARG(KEY_ZL, zl));
+	Util_hid_update_key_state(UPDATE_STATE_ARG(KEY_ZR, zr));
+	Util_hid_update_key_state(UPDATE_STATE_ARG(KEY_START, start));
+	Util_hid_update_key_state(UPDATE_STATE_ARG(KEY_SELECT, select));
 	{
-		uint32_t key_pressed = 0;
-		uint32_t key_held = 0;
-		uint32_t key_released = 0;
-		touchPosition touch_pos = { 0, };
-		circlePosition circle_pos = { 0, };
+		bool an_u = false, an_d = false, an_l = false, an_r = false;
 
-		hidScanInput();
-		hidTouchRead(&touch_pos);
-		hidCircleRead(&circle_pos);
-		key_pressed = hidKeysDown();
-		key_held = hidKeysHeld();
-		key_released = hidKeysUp();
+		util_hid_circle_cardinal_from_analog(circle_pos.dx, circle_pos.dy, &an_u, &an_d, &an_l, &an_r);
 
-		Util_sync_lock(&util_hid_data_mutex, UINT64_MAX);
+		util_hid_update_axis_virtual(an_u, &s_cpad_prev_u, util_hid_info.ts,
+			&util_hid_internal_keys.c_up, &util_hid_info.c_up);
+		util_hid_update_axis_virtual(an_d, &s_cpad_prev_d, util_hid_info.ts,
+			&util_hid_internal_keys.c_down, &util_hid_info.c_down);
+		util_hid_update_axis_virtual(an_l, &s_cpad_prev_l, util_hid_info.ts,
+			&util_hid_internal_keys.c_left, &util_hid_info.c_left);
+		util_hid_update_axis_virtual(an_r, &s_cpad_prev_r, util_hid_info.ts,
+			&util_hid_internal_keys.c_right, &util_hid_info.c_right);
 
-		util_hid_info.ts = osGetTime();
-		osTickCounterUpdate(&counter);
-
-		util_hid_info.is_any_pressed = (key_pressed != 0);
-		util_hid_info.is_any_held = (key_held != 0);
-		util_hid_info.is_any_released = (key_released != 0);
-
-		Util_hid_update_key_state(UPDATE_STATE_ARG(KEY_A, a));
-		Util_hid_update_key_state(UPDATE_STATE_ARG(KEY_B, b));
-		Util_hid_update_key_state(UPDATE_STATE_ARG(KEY_X, x));
-		Util_hid_update_key_state(UPDATE_STATE_ARG(KEY_Y, y));
-		Util_hid_update_key_state(UPDATE_STATE_ARG(KEY_L, l));
-		Util_hid_update_key_state(UPDATE_STATE_ARG(KEY_R, r));
-		Util_hid_update_key_state(UPDATE_STATE_ARG(KEY_ZL, zl));
-		Util_hid_update_key_state(UPDATE_STATE_ARG(KEY_ZR, zr));
-		Util_hid_update_key_state(UPDATE_STATE_ARG(KEY_START, start));
-		Util_hid_update_key_state(UPDATE_STATE_ARG(KEY_SELECT, select));
-		{
-			bool an_u = false, an_d = false, an_l = false, an_r = false;
-
-			util_hid_circle_cardinal_from_analog(circle_pos.dx, circle_pos.dy, &an_u, &an_d, &an_l, &an_r);
-
-			util_hid_update_axis_virtual(an_u, &s_cpad_prev_u, util_hid_info.ts,
-				&util_hid_internal_keys.c_up, &util_hid_info.c_up);
-			util_hid_update_axis_virtual(an_d, &s_cpad_prev_d, util_hid_info.ts,
-				&util_hid_internal_keys.c_down, &util_hid_info.c_down);
-			util_hid_update_axis_virtual(an_l, &s_cpad_prev_l, util_hid_info.ts,
-				&util_hid_internal_keys.c_left, &util_hid_info.c_left);
-			util_hid_update_axis_virtual(an_r, &s_cpad_prev_r, util_hid_info.ts,
-				&util_hid_internal_keys.c_right, &util_hid_info.c_right);
-
-			util_hid_update_axis_virtual((((key_held & KEY_DUP) != 0) || an_u), &s_dpad_merge_prev_u, util_hid_info.ts,
-				&util_hid_internal_keys.d_up, &util_hid_info.d_up);
-			util_hid_update_axis_virtual((((key_held & KEY_DDOWN) != 0) || an_d), &s_dpad_merge_prev_d, util_hid_info.ts,
-				&util_hid_internal_keys.d_down, &util_hid_info.d_down);
-			util_hid_update_axis_virtual((((key_held & KEY_DLEFT) != 0) || an_l), &s_dpad_merge_prev_l, util_hid_info.ts,
-				&util_hid_internal_keys.d_left, &util_hid_info.d_left);
-			util_hid_update_axis_virtual((((key_held & KEY_DRIGHT) != 0) || an_r), &s_dpad_merge_prev_r, util_hid_info.ts,
-				&util_hid_internal_keys.d_right, &util_hid_info.d_right);
-		}
-		Util_hid_update_key_state(UPDATE_STATE_ARG(KEY_CSTICK_UP, cs_up));
-		Util_hid_update_key_state(UPDATE_STATE_ARG(KEY_CSTICK_DOWN, cs_down));
-		Util_hid_update_key_state(UPDATE_STATE_ARG(KEY_CSTICK_LEFT, cs_left));
-		Util_hid_update_key_state(UPDATE_STATE_ARG(KEY_CSTICK_RIGHT, cs_right));
-		Util_hid_update_key_state(UPDATE_STATE_ARG(KEY_TOUCH, touch));
-
-		//Process circle pad position and touch position.
-		if(util_hid_info.c_up.was_active || util_hid_info.c_up.is_active
-		|| util_hid_info.c_down.was_active || util_hid_info.c_down.is_active
-		|| util_hid_info.c_left.was_active || util_hid_info.c_left.is_active
-		|| util_hid_info.c_right.was_active || util_hid_info.c_right.is_active)
-		{
-			if(util_hid_info.c_up.is_active || util_hid_info.c_down.is_active
-			|| util_hid_info.c_left.is_active || util_hid_info.c_right.is_active)
-			{
-				util_hid_info.cpad_x = circle_pos.dx;
-				util_hid_info.cpad_y = circle_pos.dy;
-			}
-		}
-
-		if (util_hid_info.touch.is_active)
-		{
-			if(util_hid_info.touch_x != -1 && util_hid_info.touch_y != -1)
-			{
-				util_hid_info.touch_x_move = (util_hid_info.touch_x - touch_pos.px);
-				util_hid_info.touch_y_move = (util_hid_info.touch_y - touch_pos.py);
-			}
-
-			util_hid_info.touch_x = touch_pos.px;
-			util_hid_info.touch_y = touch_pos.py;
-
-			if(!util_hid_info.touch.was_active)
-			{
-				//Save initial tap position.
-				util_hid_info.touch_x_initial = util_hid_info.touch_x;
-				util_hid_info.touch_y_initial = util_hid_info.touch_y;
-			}
-		}
-		else if(util_hid_info.touch.was_active)
-		{
-			//Save last tap position.
-			util_hid_info.touch_x_last = util_hid_info.touch_x;
-			util_hid_info.touch_y_last = util_hid_info.touch_y;
-
-			util_hid_info.touch_x = -1;
-			util_hid_info.touch_y = -1;
-			util_hid_info.touch_x_move = 0;
-			util_hid_info.touch_y_move = 0;
-		}
-		else
-		{
-			//Keep initial tap pos and last tap pos intact.
-			util_hid_info.touch_x = -1;
-			util_hid_info.touch_y = -1;
-			util_hid_info.touch_x_move = 0;
-			util_hid_info.touch_y_move = 0;
-		}
-
-		//Reset afk time if there are any activities, otherwise increment. 
-		if (util_hid_info.is_any_pressed || util_hid_info.is_any_held || util_hid_info.is_any_released)
-			util_hid_info.afk_time_ms = 0;
-		else
-			util_hid_info.afk_time_ms += osTickCounterRead(&counter);
-
-		Util_sync_unlock(&util_hid_data_mutex);
-
-		Util_sync_lock(&util_hid_callback_mutex, UINT64_MAX);
-
-		//Call callback functions.
-		for(uint16_t i = 0; i < DEF_HID_NUM_OF_CALLBACKS; i++)
-		{
-			if(util_hid_callbacks[i])
-				util_hid_callbacks[i]();
-		}
-
-		Util_sync_unlock(&util_hid_callback_mutex);
-
-		gspWaitForVBlank();
+		util_hid_update_axis_virtual((((key_held & KEY_DUP) != 0) || an_u), &s_dpad_merge_prev_u, util_hid_info.ts,
+			&util_hid_internal_keys.d_up, &util_hid_info.d_up);
+		util_hid_update_axis_virtual((((key_held & KEY_DDOWN) != 0) || an_d), &s_dpad_merge_prev_d, util_hid_info.ts,
+			&util_hid_internal_keys.d_down, &util_hid_info.d_down);
+		util_hid_update_axis_virtual((((key_held & KEY_DLEFT) != 0) || an_l), &s_dpad_merge_prev_l, util_hid_info.ts,
+			&util_hid_internal_keys.d_left, &util_hid_info.d_left);
+		util_hid_update_axis_virtual((((key_held & KEY_DRIGHT) != 0) || an_r), &s_dpad_merge_prev_r, util_hid_info.ts,
+			&util_hid_internal_keys.d_right, &util_hid_info.d_right);
 	}
-	DEF_LOG_STRING("Thread exit.");
-	threadExit(0);
+	Util_hid_update_key_state(UPDATE_STATE_ARG(KEY_CSTICK_UP, cs_up));
+	Util_hid_update_key_state(UPDATE_STATE_ARG(KEY_CSTICK_DOWN, cs_down));
+	Util_hid_update_key_state(UPDATE_STATE_ARG(KEY_CSTICK_LEFT, cs_left));
+	Util_hid_update_key_state(UPDATE_STATE_ARG(KEY_CSTICK_RIGHT, cs_right));
+	Util_hid_update_key_state(UPDATE_STATE_ARG(KEY_TOUCH, touch));
+
+	//Process circle pad position and touch position.
+	if(util_hid_info.c_up.was_active || util_hid_info.c_up.is_active
+	|| util_hid_info.c_down.was_active || util_hid_info.c_down.is_active
+	|| util_hid_info.c_left.was_active || util_hid_info.c_left.is_active
+	|| util_hid_info.c_right.was_active || util_hid_info.c_right.is_active)
+	{
+		if(util_hid_info.c_up.is_active || util_hid_info.c_down.is_active
+		|| util_hid_info.c_left.is_active || util_hid_info.c_right.is_active)
+		{
+			util_hid_info.cpad_x = circle_pos.dx;
+			util_hid_info.cpad_y = circle_pos.dy;
+		}
+	}
+
+	if (util_hid_info.touch.is_active)
+	{
+		if(util_hid_info.touch_x != -1 && util_hid_info.touch_y != -1)
+		{
+			util_hid_info.touch_x_move = (util_hid_info.touch_x - touch_pos.px);
+			util_hid_info.touch_y_move = (util_hid_info.touch_y - touch_pos.py);
+		}
+
+		util_hid_info.touch_x = touch_pos.px;
+		util_hid_info.touch_y = touch_pos.py;
+
+		if(!util_hid_info.touch.was_active)
+		{
+			//Save initial tap position.
+			util_hid_info.touch_x_initial = util_hid_info.touch_x;
+			util_hid_info.touch_y_initial = util_hid_info.touch_y;
+		}
+	}
+	else if(util_hid_info.touch.was_active)
+	{
+		//Save last tap position.
+		util_hid_info.touch_x_last = util_hid_info.touch_x;
+		util_hid_info.touch_y_last = util_hid_info.touch_y;
+
+		util_hid_info.touch_x = -1;
+		util_hid_info.touch_y = -1;
+		util_hid_info.touch_x_move = 0;
+		util_hid_info.touch_y_move = 0;
+	}
+	else
+	{
+		//Keep initial tap pos and last tap pos intact.
+		util_hid_info.touch_x = -1;
+		util_hid_info.touch_y = -1;
+		util_hid_info.touch_x_move = 0;
+		util_hid_info.touch_y_move = 0;
+	}
+
+	//Reset afk time if there are any activities, otherwise increment. 
+	if (util_hid_info.is_any_pressed || util_hid_info.is_any_held || util_hid_info.is_any_released)
+		util_hid_info.afk_time_ms = 0;
+	else
+		util_hid_info.afk_time_ms += osTickCounterRead(&util_hid_afk_counter);
+
+	Util_sync_unlock(&util_hid_data_mutex);
+
+	Util_sync_lock(&util_hid_callback_mutex, UINT64_MAX);
+
+	//Call callback functions.
+	for(uint16_t i = 0; i < DEF_HID_NUM_OF_CALLBACKS; i++)
+	{
+		if(util_hid_callbacks[i])
+			util_hid_callbacks[i]();
+	}
+
+	Util_sync_unlock(&util_hid_callback_mutex);
 }

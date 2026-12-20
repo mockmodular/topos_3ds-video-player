@@ -14,7 +14,7 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("topos video converter")]
 [assembly: AssemblyProduct("topos video converter")]
-[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.3.0.0")]
 
 namespace Topos
 {
@@ -35,14 +35,17 @@ namespace Topos
     {
         public string Path, Message = "", Output, Log = "";
         public string Chosen;                 // subtitle file picked by hand
-        public string Subtitle;               // the one that would be burnt in now
+        public string Subtitle;               // the one that would be used now
+        public Soft Soft;                     // the same one as a track
         public SourceInfo Info;
         public State State = State.Reading;
         public double Progress = -1, Eta = -1;
         public double At = -1;                // preview position picked by hand, in seconds
+        public bool Slow;                     // its pictures take a while to reach, so say that one is on its way
     }
 
     enum OutputTo { App, Source, Folder }
+    enum Language { System, Chinese, English }
 
     // Saved as plain key=value lines in %APPDATA%\topos converter\settings.ini.
     sealed class Config
@@ -52,7 +55,16 @@ namespace Topos
         public string Ffmpeg = "", OutputFolder = "";
         public OutputTo OutputTo = OutputTo.App;
         public CustomCode Custom;             // only kept while it is in use
-        public bool Chinese = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "zh";
+        public Language Language = Language.System;
+        readonly bool systemChinese = SystemIsChinese();
+        public bool Chinese { get { return Language == Language.System ? systemChinese : Language == Language.Chinese; } }
+
+        // The display language of Windows. English for any other language, and if it cannot be found out.
+        static bool SystemIsChinese()
+        {
+            try { return CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "zh"; }
+            catch (Exception) { return false; }
+        }
 
         public static Config Load()
         {
@@ -79,7 +91,8 @@ namespace Topos
                     if (m.TryGetValue("custom_filter", out v)) c.Custom.Filter = v;
                     if (m.TryGetValue("custom_maps", out v)) c.Custom.Maps = v;
                 }
-                if (m.TryGetValue("language", out v)) c.Chinese = v == "zh";
+                // Before 1.2.2 "language" was saved without anyone choosing it, so it says nothing.
+                if (m.TryGetValue("ui_language", out v)) c.Language = v == "zh" ? Language.Chinese : v == "en" ? Language.English : Language.System;
             }
             catch (Exception) { }
             return c;
@@ -90,7 +103,7 @@ namespace Topos
             try
             {
                 Dictionary<string, string> m = Settings.ToMap();
-                m["ffmpeg"] = Ffmpeg; m["output"] = OutputFolder; m["output_to"] = OutputTo.ToString(); m["language"] = Chinese ? "zh" : "en";
+                m["ffmpeg"] = Ffmpeg; m["output"] = OutputFolder; m["output_to"] = OutputTo.ToString(); m["ui_language"] = Language == Language.Chinese ? "zh" : Language == Language.English ? "en" : "system";
                 if (Custom != null)
                 {
                     m["custom"] = System.Text.RegularExpressions.Regex.Replace(Custom.Text, @"\s*\^?[ \t]*\r?\n\s*", " ").Trim();
@@ -124,13 +137,18 @@ namespace Topos
         readonly System.Windows.Forms.Timer previewTimer = new System.Windows.Forms.Timer { Interval = 300 };
         readonly string[] startFiles;
         readonly float dpi;
-        string ffmpeg, ffmpegProblem;
-        bool probing, filling, running, stopping, previewBusy, previewAgain, previewStereo, previewSqueezed, previewEncoding, refreshing;
+        string ffmpeg, ffmpegProblem;         // problem: null = none, "" = not found, otherwise what ffmpeg said
+        bool probing, filling, running, stopping, previewBusy, previewStereo, previewSqueezed, refreshing;
+        volatile bool previewAgain, previewEncoding, previewWanted; // superseded, in its slow part, the next one should encode
         Encoder encoder;
         Thread encodeThread;
         Job current;
         Image preview, plain;                 // the encoded picture, and the same one before encoding
-        Process previewProcess;
+        volatile Process previewProcess;
+        Job busyJob;                          // what is being made right now
+        double busyFor;
+        Job shownJob;                         // the film and position the preview was made for, and the time of the frame it shows
+        double shownFor = -1, shownAt = -1;
         int previewKbps;                      // 0 = the picture is not an encoded one
         Form big;                             // enlarged preview
         bool holding;                         // shows the picture before encoding
@@ -144,11 +162,13 @@ namespace Topos
         Panel canvas, banner, side, sideFrame;
         Scrubber scrubber;
         TextBox codeBox;
-        Label bannerText, presetNote, sizeNote, encoderNote, codeNote, outputText, overall;
-        LinkLabel advancedLink, languageLink;
+        Label bannerText, presetNote, sizeNote, encoderNote, subtitleNote, codeNote, outputText, overall;
+        LinkLabel advancedLink;
+        ComboBox languageBox;
         ComboBox preset, kind, arrange, pixels, fit, size, fps, codec, hardware, speed, nvPreset, audio, tracks, textSize, length, tune, aqMode, passes, refs, bframes, keys;
-        NumericUpDown crf, cq, kbps, depth, aqStrength, qcomp, maxKbps, nvAq;
-        CheckBox swap, keep, burn, effects, gpuDecode, fineScale, nvSpatial, nvTemporal, useCustom;
+        Slider depth;
+        NumericUpDown crf, cq, kbps, aqStrength, qcomp, maxKbps, nvAq;
+        CheckBox swap, keep, embed, burn, effects, gpuDecode, fineScale, nvSpatial, nvTemporal, useCustom;
         Button start, stop, addButton, addFolderButton, removeButton, clearButton, folderButton, openButton, restoreButton, defaultsButton;
         readonly List<KeyValuePair<Control[], Predicate<Settings>>> rules = new List<KeyValuePair<Control[], Predicate<Settings>>>(); // rows that only show sometimes
         readonly List<Control> inputs = new List<Control>();
@@ -171,7 +191,7 @@ namespace Topos
             AllowDrop = true;
             DragEnter += delegate(object o, DragEventArgs e) { e.Effect = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None; };
             DragDrop += delegate(object o, DragEventArgs e) { AddPaths((string[])e.Data.GetData(DataFormats.FileDrop)); };
-            previewTimer.Tick += delegate { previewTimer.Stop(); RenderPreview(); };
+            previewTimer.Tick += delegate { previewTimer.Stop(); RenderPreview(!scrubber.Dragging); };
             custom = config.Custom;
             BuildUi();
             Activated += delegate { RefreshSubtitles(); };
@@ -183,6 +203,7 @@ namespace Topos
 
         void BuildUi()
         {
+            Job chosen = list == null ? null : Selected();
             SuspendLayout();
             while (Controls.Count > 0) Controls[0].Dispose();
             rules.Clear(); inputs.Clear();
@@ -198,7 +219,7 @@ namespace Topos
             BuildSide();
             FillSide();
             foreach (Job j in jobs) list.Items.Add(NewRow(j));
-            if (list.Items.Count > 0) list.Items[0].Selected = true;
+            if (list.Items.Count > 0) list.Items[Math.Max(0, jobs.IndexOf(chosen))].Selected = true;
             UpdateButtons();
             ResumeLayout(true);
             ShowCode();
@@ -210,14 +231,19 @@ namespace Topos
             footer.Paint += delegate(object o, PaintEventArgs e) { using (var p = new Pen(Line)) e.Graphics.DrawLine(p, 0, 0, footer.Width, 0); };
             defaultsButton = NewButton(T("恢复默认设置", "Reset to defaults"), delegate { RestoreDefaults(); });
             defaultsButton.Dock = DockStyle.Left;
-            languageLink = new LinkLabel { Text = config.Chinese ? "English" : "中文", AutoSize = false, Width = Px(80), Dock = DockStyle.Right, TextAlign = ContentAlignment.MiddleRight, LinkColor = Muted, ActiveLinkColor = Accent, LinkBehavior = LinkBehavior.HoverUnderline };
-            languageLink.LinkClicked += delegate
+            languageBox = Combo(T("语言：跟随系统", "Language: system"), "中文", "English"); // these two are not translated, so that anyone finds theirs
+            languageBox.Dock = DockStyle.Right; languageBox.Width = Px(150);
+            languageBox.SelectedIndex = (int)config.Language;
+            languageBox.SelectedIndexChanged += delegate
             {
                 if (running) return;
-                config.Settings = ReadSide(); config.Chinese = !config.Chinese; config.Save();
-                BeginInvoke((Action)BuildUi); // after this control's own event has finished
+                bool before = config.Chinese;
+                config.Settings = ReadSide(); config.Language = (Language)languageBox.SelectedIndex; config.Save();
+                if (config.Chinese != before) BeginInvoke((Action)BuildUi); // after this control's own event has finished
             };
-            footer.Controls.Add(defaultsButton); footer.Controls.Add(languageLink);
+            var right = new Panel { Dock = DockStyle.Right, Width = Px(150), Padding = new Padding(0, Px(3), 0, 0) };
+            right.Controls.Add(languageBox);
+            footer.Controls.Add(defaultsButton); footer.Controls.Add(right);
             return footer;
         }
 
@@ -262,7 +288,7 @@ namespace Topos
             list = new QueueView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, HideSelection = false, BorderStyle = BorderStyle.None,
                 OwnerDraw = true, HeaderStyle = ColumnHeaderStyle.Nonclickable, ShowItemToolTips = true, BackColor = Color.White,
                 SmallImageList = new ImageList { ImageSize = new Size(1, Px(30)) } };
-            list.Columns.Add(T("文件", "File")); list.Columns.Add(T("片源", "Source")); list.Columns.Add(T("硬字幕", "Burn")); list.Columns.Add(T("状态", "Status"));
+            list.Columns.Add(T("文件", "File")); list.Columns.Add(T("片源", "Source")); list.Columns.Add(T("外挂字幕", "Subtitles")); list.Columns.Add(T("状态", "Status"));
             list.Resize += delegate { SizeColumns(); if (IsHandleCreated) BeginInvoke((Action)SizeColumns); };
             list.DrawColumnHeader += DrawHeader;
             list.DrawSubItem += DrawCell;
@@ -282,12 +308,14 @@ namespace Topos
             canvas.Click += delegate { ShowBig(); };
             left.Resize += delegate { canvas.Height = Math.Max(Px(170), Math.Min(Px(300), left.Height * 3 / 10)); };
             scrubber = new Scrubber { Dock = DockStyle.Bottom, Height = Px(28), Scale_ = dpi, Track = Line, Fill = Accent, ForeColor = Muted, Font = Font };
-            scrubber.Moved += delegate(bool more)
+            scrubber.Moved += delegate
             {
                 Job j = Selected();
                 if (j == null) return;
                 j.At = scrubber.Time;
-                if (more) { previewTimer.Stop(); RenderPreview(); } else RequestPreview();
+                previewTimer.Stop();
+                RenderPreview(!scrubber.Dragging && !scrubber.Stepping);
+                if (scrubber.Stepping) { previewTimer.Interval = 300; previewTimer.Start(); } // encode when the key rests
             };
 
             var bottom = new Panel { Dock = DockStyle.Bottom, Height = Px(46), Padding = new Padding(0, Px(12), 0, 0) };
@@ -352,13 +380,14 @@ namespace Topos
         void ShowCode()
         {
             if (codeBox == null || codeBox.IsDisposed) return;
+            ShowSubtitleNote();
             Job j = Selected();
             string text = "";
             shown = null;
             if (j != null && j.Info != null && j.Info.Error == null)
             {
                 Settings s = ReadSide();
-                shown = Command.Build(j.Info, s, s.Burn && j.Subtitle != null ? SubtitleFile.ScriptName : null, false);
+                shown = Command.Build(j.Info, s, s.Burn && j.Subtitle != null ? SubtitleFile.ScriptName : null, s.Embed && j.Subtitle != null ? j.Soft : null, false);
                 text = Code.Show(shown.Args());
             }
             if (custom != null) { text = custom.Text; if (!text.Contains("\n")) try { text = custom.Text = Code.Show(Code.Parse(text)); } catch (FormatException) { } }
@@ -366,6 +395,20 @@ namespace Topos
             if (codeBox.Text != text) codeBox.Text = text;
             fillingCode = false;
             ShowCodeState();
+        }
+
+        // What will happen to the external subtitles, and what to do in the player.
+        void ShowSubtitleNote()
+        {
+            Settings s = ReadSide();
+            Job j = Selected();
+            bool known = j != null && j.Info != null && j.Info.Error == null;
+            bool inside = s.KeepSubtitles && known && j.Subtitle != null && j.Info.Subtitles.Exists(delegate(SubtitleStream x) { return Command.IsTextSubtitle(x.Codec); });
+            string t = !s.Embed && !s.Burn ? T("字幕会复制到转换后的视频旁边，并改成同名。两个文件一起放进 SD 卡，播放时按 Y 显示。", "Subtitles are copied next to the new video, under the same name. Put both files on the SD card and press Y in the player.")
+                : !s.Burn ? T("播放时按 Y 显示或隐藏。", "Press Y in the player to show or hide them.") : T("烧进画面的字幕关不掉。", "Burnt-in subtitles cannot be turned off.");
+            if (inside && !s.Embed && !s.Burn) t += T("\n这个视频自带内嵌字幕，播放器会先显示自带的。要看外挂的，把播放器的 Use first 改成 External。", "\nThis video has subtitles of its own, which the player shows first. Set Use first to External there to see these.");
+            if (s.Burn && (s.Embed || inside)) t += T("\n播放时如果字幕重叠，按 Y 关掉另一份。", "\nIf two texts overlap in the player, press Y to hide the other one.");
+            if (subtitleNote.Text != t) subtitleNote.Text = t;
         }
 
         // Null = the edited command can be run.
@@ -402,7 +445,7 @@ namespace Topos
             });
             ToolStripItem log = menu.Items.Add(T("查看日志", "Show log"), null, delegate { Job j = Selected(); if (j != null) ShowLog(j); });
             menu.Items.Add(new ToolStripSeparator());
-            ToolStripItem choose = menu.Items.Add(T("选择要烧录的字幕", "Choose subtitles to burn in"), null, delegate { BrowseSubtitle(); });
+            ToolStripItem choose = menu.Items.Add(T("选择外挂字幕", "Choose external subtitles"), null, delegate { BrowseSubtitle(); });
             ToolStripItem automatic = menu.Items.Add(T("恢复自动查找字幕", "Find subtitles automatically"), null, delegate
             {
                 foreach (Job j in SelectedJobs()) j.Chosen = null;
@@ -428,7 +471,7 @@ namespace Topos
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
 
             Section(grid, T("方案", "Preset"));
-            preset = Combo("New 3DS · H.264", "Old 3DS · MPEG-2", "Old 3DS · MPEG-2 · 20 fps", "Old 3DS · MPEG-2 · 3D 400×240", T("自定义", "Custom"));
+            preset = Combo("New 3DS · H.264", "Old 3DS · MPEG-2", T("自定义", "Custom"));
             preset.Margin = new Padding(0, Px(4), 0, Px(10));
             Wide(grid, preset);
             presetNote = Hint(); Wide(grid, presetNote);
@@ -451,17 +494,22 @@ namespace Topos
 
             Section(grid, T("字幕", "Subtitles"));
             keep = Check(T("保留内嵌字幕", "Keep embedded subtitles")); Wide(grid, keep);
-            burn = Check(T("烧硬字幕（如果存在）", "Burn in external subtitles (if found)")); Wide(grid, burn);
-            effects = Check(T("保留字幕特效", "Keep subtitle effects")); Wide(grid, effects);
+            embed = Check(T("外挂字幕加入内嵌字幕", "Add external subtitles to the video")); Wide(grid, embed);
+            burn = Check(T("外挂字幕烧进画面", "Burn external subtitles into the picture")); Wide(grid, burn);
+            Predicate<Settings> burning = delegate(Settings s) { return s.Burn; }, deep = delegate(Settings s) { return s.Burn && Is3D(s); };
+            effects = Check(T("保留字幕特效", "Keep subtitle effects")); When(burning, Wide(grid, effects));
             effects.Margin = new Padding(Px(21), effects.Margin.Top, 0, effects.Margin.Bottom);
             textSize = Combo(T("小", "Small"), T("标准", "Normal"), T("大", "Large"), T("特大", "Extra large"));
-            Row(grid, T("文字大小", "Text size"), textSize);
-            depth = Number(Settings.MinDepth, Settings.MaxDepth, 1, 0);
-            When(Is3D, Row(grid, T("3D 字幕深度", "3D text depth"), depth));
+            When(burning, Row(grid, T("文字大小", "Text size"), textSize));
+            depth = new Slider { Minimum = Settings.MinDepth, Maximum = Settings.MaxDepth, Usual = Settings.DefaultDepth, Scale_ = dpi, Track = Line, Fill = Accent, Off = Color.FromArgb(188, 196, 206), ForeColor = Ink, Font = Font,
+                Height = Px(25), Dock = DockStyle.Fill, Margin = new Padding(0, Px(4), 0, Px(4)) };
+            When(deep, Row(grid, T("3D 字幕深度", "3D text depth"), depth));
             var depthNote = Hint(); depthNote.Text = T("0 贴着屏幕，越大越靠近你", "0 is on the screen, higher is closer");
-            When(Is3D, Row(grid, "", depthNote));
+            When(deep, Row(grid, "", depthNote));
+            subtitleNote = Hint(); Wide(grid, subtitleNote);
             var tips = new ToolTip { AutoPopDelay = 20000 };
             tips.SetToolTip(keep, T("只保留文字字幕。图形字幕 (PGS、VobSub) 播放器不支持。", "Text tracks only. The player cannot show picture subtitles (PGS, VobSub)."));
+            tips.SetToolTip(embed, T("成为视频里的第一条字幕，排在自带的前面，只有一个文件。\n特效会在播放器里变成普通文字。", "Becomes the first subtitle track, before those the video has, so there is one file only.\nThe player shows effects as plain text."));
             tips.SetToolTip(burn, T("视频旁边的同名字幕，只用一个：srt，其次 ass，再次 ssa。\n没有完全同名的，再找 片名.chs.srt 这类带语言标记的。", "The file next to the video with the same name. One file only: srt, then ass, then ssa.\nIf there is none, names with a language mark such as film.en.srt."));
             tips.SetToolTip(effects, T("关闭后一律是白字黑描边。", "When off, all text is plain white with a black outline."));
             tips.SetToolTip(textSize, T("用于 srt 和无特效字幕。带特效的 ass 用它自己的大小。", "For srt and plain text. ass with effects has its own sizes."));
@@ -535,11 +583,12 @@ namespace Topos
                 else ShowSide();
             };
             inputs.AddRange(new Control[] { preset, kind, arrange, pixels, fit, size, fps, codec, hardware, speed, nvPreset, audio, tracks, textSize, length, tune, aqMode, passes, refs, bframes, keys,
-                crf, cq, kbps, depth, aqStrength, qcomp, maxKbps, nvAq, swap, keep, burn, effects, gpuDecode, fineScale, nvSpatial, nvTemporal });
+                crf, cq, kbps, depth, aqStrength, qcomp, maxKbps, nvAq, swap, keep, embed, burn, effects, gpuDecode, fineScale, nvSpatial, nvTemporal });
             foreach (Control c in inputs)
             {
                 if (c is ComboBox && c != preset) ((ComboBox)c).SelectedIndexChanged += SideChanged;
                 if (c is NumericUpDown) ((NumericUpDown)c).ValueChanged += SideChanged;
+                if (c is Slider) ((Slider)c).ValueChanged += SideChanged;
                 if (c is CheckBox) ((CheckBox)c).CheckedChanged += SideChanged;
             }
         }
@@ -611,7 +660,7 @@ namespace Topos
             speed.SelectedIndex = Math.Max(0, Array.IndexOf(Settings.Speeds, s.Speed));
             audio.SelectedIndex = (s.AudioMp2 ? Settings.AudioRates.Length : 0) + Math.Max(0, Array.IndexOf(Settings.AudioRates, s.AudioKbps));
             tracks.SelectedIndex = (int)s.Tracks;
-            keep.Checked = s.KeepSubtitles; burn.Checked = s.Burn; effects.Checked = s.Effects; depth.Value = s.Depth;
+            keep.Checked = s.KeepSubtitles; embed.Checked = s.Embed; burn.Checked = s.Burn; effects.Checked = s.Effects; depth.Value = s.Depth;
             textSize.SelectedIndex = Math.Max(0, Array.IndexOf(Settings.TextSizes, s.TextSize));
             hardware.SelectedIndex = (int)s.Encoder; cq.Value = s.Cq; nvPreset.SelectedIndex = s.NvPreset - 1; maxKbps.Value = s.NvMaxKbps; passes.SelectedIndex = s.NvPasses;
             nvSpatial.Checked = s.NvSpatial; nvTemporal.Checked = s.NvTemporal; nvAq.Value = s.NvAq;
@@ -632,7 +681,7 @@ namespace Topos
             s.Crf = (int)crf.Value; s.VideoKbps = (int)kbps.Value; s.Speed = Settings.Speeds[speed.SelectedIndex];
             s.AudioMp2 = audio.SelectedIndex >= Settings.AudioRates.Length; s.AudioKbps = Settings.AudioRates[audio.SelectedIndex % Settings.AudioRates.Length];
             s.Tracks = (AudioTracks)tracks.SelectedIndex; 
-            s.KeepSubtitles = keep.Checked; s.Burn = burn.Checked; s.Effects = effects.Checked; s.TextSize = Settings.TextSizes[textSize.SelectedIndex]; s.Depth = (int)depth.Value;
+            s.KeepSubtitles = keep.Checked; s.Embed = embed.Checked; s.Burn = burn.Checked; s.Effects = effects.Checked; s.TextSize = Settings.TextSizes[textSize.SelectedIndex]; s.Depth = depth.Value;
             s.Encoder = (VideoEncoder)hardware.SelectedIndex; s.Cq = (int)cq.Value; s.NvPreset = nvPreset.SelectedIndex + 1; s.NvMaxKbps = (int)maxKbps.Value; s.NvPasses = passes.SelectedIndex;
             s.NvSpatial = nvSpatial.Checked; s.NvTemporal = nvTemporal.Checked; s.NvAq = (int)nvAq.Value;
             s.Tune = Settings.Tunes[tune.SelectedIndex]; s.AqMode = aqMode.SelectedIndex; s.AqStrength = (int)Math.Round(aqStrength.Value * 10); s.Qcomp = (int)Math.Round(qcomp.Value * 100);
@@ -655,7 +704,7 @@ namespace Topos
             config.Settings = ReadSide();
             ShowSide();
             ShowCode();
-            if (Array.IndexOf(new object[] { audio, tracks, length, keep }, sender) < 0) RequestPreview();
+            if (Array.IndexOf(new object[] { audio, tracks, length, keep, embed }, sender) < 0) RequestPreview();
             if (sender == kind || sender == arrange || sender == pixels || sender == burn) foreach (Job j in jobs) ShowStatus(j);
         }
 
@@ -667,8 +716,6 @@ namespace Topos
             string[] notes = {
                 T("硬件解码，画质最好。推荐。", "Hardware decoding, best picture. Recommended."),
                 T("软件解码用。画面可能跟不上声音。", "For software decoding. Video may lag behind the sound."),
-                T("降到 20 fps，减轻负担。", "20 fps, less work for the console."),
-                T("3D 每只眼横向 200 像素，负担最小。", "200 columns per eye in 3D, the lightest."),
                 T("已改动设置。重新选择方案可恢复。", "Settings changed. Pick a preset to go back.") };
             presetNote.Text = notes[p < 0 ? Settings.PresetCount : p];
             encoderNote.ForeColor = s.Nvenc && nvencProblem != null ? Bad : Muted;
@@ -681,7 +728,6 @@ namespace Topos
             bool free = !CustomActive; // the subtitle script is made from these even for custom code
             foreach (Control c in inputs) c.Enabled = free || c == burn || c == effects || c == textSize;
             if (s.Tracks == AudioTracks.None) audio.Enabled = false;
-            if (!s.Burn) effects.Enabled = textSize.Enabled = depth.Enabled = false;
             if (s.AqMode == 0) aqStrength.Enabled = false;
             if (!s.NvSpatial) nvAq.Enabled = false;
             side.ResumeLayout(true);
@@ -709,7 +755,7 @@ namespace Topos
         void SetFfmpeg(string path)
         {
             ffmpeg = path;
-            ffmpegProblem = path == null ? T("没有找到 ffmpeg。把 ffmpeg.exe 放到本程序旁边，或手动选择。", "ffmpeg was not found. Put ffmpeg.exe next to this program, or choose it.") : null;
+            ffmpegProblem = path == null ? "" : null;
             ShowBanner(); UpdateButtons();
             if (path == null) return;
             ThreadPool.QueueUserWorkItem(delegate
@@ -721,7 +767,7 @@ namespace Topos
                     nvencProblem = card; ShowSide(); ShowCode();
                     if (problem == null) return;
                     ffmpeg = null;
-                    ffmpegProblem = T("这个 ffmpeg 不能用：", "This ffmpeg cannot be used: ") + problem;
+                    ffmpegProblem = problem;
                     ShowBanner(); UpdateButtons();
                 });
             });
@@ -729,7 +775,12 @@ namespace Topos
             ProbeNext();
         }
 
-        void ShowBanner() { banner.Visible = ffmpegProblem != null; bannerText.Text = ffmpegProblem ?? ""; }
+        void ShowBanner()
+        {
+            banner.Visible = ffmpegProblem != null;
+            bannerText.Text = string.IsNullOrEmpty(ffmpegProblem) ? T("没有找到 ffmpeg。把 ffmpeg.exe 放到本程序旁边，或手动选择。", "ffmpeg was not found. Put ffmpeg.exe next to this program, or choose it.")
+                : T("这个 ffmpeg 不能用：", "This ffmpeg cannot be used: ") + ffmpegProblem;
+        }
 
         void BrowseFfmpeg()
         {
@@ -818,6 +869,7 @@ namespace Topos
         void Choose(Job j, string subtitle)
         {
             j.Chosen = subtitle;
+            if (shownJob == j) shownJob = null; // look for a moment with a line again
             if (j.State == State.Done) SetState(j, State.Ready, ""); // so that Start converts it again
             UpdateButtons();
         }
@@ -830,12 +882,20 @@ namespace Topos
             Job[] all = jobs.ToArray();
             ThreadPool.QueueUserWorkItem(delegate
             {
-                var found = new string[all.Length];
-                for (int i = 0; i < all.Length; i++) { SubtitleFile f = SubtitleFile.Find(all[i].Path, all[i].Chosen); found[i] = f == null ? null : f.Path; }
+                var found = new SubtitleFile[all.Length];
+                for (int i = 0; i < all.Length; i++) found[i] = SubtitleFile.Find(all[i].Path, all[i].Chosen);
                 Ui(delegate
                 {
                     refreshing = false;
-                    for (int i = 0; i < all.Length; i++) if (all[i].Subtitle != found[i] && all[i].State != State.Done) { all[i].Subtitle = found[i]; ShowStatus(all[i]); if (all[i] == Selected()) ShowCode(); }
+                    for (int i = 0; i < all.Length; i++)
+                    {
+                        Job j = all[i];
+                        string path = found[i] == null ? null : found[i].Path;
+                        if (j.Subtitle == path || j.State == State.Done) continue;
+                        j.Subtitle = path; j.Soft = path == null ? null : found[i].Soft;
+                        ShowStatus(j);
+                        if (j == Selected()) { if (j.At < 0) shownJob = null; ShowCode(); RequestPreview(); }
+                    }
                 });
             });
         }
@@ -856,7 +916,7 @@ namespace Topos
                 Ui(delegate
                 {
                     probing = false;
-                    j.Info = info; j.Subtitle = text == null ? null : text.Path;
+                    j.Info = info; j.Subtitle = text == null ? null : text.Path; j.Soft = text == null ? null : text.Soft;
                     SetState(j, info.Error == null ? State.Ready : State.Unreadable, info.Error ?? "");
                     ListViewItem row = RowOf(j);
                     if (row != null && row.Selected) { ShowCode(); RequestPreview(); }
@@ -907,7 +967,7 @@ namespace Topos
 
         string SubtitleText(Job j)
         {
-            if (!config.Settings.Burn && j.State != State.Done) return "";
+            if (j.Info == null) return "";
             return j.Subtitle == null ? T("无", "none") : System.IO.Path.GetExtension(j.Subtitle).TrimStart('.').ToUpperInvariant();
         }
 
@@ -929,7 +989,7 @@ namespace Topos
                 }
                 tip += "\n" + T("自动判定：", "Detected: ") + (s.Stereo ? "3D" : "2D") + T("，", ", ") + why;
             }
-            if (j.Subtitle != null && config.Settings.Burn) tip += "\n" + T("硬字幕：", "Burn in: ") + System.IO.Path.GetFileName(j.Subtitle);
+            if (j.Subtitle != null) tip += "\n" + T("外挂字幕：", "External subtitles: ") + System.IO.Path.GetFileName(j.Subtitle);
             return tip + (j.Message != "" ? "\n" + StatusText(j) : "");
         }
 
@@ -980,7 +1040,7 @@ namespace Topos
             start.FlatAppearance.BorderColor = start.BackColor;
             stop.Visible = running; stop.Enabled = !stopping;
             removeButton.Enabled = list.SelectedItems.Count > 0; clearButton.Enabled = jobs.Count > 0;
-            side.Enabled = defaultsButton.Enabled = languageLink.Enabled = folderButton.Enabled = !running;
+            side.Enabled = defaultsButton.Enabled = languageBox.Enabled = folderButton.Enabled = !running;
             ShowCodeState();
             int done = 0;
             foreach (Job j in jobs) if (j.State == State.Done) done++;
@@ -1043,7 +1103,7 @@ namespace Topos
                     else if (error != null) SetState(j, State.Failed, error);
                     else
                     {
-                        j.Output = output; j.Subtitle = work.Burnt;
+                        j.Output = output; j.Subtitle = work.Used;
                         SetState(j, State.Done, (new FileInfo(output).Length / 1048576.0).ToString("0.0") + " MB" + Remarks(work.Notes));
                     }
                     RunNext();
@@ -1059,7 +1119,9 @@ namespace Topos
             string s = "";
             if ((n & Note.Short) != 0) s += T(" · 比片源短，片源可能损坏", " · shorter than the source, which may be damaged");
             if ((n & Note.EmbeddedLost) != 0) s += T(" · 内嵌字幕没能保留", " · embedded subtitles were lost");
-            if ((n & Note.NoSubtitleFile) != 0) s += T(" · 指定的字幕读不了，没有烧录", " · the chosen subtitles could not be read");
+            if ((n & Note.NoSubtitleFile) != 0) s += T(" · 指定的字幕读不了，没有使用", " · the chosen subtitles could not be read");
+            if ((n & Note.Beside) != 0) s += T(" · 同名字幕在旁边", " · subtitles next to it");
+            if ((n & Note.BesideFailed) != 0) s += T(" · 字幕没能复制过去", " · the subtitles could not be copied");
             if ((n & Note.PlainText) != 0) s += T(" · 字幕本来就是 3D 排版，已按无特效烧录", " · subtitles were already laid out for 3D, burnt in as plain text");
             if ((n & Note.CpuUsed) != 0) s += T(" · 显卡没能编码，用了 CPU", " · the card could not encode this, the CPU did");
             if ((n & Note.SafeMode) != 0) s += T(" · 用了兼容模式，请检查颜色", " · compatibility mode was used, check the colours");
@@ -1123,102 +1185,143 @@ namespace Topos
             scrubber.Duration = ok ? j.Info.Duration : 0;
             double fps;
             if (ok && double.TryParse(j.Info.Fps, NumberStyles.Float, CultureInfo.InvariantCulture, out fps) && fps > 1) scrubber.Frame = 1 / fps;
-            if (ok && !scrubber.Dragging) scrubber.Time = StartOf(j);
+            if (ok && !scrubber.Dragging) scrubber.Time = shownJob == j && shownFor == StartOf(j) ? shownAt : StartOf(j);
             scrubber.Enabled = ok && j.Info.Duration > 0;
             previewTimer.Stop(); previewTimer.Interval = 300; previewTimer.Start();
         }
 
         static double StartOf(Job j) { return j.At >= 0 ? j.At : j.Info.Duration > 2 ? j.Info.Duration * 0.3 : 0; }
 
-        // While the slider is dragged: the nearest keyframe, not encoded, as fast as they come.
-        // Otherwise: encodes two seconds around the position with the real command and shows the frame from the result.
-        void RenderPreview()
+        // First the picture at the slider, not encoded, as fast as they come. Then, with "encode", two seconds around that very frame
+        // go through the real command, and the same frame from the result takes its place.
+        void RenderPreview(bool encode)
         {
-            if (previewBusy) { previewAgain = true; if (previewEncoding) Ffmpeg.Kill(previewProcess); return; }
             Job j = Selected();
-            if (j == null || j.Info == null || j.Info.Error != null || ffmpeg == null) { SetPreview(null, null, 0, ""); return; }
-            if (CustomActive && CodeProblem() != null) { SetPreview(null, null, 0, CodeProblem()); return; }
+            if (previewBusy)
+            {
+                previewWanted = encode; previewAgain = true;
+                // A picture on the way is worth waiting for while the slider moves, but not once it has stopped somewhere else.
+                if (previewEncoding || j != busyJob || encode && StartOf(j) != busyFor) Ffmpeg.Kill(previewProcess);
+                return;
+            }
+            if (j == null || j.Info == null || j.Info.Error != null || ffmpeg == null) { shownJob = null; SetPreview(null, null, 0, ""); return; }
+            if (CustomActive && CodeProblem() != null) { shownJob = null; SetPreview(null, null, 0, CodeProblem()); return; }
             Settings s = ReadSide();
             string exe = ffmpeg, chosen = j.Chosen;
-            bool drag = scrubber.Dragging, compare = big != null;
+            bool compare = big != null, picked = j.At >= 0;
             CustomCode code = CustomActive ? new CustomCode { Text = custom.Text, Filter = custom.Filter, Maps = custom.Maps } : null;
-            double wanted = StartOf(j), end = j.Info.Duration;
-            bool picked = j.At >= 0;
-            previewBusy = true; previewEncoding = !drag;
-            if (!drag) { previewNote = T("正在编码这一段", "Encoding this part"); Redraw(); }
-            Action<Process> started = delegate(Process p) { previewProcess = p; if (!drag && previewAgain) Ffmpeg.Kill(p); };
+            double asked = StartOf(j), end = j.Info.Duration, frame = Math.Max(1 / 120.0, scrubber.Frame);
+            bool known = shownJob == j && shownFor == asked; // the frame is on screen already
+            double at = known ? shownAt : asked;
+            bool glance = picked && !known;
+            if (!glance && !encode) return;
+            previewBusy = true; previewEncoding = false; busyJob = j; busyFor = asked;
+            bool large = s.GpuDecode && (long)j.Info.Width * j.Info.Height > 1920 * 1200; // for smaller films starting the card takes longer than it saves
+            if (!glance || j.Slow) { previewNote = glance ? T("正在读取这一帧", "Reading this frame") : T("正在编码这一段", "Encoding this part"); Redraw(); }
+            Action<Process> started = delegate(Process p) { previewProcess = p; if (previewEncoding && previewAgain) Ffmpeg.Kill(p); };
             ThreadPool.QueueUserWorkItem(delegate
             {
-                Image image = null, before = null;
                 string error = "", folder = null;
-                int rate = 0;
-                double at = wanted;
-                bool stereo = j.Info.Resolve(s).Stereo;
+                bool stereo = j.Info.Resolve(s).Stereo, done = false;
                 try
                 {
                     folder = Ffmpeg.NewFolder();
                     string png = System.IO.Path.Combine(folder, "preview.png"), clip = System.IO.Path.Combine(folder, "clip.mkv"), text = null;
-                    SubtitleFile subtitle = s.Burn ? SubtitleFile.Find(j.Path, chosen) : null;
-                    if (subtitle != null)
+                    SubtitleFile subtitle = s.Burn || code != null ? SubtitleFile.Find(j.Path, chosen) : null;
+                    if (subtitle != null && s.Burn)
                     {
                         subtitle.Write(folder, s.Effects, s.TextSize, stereo);
                         text = SubtitleFile.ScriptName;
-                        if (!picked) at = subtitle.MomentNear(at, end); // show a line if there is one
+                        if (!picked && !known) at = subtitle.MomentNear(at, end); // show a line if there is one
                     }
-                    else if (code != null && code.UsesSubtitles) SubtitleFile.WriteEmpty(folder);
                     if (end > 0) at = Math.Max(0, Math.Min(at, end - 0.2));
-                    List<Try> tries = code != null ? new List<Try> { new Try { Settings = s } } : Command.Tries(j.Info, s);
-                    for (int i = 0; i < tries.Count && image == null && !Superseded(drag); i++)
+                    var commands = new List<List<string>>();
+                    if (code != null) { commands.Add(code.For(Command.Build(j.Info, s, text, null, false))); SubtitleFile.Provide(folder, commands[0], subtitle, s, stereo); }
+                    else foreach (Try t in Command.Tries(j.Info, s)) commands.Add(Command.Build(j.Info, t.Settings, text, null, t.Safe).Args());
+                    int exit;
+                    string log;
+
+                    if (glance)
                     {
-                        Code film = Command.Build(j.Info, tries[i].Settings, text, tries[i].Safe);
-                        List<string> args = code != null ? code.For(film) : film.Args();
-                        int exit;
-                        string log;
-                        if (drag) log = Ffmpeg.Capture(exe, Code.Glance(args, j.Path, png, at), folder, started, out exit);
-                        else
+                        Image quick = null;
+                        bool tried = false; // one try is always made, or a steady drag would never show anything
+                        for (int i = 0; i < commands.Count * 3 && quick == null && !(tried && previewAgain); i++)
                         {
-                            double from = Math.Max(0, at - 0.5), length = Math.Min(2, end > 0 ? Math.Max(0.5, end - from) : 2);
-                            log = Ffmpeg.Capture(exe, Code.Clip(args, j.Path, clip, from, length), folder, started, out exit);
+                            if (i % 3 == 0 && !large) continue;
+                            tried = true;
+                            bool precise = i % 3 < 2; // the last frames of a damaged film may only be reached the other way
+                            var watch = Stopwatch.StartNew();
+                            log = Ffmpeg.Capture(exe, Code.Glance(commands[i / 3], j.Path, png, at, frame, precise, i % 3 == 0), folder, started, out exit);
+                            quick = LoadImage(png);
+                            if (quick == null) { if (error == "") error = Ffmpeg.LastError(log); continue; }
+                            j.Slow = watch.ElapsedMilliseconds > 450;
+                            double real = Code.TimeOf(log, at, frame, precise);
+                            if (real >= 0) at = real;
+                        }
+                        if (quick != null)
+                        {
+                            error = ""; done = true;
+                            double time = at;
+                            File.Delete(png);
+                            Ui(delegate { Publish(j, asked, time, quick, null, 0, stereo, s, code); });
+                        }
+                    }
+
+                    if (encode && !previewAgain)
+                    {
+                        previewEncoding = true;
+                        Image image = null, before = null;
+                        int rate = 0;
+                        double inside, from = Code.ClipStart(at, frame, out inside), length = Math.Min(2, end > 0 ? Math.Max(0.5, end - from) : 2);
+                        for (int i = 0; i < commands.Count && image == null && !previewAgain; i++)
+                        {
+                            log = Ffmpeg.Capture(exe, Code.Clip(commands[i], j.Path, clip, from, length), folder, started, out exit);
                             if (exit == 0 && File.Exists(clip))
                             {
-                                rate = (int)(new FileInfo(clip).Length * 8 / 1000 / length);
-                                log = Ffmpeg.Capture(exe, Code.Still(clip, png, at - from), folder, started, out exit);
+                                rate = Math.Max(1, (int)(new FileInfo(clip).Length * 8 / 1000 / length));
+                                log = Ffmpeg.Capture(exe, Code.Still(clip, png, inside), folder, started, out exit);
                                 // The end of a film may be shorter than its file says.
                                 if (exit == 0 && !File.Exists(png)) log = Ffmpeg.Capture(exe, Code.Still(clip, png, 0), folder, started, out exit);
                             }
-                            if (compare && File.Exists(png) && !Superseded(drag))
-                            {
-                                string raw = System.IO.Path.Combine(folder, "raw.nut"), rawPng = System.IO.Path.Combine(folder, "raw.png");
-                                Ffmpeg.Capture(exe, Code.Uncompressed(args, j.Path, raw, from, at - from + 0.2), folder, started, out exit);
-                                if (File.Exists(raw)) Ffmpeg.Capture(exe, Code.Still(raw, rawPng, at - from), folder, started, out exit);
-                                before = LoadImage(rawPng);
-                            }
+                            image = LoadImage(png);
+                            if (image == null) { if (error == "") error = Ffmpeg.LastError(log); continue; }
+                            if (!compare || previewAgain) continue;
+                            string raw = System.IO.Path.Combine(folder, "raw.mkv"), rawPng = System.IO.Path.Combine(folder, "raw.png");
+                            Ffmpeg.Capture(exe, Code.Uncompressed(commands[i], j.Path, raw, from, inside + 0.2), folder, started, out exit);
+                            if (File.Exists(raw)) Ffmpeg.Capture(exe, Code.Still(raw, rawPng, inside), folder, started, out exit);
+                            before = LoadImage(rawPng);
                         }
-                        image = LoadImage(png);
-                        if (image == null && error == "") error = Ffmpeg.LastError(log);
+                        if (image != null) { error = ""; done = true; double time = at; Ui(delegate { Publish(j, asked, time, image, before, rate, stereo, s, code); }); }
+                        else done = false;
                     }
                 }
-                catch (Exception e) { error = e.Message; }
+                catch (Exception e) { error = e.Message; done = false; }
                 if (folder != null) Ffmpeg.RemoveFolder(folder);
                 Ui(delegate
                 {
                     previewBusy = previewEncoding = false; previewProcess = null;
                     bool again = previewAgain;
                     previewAgain = false;
-                    if (Selected() == j && (image != null || !again))
-                    {
-                        previewSqueezed = stereo && (code == null ? s.Squeezed : code.Text.Contains("setsar=2"));
-                        previewStereo = code == null || image == null ? stereo : previewSqueezed || image.Width > image.Height * 2; // an edited command may make something else
-                        if (!picked && j.At < 0 && !scrubber.Dragging) scrubber.Time = at;
-                        SetPreview(image, before, drag ? 0 : Math.Max(1, rate), image == null ? error : "");
-                    }
-                    else if (image != null) image.Dispose();
-                    if (again) RenderPreview();
+                    if (again) { RenderPreview(previewWanted); return; }
+                    if (!done && Selected() == j) { shownJob = null; SetPreview(null, null, 0, error); }
                 });
             });
         }
 
-        bool Superseded(bool drag) { return !drag && previewAgain; } // a glance is always finished, an encode is not
+        void Publish(Job j, double asked, double time, Image image, Image before, int rate, bool stereo, Settings s, CustomCode code)
+        {
+            if (Selected() != j) { image.Dispose(); if (before != null) before.Dispose(); return; }
+            previewSqueezed = stereo && (code == null ? s.Squeezed : code.Text.Contains("setsar=2"));
+            previewStereo = code == null ? stereo : previewSqueezed || image.Width > image.Height * 2; // an edited command may make something else
+            shownJob = j; shownFor = asked; shownAt = time;
+            // The slider settles on the frame that is shown, unless it has moved on.
+            if (!scrubber.Dragging && StartOf(j) == asked)
+            {
+                if (j.At >= 0) { j.At = time; shownFor = time; }
+                scrubber.Time = time;
+            }
+            SetPreview(image, before, rate, "");
+        }
 
         static Image LoadImage(string file)
         {
@@ -1241,7 +1344,7 @@ namespace Topos
         {
             if (previewNote != "") return previewNote;
             if (preview == null) return "";
-            if (previewKbps == 0) return T("拖动中，松开后显示编码后的画面", "Moving, let go to see the encoded picture");
+            if (previewKbps == 0) return scrubber.Dragging ? T("编码前，松开后编码这一帧", "Not encoded yet, let go to encode this frame") : T("编码前，正在编码这一帧", "Not encoded yet, encoding this frame");
             return T("编码后的真实画面 · 这一段约 ", "Real encoder output · about ") + (previewKbps / 1000.0).ToString("0.0") + T(" Mbps", " Mbps here");
         }
 
@@ -1275,7 +1378,6 @@ namespace Topos
             g.InterpolationMode = InterpolationMode.HighQualityBicubic;
             g.PixelOffsetMode = PixelOffsetMode.Half;
             g.DrawImage(picture, box.X + (box.Width - wide) / 2, box.Y, wide, box.Height);
-            if (previewStereo) using (var p = new Pen(Back, Px(2))) g.DrawLine(p, box.X + box.Width / 2, box.Y, box.X + box.Width / 2, box.Bottom);
         }
 
         // A large window to judge the quality. Follows the slider and the settings while it is open.
@@ -1312,7 +1414,7 @@ namespace Topos
             int w = list.Width, n = list.Items.Count;
             if (w < 50) return;
             if ((n + 2) * (list.SmallImageList.ImageSize.Height + 1) + Px(4) > list.Height) w -= SystemInformation.VerticalScrollBarWidth;
-            int source = Math.Min(Px(270), w * 2 / 5), burned = Px(58), status = Math.Min(Px(170), w / 4);
+            int source = Math.Min(Px(270), w * 2 / 5), burned = Px(76), status = Math.Min(Px(170), w / 4);
             int[] widths = { w - source - burned - status, source, burned, status };
             list.Columns[3].Width = widths[3] - 1; // a change makes Windows work out the scroll bars again
             for (int i = 0; i < 4; i++) if (list.Columns[i].Width > widths[i]) list.Columns[i].Width = widths[i]; // shrink first: no scroll bar

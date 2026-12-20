@@ -38,6 +38,7 @@ typedef struct
 typedef struct
 {
 	uint32_t ref_count;	//Reference count for this object.
+	bool deleting;		//True once destroy has started; rejects new waiters/lockers.
 	Sync_type type;		//Type for this sync object.
 	union
 	{
@@ -101,6 +102,7 @@ uint32_t Util_sync_create(Sync_data* sync_object, Sync_type type)
 	//Init fields based on object type.
 	data = (Sync_internal_data*)sync_object->internal_object;
 	data->ref_count = 0;
+	data->deleting = false;
 	data->type = type;
 
 	if(data->type == SYNC_TYPE_NON_RECURSIVE_MUTEX)
@@ -154,6 +156,8 @@ uint32_t Util_sync_lock(Sync_data* lock_object, uint64_t wait_us)
 		goto object_not_inited;
 
 	data = (Sync_internal_data*)lock_object->internal_object;
+	if(data->deleting)
+		goto object_not_inited;
 	if(data->ref_count == UINT32_MAX)
 	{
 		//Too many ref counts.
@@ -381,6 +385,8 @@ uint32_t Util_sync_cond_wait(Sync_data* cond_object, Sync_data* lock_object, uin
 
 	cond_data = (Sync_internal_data*)cond_object->internal_object;
 	lock_data = (Sync_internal_data*)lock_object->internal_object;
+	if(cond_data->deleting || lock_data->deleting)
+		goto object_not_inited;
 
 	if(cond_data->ref_count == UINT32_MAX
 	|| lock_data->ref_count == UINT32_MAX)
@@ -465,6 +471,8 @@ uint32_t Util_sync_cond_wait(Sync_data* cond_object, Sync_data* lock_object, uin
 	return DEF_ERR_OUT_OF_MEMORY;
 
 	wrong_owner:
+	cond_data->ref_count--;
+	lock_data->ref_count--;
 	LightLock_Unlock(&util_sync_mutex);
 	//Log API may use sync API, so log it after unlocking mutex.
 	DEF_LOG_FORMAT("Wrong owner (current : 0x%08" PRIXPTR ") != (requested : 0x%08 " PRIXPTR ")!!!!!", (uintptr_t)owner, (uintptr_t)getThreadLocalStorage());
@@ -498,6 +506,8 @@ uint32_t Util_sync_cond_signal(Sync_data* cond_object, bool is_broadcast)
 		goto object_not_inited;
 
 	data = (Sync_internal_data*)cond_object->internal_object;
+	if(data->deleting)
+		goto object_not_inited;
 
 	if(data->type == SYNC_TYPE_CONDITION)
 	{
@@ -539,6 +549,9 @@ void Util_sync_destroy(Sync_data* sync_object)
 		goto object_not_inited;
 
 	data = (Sync_internal_data*)sync_object->internal_object;
+	if(data->deleting)
+		goto object_not_inited;
+	data->deleting = true;
 
 	//Wait for all references to be removed.
 	while(data->ref_count > 0)

@@ -44,6 +44,7 @@ static int util_fake_pthread_core_offset = 0;
 static int util_fake_pthread_enabled_core_list[4] = { 0, 1, -3, -3, };
 static int util_fake_pthread_enabled_cores = 2;
 static Sync_data util_fake_pthread_mutex = { 0, };
+static Sync_data util_fake_pthread_once_cond = { 0, };
 
 //Code.
 uint32_t Util_fake_pthread_init(void)
@@ -57,6 +58,14 @@ uint32_t Util_fake_pthread_init(void)
 	if(result != DEF_SUCCESS)
 	{
 		DEF_LOG_RESULT(Util_sync_create, false, result);
+		goto error_other;
+	}
+
+	result = Util_sync_create(&util_fake_pthread_once_cond, SYNC_TYPE_CONDITION);
+	if(result != DEF_SUCCESS)
+	{
+		DEF_LOG_RESULT(Util_sync_create, false, result);
+		Util_sync_destroy(&util_fake_pthread_mutex);
 		goto error_other;
 	}
 
@@ -76,6 +85,7 @@ void Util_fake_pthread_exit(void)
 		return;
 
 	util_fake_pthread_init = false;
+	Util_sync_destroy(&util_fake_pthread_once_cond);
 	Util_sync_destroy(&util_fake_pthread_mutex);
 }
 
@@ -207,8 +217,13 @@ int	__wrap_pthread_once(pthread_once_t* __once_control, void (*__init_routine)(v
 {
 	if(!util_fake_pthread_init)
 		return ENOSYS;
+	if(!__once_control || !__init_routine)
+		return EINVAL;
 
 	Util_sync_lock(&util_fake_pthread_mutex, UINT64_MAX);
+	while(__once_control->status == 1)
+		Util_sync_cond_wait(&util_fake_pthread_once_cond, &util_fake_pthread_mutex, UINT64_MAX);
+
 	if(__once_control->status != 0)
 	{
 		Util_sync_unlock(&util_fake_pthread_mutex);
@@ -220,8 +235,10 @@ int	__wrap_pthread_once(pthread_once_t* __once_control, void (*__init_routine)(v
 
 	__init_routine();
 
-	//Only 1 thread can reach here, so we don't need to lock mutex.
+	Util_sync_lock(&util_fake_pthread_mutex, UINT64_MAX);
 	__once_control->status = 2;
+	Util_sync_cond_signal(&util_fake_pthread_once_cond, true);
+	Util_sync_unlock(&util_fake_pthread_mutex);
 
 	return 0;
 }

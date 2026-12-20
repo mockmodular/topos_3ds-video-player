@@ -1,0 +1,47 @@
+日期：2026-12-21 03:22
+说明：Topos 0.12.4 流水线传送带模块化（VidConveyor + 可一键开关监测宏）与全链路“版本号（seek_gen）”并行 Seek 改造
+
+一、新增流水线传送带模块（保留真机零拷贝与底层内存池）
+1. include/vid_conveyor.h、source/media/vid_conveyor.c：
+   - 抽离统一的阶段传递接口：VidConveyor_send_video_packet、VidConveyor_send_audio_chunk（所有权转移防泄漏）、VidConveyor_send_video_drain、VidConveyor_send_convert_start、VidConveyor_notify / VidConveyor_notify_control、VidConveyor_drain_audio。
+   - 新增可编译期一键开关的流水线监测（Makefile 新增 VID_PIPELINE_DIAG ?= 0）：
+     * 默认 VID_PIPELINE_DIAG=0 时全部监测宏编译为空操作，零内存/零 CPU 开销，方便关闭或整体删除。
+     * 开启 VID_PIPELINE_DIAG=1 时通过 VidConveyor_diag_get() 读取原子统计（seek_waves_started/completed、coalesced、retries、各阶段过期丢弃数、队列峰值深度、最近一次屏障耗时 ms）。
+   - 不替换底层 decoder_mvd.c / decoder_video_soft.c 的真机零拷贝 Y2R 生命周期与线性内存保护逻辑。
+2. scripts/check_module_boundaries.py：
+   - 将 vid_conveyor.h 加入内部头文件保护名单，确保 UI 层无法直接或间接依赖传送带内部实现。
+
+二、全链路“版本号（seek_gen）”重写 Seek 流程与并行屏障
+1. include/vid_state.h：
+   - 为 Vid_video_packet_data 与 Vid_audio_decoded_data 增加 seek_gen 字段。
+   - 移除存在竞态隐患的布尔标志 vid_player.audio_flush_requested，统一由 seek_gen != Vid_seek_id() 判定过期。
+2. include/vid_conveyor.h、source/media/vid_conveyor.c、source/player/vid_decode.c：
+   - 新增 VidSeekBarrier（VID_SEEK_ACK_AUDIO | VID_SEEK_ACK_READER | VID_SEEK_ACK_VIDEO）：
+     * 原先 PREPARE_SEEKING 采用 音频 -> 读包 -> 视频解码 -> 转换 的 4 跳串行握手，改为一次推进 Vid_seek_id() 后向所有活跃阶段并行派发静默/清缓存屏障，并按位收集同代 ACK。
+     * Vid_decode_thread 在 PREPARE_SEEKING 期间直接阻塞等待 VID_NOTICES（最长 10ms），取消原 1ms 轮询睡眠，屏障完成后微秒级唤醒。
+   - 结合 include/vid_seek_internal.h 与 source/player/vid_seek_engine.c 新增的 VidSeekEngine_take_pending()：
+     * 若用户在 PREPARE_SEEKING 屏障期间再次拖动进度条，视频文件会在调用昂贵的 reopen_at_target() 之前直接合并采用最新目标，省掉一次无效重开文件。
+   - close_session() 提前推进 Vid_seek_id() 并取消未完成的 seek_barrier，使读包、视频解码、转换和音频扬声器等待立即退出。
+3. 全链路工作线程版本号过滤：
+   - source/media/vid_reader.c：读包请求与通知全部带 seek_gen 标签；循环内检测到版本号变化立刻中止旧读包并丢弃旧代请求，彻底消除旧代 EOF 污染新 Seek 的风险。
+   - source/media/vid_audio.c：播放等待扬声器空位与消费音频块均以 VidConveyor_is_gen_current(seek_gen) 判断；排空队列通过 VidConveyor_drain_audio() 保留 ABORT 并将连续 Seek 推进到最新版本号。
+   - source/media/vid_worker.c：
+     * 视频解码线程遇到过期 seek_gen 的数据包直接跳过解码并释放；保留原 MVD/SW 在 CLEAR_CACHE 时的完整刷空流程以确保 3DS 真机 MVD 硬件状态安全，并将同一 seek_gen 透传给转换线程。
+     * 转换线程在开始取帧和发布纹理前均校验 VidConveyor_is_gen_current(seek.generation)，旧代帧立刻停转、绝不发布到纹理环，所有回执均携带准确版本号。
+
+三、顺带修复队列指针隐患
+1. source/system/util/queue.c：
+   - 修复 Util_queue_get() 在出队条目 data == NULL 时未将 *data 清零的问题，避免调用方复用指针变量时读到上一次旧指针。
+
+四、测试、监测与构建验证
+1. 新增多线程并发压测脚本 scripts/check_conveyor_seek.py：
+   - 覆盖屏障 6 种乱序 ACK 排列、重复/过期 ACK 拒绝、音频队列连续 Seek 合并与 ABORT 保留。
+   - 真实多线程（pthread + queue.c + vid_conveyor.c + vid_audio.c + vid_reader.c + 视频模拟线程）连跑 200 次随机并发 Seek（交替音视频/纯音频/纯视频/满扬声器反压/周期性 EOF 注入/中途 Abort），分别在 VID_PIPELINE_DIAG=1 与 VID_PIPELINE_DIAG=0 两种配置下全部通过，0 死锁、0 旧 EOF 泄漏、0 audio_chunks_in_flight 泄漏。
+2. 同步更新 scripts/check_packet_refill.py（新增版本号过滤用例）与 scripts/check_timeline.py。
+3. 全部 19 个宿主验证脚本 100% 通过。
+4. devkitARM 3DS 构建（0 警告）：
+   - 正式版（VID_PIPELINE_DIAG=0）编出 topos-latest.3dsx 与 topos-latest.cia，check_cia_banner 通过。
+   - 临时探针版（VID_PIPELINE_DIAG=1）0 警告编译并在 Azahar 模拟器跑完 55 步全流程自动测试：
+     * 结果：PASS 43 checkpoints, 558 samples, shutdown
+     * 模拟器实测监测数据：seek_started=15, seek_done=15, stale_convert=32, video_sent=1872, audio_sent=2967, frames_pub=970, maxQ_v=1, maxQ_a=200, maxQ_n=2, last_barrier_ms=1
+   - 测试结束后已还原模拟器 sdmc 目录并彻底删除临时探针与构建目录。

@@ -15,6 +15,9 @@ namespace Topos
         public double X = double.NaN, Y = double.NaN; // ASS: where the line sits, as a share of the screen
     }
 
+    // What the command has to know about an external file that becomes a track.
+    public sealed class Soft { public string Name, Language; }
+
     public sealed class SubtitleFile
     {
         public string Path, Raw;
@@ -237,9 +240,81 @@ namespace Topos
         }
 
         public const string ScriptName = "subtitle.ass";
+        // The external file on its way into the video as a track that can be switched on and off.
+        public const string SoftSrt = "external.srt", SoftAss = "external.ass";
+        public Soft Soft { get { return new Soft { Name = Ass ? SoftAss : SoftSrt, Language = Language() }; } }
+        public void WriteSoft(string folder) { WriteClean(System.IO.Path.Combine(folder, Ass ? SoftAss : SoftSrt)); }
 
-        // For commands that name the script while a film has no subtitles.
-        public static void WriteEmpty(string folder) { new SubtitleFile().Write(folder, false, 16, false); }
+        // An edited command may name the script or the track whatever the settings say. A film without subtitles gets
+        // an empty script, and a track with one empty line, because ffmpeg rejects a file without any.
+        public static void Provide(string folder, List<string> args, SubtitleFile file, Settings s, bool stereo)
+        {
+            if (!File.Exists(System.IO.Path.Combine(folder, ScriptName)) && args.Exists(delegate(string x) { return x.IndexOf(ScriptName, StringComparison.OrdinalIgnoreCase) >= 0; }))
+                (file ?? new SubtitleFile()).Write(folder, file != null && s.Effects, s.TextSize, stereo);
+            foreach (string name in new[] { SoftSrt, SoftAss })
+            {
+                if (!args.Contains(name) || File.Exists(System.IO.Path.Combine(folder, name))) continue;
+                if (file != null && file.Ass == (name == SoftAss)) { file.WriteSoft(folder); continue; }
+                new SubtitleFile { Ass = name == SoftAss, Raw = "[Script Info]\nScriptType: v4.00+\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:00.00,0:00:00.01,Default,,0,0,0,, \n",
+                    Cues = new List<Cue> { new Cue { Start = 0, End = 0.01, Text = " " } } }.WriteSoft(folder);
+            }
+        }
+
+        // The player takes a file with exactly the video's name: srt, then ass, then ssa.
+        public static bool Beside(string stem) { return Array.Exists(Types, delegate(string t) { return File.Exists(stem + t); }); }
+        public void WriteBeside(string video) { WriteClean(System.IO.Path.ChangeExtension(video, Ass ? ".ass" : ".srt")); }
+
+        // The same text in UTF-8. The player does not know Big5 or Shift-JIS, and ffmpeg is strict about blank lines and numbers in an srt.
+        void WriteClean(string target)
+        {
+            string text = Raw.TrimStart('\uFEFF');
+            if (!Ass)
+            {
+                var b = new StringBuilder();
+                int n = 0;
+                foreach (Cue c in Cues)
+                    b.Append(++n).Append('\n').Append(SrtStamp(c.Start)).Append(" --> ").Append(SrtStamp(c.End)).Append('\n')
+                        .Append(Regex.Replace(c.Text, @"\n\s*\n+", "\n")).Append("\n\n");
+                text = b.ToString();
+            }
+            using (var w = new StreamWriter(new FileStream(target, FileMode.CreateNew, FileAccess.Write), new UTF8Encoding(false))) w.Write(text.Replace("\n", "\r\n"));
+        }
+
+        static string SrtStamp(double t)
+        {
+            long ms = (long)Math.Round(t * 1000);
+            return string.Format(CultureInfo.InvariantCulture, "{0:00}:{1:00}:{2:00},{3:000}", ms / 3600000, ms / 60000 % 60, ms / 1000 % 60, ms % 1000);
+        }
+
+        // The three-letter code Matroska uses, or null. The player remembers the language that was last chosen, so a track without one may be passed over.
+        string Language()
+        {
+            string name = System.IO.Path.GetFileNameWithoutExtension(Path);
+            var all = new StringBuilder();
+            foreach (Cue c in Cues) all.Append(Plain(c.Text)).Append('\n');
+            string text = all.ToString();
+            int kana = 0, hangul = 0, han = 0, cyrillic = 0, latin = 0;
+            foreach (char ch in text)
+            {
+                if (ch >= 0x3040 && ch <= 0x30FF) kana++;
+                else if (ch >= 0xAC00 && ch <= 0xD7A3) hangul++;
+                else if (ch >= 0x4E00 && ch <= 0x9FFF) han++;
+                else if (ch >= 0x400 && ch <= 0x4FF) cyrillic++;
+                else if (ch >= 'A' && ch <= 'Z' || ch >= 'a' && ch <= 'z' || ch >= 0xC0 && ch <= 0x24F) latin++;
+            }
+            if (han > 0 && Regex.IsMatch(name, @"(?:^|[._\- \[(&])(?:sc|chs|tc|cht|zh|zho|chi|chinese)(?:$|[._\- \])&])|[简繁中]", RegexOptions.IgnoreCase)) return "chi"; // also Chinese with Japanese
+            if (hangul > han && hangul > kana && hangul * 10 > latin) return "kor";
+            if (kana > han / 4 && kana * 10 > latin) return "jpn";
+            if (han * 20 > latin) return han > 0 ? "chi" : null;
+            if (cyrillic > latin) return "rus";
+            Match mark = Regex.Match(name, @"[._\- \[(](en|eng|english|fr|fre|fra|de|ger|deu|es|spa|it|ita|pt|por)(?:[\])]|[._\-](?:us|gb|br|sdh|forced|default|full))*$", RegexOptions.IgnoreCase);
+            if (mark.Success)
+                switch (mark.Groups[1].Value.ToLowerInvariant().Substring(0, 2))
+                {
+                    case "en": return "eng"; case "fr": return "fre"; case "de": case "ge": return "ger"; case "es": case "sp": return "spa"; case "it": return "ita"; default: return "por";
+                }
+            return Regex.Matches(text, @"\b(?:the|you|and|what|is)\b", RegexOptions.IgnoreCase).Count * 60 > latin ? "eng" : null;
+        }
 
         // Writes the script ffmpeg will draw. ASS keeps its own look when effects are wanted.
         // SRT has no look of its own, so it always gets the standard one, with its italics and colours if wanted.

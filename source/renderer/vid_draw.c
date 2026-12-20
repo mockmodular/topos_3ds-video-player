@@ -7,7 +7,6 @@
 #include "vid_texture.h"
 #include "vid_screen.h"
 #include "vid_sync.h"
-#include "vid_worker.h"
 #include "vid_draw.h"
 #include "vid_seek_internal.h"
 
@@ -29,6 +28,16 @@
 #include "vid_watch.h"
 
 #include "vid_layout.h"
+
+// Only the UI thread advances frame deadlines. A publication on open/reset
+// invalidates the old deadlines without writing into a draw in progress.
+static double next_frame_update_time[EYE_MAX];
+static uint32_t schedule_revision;
+
+void Vid_draw_reset_schedule(void)
+{
+	schedule_revision = 0;
+}
 
 void Vid_main(bool slider_on)
 {
@@ -53,6 +62,13 @@ void Vid_main(bool slider_on)
 	// Validate this snapshot again after waiting for the previous GPU draw.
 	uint32_t session_id = Vid_session_id();
 	uint32_t generation = Vid_frame_generation();
+	const VidPresentation display = Vid_presentation();
+	if(schedule_revision != display.revision)
+	{
+		schedule_revision = display.revision;
+		for(unsigned eye = 0; eye < EYE_MAX; ++eye)
+			next_frame_update_time[eye] = current_ts;
+	}
 	//Assign previous frame index first.
 	for(uint32_t i = 0; i < EYE_MAX; i++)
 	{
@@ -61,14 +77,14 @@ void Vid_main(bool slider_on)
 		image_index[i] = draw ? (uint8_t)(draw - 1) : (VIDEO_BUFFERS - 1);
 	}
 
-	if(Player_phase() == PLAYER_STATE_PLAYING && vid_player.num_of_video_tracks > 0)
+	if(Player_phase() == PLAYER_STATE_PLAYING && display.tracks > 0)
 	{
 		bool is_at_least_1_buffer_full = false;
 		bool is_at_least_1_buffer_empty = false;
 		uint8_t buffer_health[EYE_MAX] = { 0, };
 
 		//Check for buffer health.
-		for(uint8_t i = 0; i < vid_player.num_of_video_tracks; i++)
+		for(uint8_t i = 0; i < EYE_MAX && i < display.tracks; i++)
 		{
 			buffer_health[i] = Vid_texture_depth(i);
 
@@ -78,9 +94,9 @@ void Vid_main(bool slider_on)
 				is_at_least_1_buffer_empty = (buffer_health[i] == 0);
 		}
 
-		for(uint8_t i = 0; i < vid_player.num_of_video_tracks; i++)
+		for(uint8_t i = 0; i < EYE_MAX && i < display.tracks; i++)
 		{
-			if(vid_player.next_frame_update_time[i] <= current_ts)
+			if(next_frame_update_time[i] <= current_ts)
 			{
 				if(buffer_health[i] > 0)//We have buffer on current track.
 				{
@@ -96,7 +112,7 @@ void Vid_main(bool slider_on)
 							released_draw_index[i] = 0;
 
 						/* Mirror draw index for right eye: SBS 3D, or mono 2D single track. */
-						if((vid_player.is_sbs_3d || vid_player.num_of_video_tracks == 1) && i == EYE_LEFT)
+						if((display.sbs || display.tracks == 1) && i == EYE_LEFT)
 						{
 							image_index[EYE_RIGHT] = image_index[EYE_LEFT];
 							released_draw_index[EYE_RIGHT] = released_draw_index[EYE_LEFT];
@@ -104,17 +120,17 @@ void Vid_main(bool slider_on)
 
 						Draw_set_refresh_needed(true);
 
-						vid_player.next_frame_update_time[i] = Vid_schedule_frame(i, (double)current_ts,
-							vid_player.next_frame_update_time[i], vid_player.video_frametime[i]);
+						next_frame_update_time[i] = Vid_schedule_frame(i, (double)current_ts,
+							next_frame_update_time[i], display.frame_ms[i]);
 
-						if((vid_player.is_sbs_3d || vid_player.num_of_video_tracks == 1) && i == EYE_LEFT)
-							vid_player.next_frame_update_time[EYE_RIGHT] = vid_player.next_frame_update_time[EYE_LEFT];
+						if((display.sbs || display.tracks == 1) && i == EYE_LEFT)
+							next_frame_update_time[EYE_RIGHT] = next_frame_update_time[EYE_LEFT];
 					}
 					else
 					{
 						//We don't have all buffers, and we can still wait.
 						for(uint32_t k = 0; k < EYE_MAX; k++)
-							vid_player.next_frame_update_time[k] = (current_ts + vid_player.video_frametime[k]);
+							next_frame_update_time[k] = (current_ts + display.frame_ms[k]);
 					}
 				}
 				else
@@ -128,16 +144,16 @@ void Vid_main(bool slider_on)
 	{
 		for(uint32_t i = 0; i < EYE_MAX; i++)
 		{
-			if(i < vid_player.num_of_video_tracks && Player_phase() != PLAYER_STATE_IDLE && Player_phase() != PLAYER_STATE_PREPARE_PLAYING)
-				vid_player.next_frame_update_time[i] = (current_ts + Vid_get_first_flip_delay(i, vid_player.video_frametime[i]));
+			if(i < display.tracks && Player_phase() != PLAYER_STATE_IDLE && Player_phase() != PLAYER_STATE_PREPARE_PLAYING)
+				next_frame_update_time[i] = (current_ts + Vid_get_first_flip_delay(i, display.frame_ms[i]));
 			else
-				vid_player.next_frame_update_time[i] = (current_ts + vid_player.video_frametime[i]);
+				next_frame_update_time[i] = (current_ts + display.frame_ms[i]);
 		}
 
 		/* Seek while paused: show the frame at the new position once and stay paused. It was going to
 		 * be the first frame after resuming; now the one after it is. */
 		if(Player_phase() == PLAYER_STATE_PAUSE && Vid_preview_pending()
-		&& vid_player.num_of_video_tracks == 1 && Vid_texture_depth(EYE_LEFT) > 0)
+		&& display.tracks == 1 && Vid_texture_depth(EYE_LEFT) > 0)
 		{
 			for(uint32_t i = 0; i < EYE_MAX; i++)//One track: both eyes use the same slot.
 			{
@@ -145,12 +161,12 @@ void Vid_main(bool slider_on)
 				released_draw_index[i] = ((image_index[i] + 1) < VIDEO_BUFFERS) ? (image_index[i] + 1) : 0;
 			}
 			//The delay computed above was for the frame shown just now.
-			vid_player.next_frame_update_time[EYE_LEFT] = (current_ts + vid_player.video_frametime[EYE_LEFT]);
+			next_frame_update_time[EYE_LEFT] = (current_ts + display.frame_ms[EYE_LEFT]);
 			Draw_set_refresh_needed(true);
 		}
 
-		if(vid_player.num_of_video_tracks == 1)
-			vid_player.next_frame_update_time[EYE_RIGHT] = vid_player.next_frame_update_time[EYE_LEFT];
+		if(display.tracks == 1)
+			next_frame_update_time[EYE_RIGHT] = next_frame_update_time[EYE_LEFT];
 	}
 
 	//+--------------------------------------------------------------------------------+
@@ -182,8 +198,6 @@ void Vid_main(bool slider_on)
 	// |     +-------------------------------+     |   |     +-------------------------------+     |   |     +-------------------------------+     |
 	// +-------------------------------------------+   +-------------------------------------------+   +-------------------------------------------+
 
-	Vid_update_buffer_progress();
-
 	if(Util_err_query_show_flag())
 		watch_handle_bit |= DEF_WATCH_HANDLE_BIT_ERR;
 
@@ -197,10 +211,10 @@ void Vid_main(bool slider_on)
 		last_stereo_active = stereo_active;
 		Draw_set_refresh_needed(false);
 		Draw_frame_ready();
-		const bool sarasa = __atomic_load_n(&Player_view()->settings.sarasa, __ATOMIC_ACQUIRE);
+		const bool sarasa = Player_view()->settings.sarasa;
 		const VidSubPrefs *subtitles = &Player_view()->settings.subtitles;
-		Font_begin_frame(sarasa, __atomic_load_n(&Player_view()->settings.font_choice, __ATOMIC_ACQUIRE),
-			!subtitles->enabled || !vid_player.num_of_video_tracks ? 0 : sarasa ? subtitles->sarasa_pixels : subtitles->pixels);
+		Font_begin_frame(sarasa, Player_view()->settings.font_choice,
+			!subtitles->enabled || !display.tracks ? 0 : sarasa ? subtitles->sarasa_pixels : subtitles->pixels);
 		const bool skin_on = Vid_skin_on();
 		/* FrameBegin waits for the previous GPU draw before its old slots
 		 * become writable. Publish both eyes before waking conversion. */
@@ -222,11 +236,11 @@ void Vid_main(bool slider_on)
 				double sar_width_ratio = 0;
 				double sar_height_ratio = 0;
 
-				if(i >= vid_player.num_of_video_tracks)
+				if(i >= display.tracks)
 					break;
 
-				sar_width_ratio = vid_player.video_info[i].sar_width;
-				sar_height_ratio = vid_player.video_info[i].sar_height;
+				sar_width_ratio = display.sar_w[i];
+				sar_height_ratio = display.sar_h[i];
 				if(sar_width_ratio <= 0.0)
 					sar_width_ratio = 1.0;
 				if(sar_height_ratio <= 0.0)
@@ -236,7 +250,7 @@ void Vid_main(bool slider_on)
 			}
 
 			// One track uses the same display geometry for both eyes.
-			if(vid_player.num_of_video_tracks == 1)
+			if(display.tracks == 1)
 			{
 				image_width[EYE_RIGHT] = image_width[EYE_LEFT];
 				image_height[EYE_RIGHT] = image_height[EYE_LEFT];
@@ -252,9 +266,9 @@ void Vid_main(bool slider_on)
 
 		if(config.is_top_lcd_on)
 		{
-			const bool stereo_video = vid_player.is_sbs_3d || vid_player.num_of_video_tracks > 1;
+			const bool stereo_video = display.sbs || display.tracks > 1;
 			const VideoViews views = Vid_display_views(stereo_video, stereo_active, &Player_view()->settings);
-			bool draw_subtitle = (!skin_on || Vid_skin_film_visible()) && Player_view()->settings.subtitles.enabled && vid_player.num_of_video_tracks &&
+			bool draw_subtitle = (!skin_on || Vid_skin_film_visible()) && Player_view()->settings.subtitles.enabled && display.tracks &&
 				(Player_phase() == PLAYER_STATE_PLAYING || Player_phase() == PLAYER_STATE_PAUSE ||
 				 Player_phase() == PLAYER_STATE_BUFFERING) && isfinite(Player_view()->media_current_pos) &&
 				Vid_panel_prepare_subtitle((int64_t)Player_view()->media_current_pos);
@@ -273,7 +287,7 @@ void Vid_main(bool slider_on)
 					const Vid_eye src = views.left;
 					Large_image *frame = Vid_texture_slot(image_index[src], src);
 					Vid_large_texture_draw(frame, layout[src].x, layout[src].y, image_width[src], image_height[src]);
-					if(skin_on) Vid_watch_sample(vid_player.num_of_video_tracks ? frame : NULL);
+					if(skin_on) Vid_watch_sample(display.tracks ? frame : NULL);
 					Vid_textures_unlock();
 				}
 

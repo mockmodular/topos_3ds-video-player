@@ -34,7 +34,7 @@ typedef struct { double position, duration; } VidTimeline;
 static int signals, pauses, resumes, posts, full;
 static uint64_t now=1000;
 #define osGetTime() now
-#define Util_queue_add(q,e,p,w,f) (full ? 1 : (++posts,0))
+#define VidConveyor_command(op,id) (full ? false : (++posts,true))
 """
 def implementation(name):
     return re.sub(r"^#include .*", "", (ROOT / ("source/player/vid_" + name + ".c")).read_text(encoding="utf8"), flags=re.M)

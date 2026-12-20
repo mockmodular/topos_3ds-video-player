@@ -29,18 +29,25 @@ static struct {
     unsigned seek_video_progress, sub_state, seek_retry_count, state;
     unsigned char video_drain_state;
 } vid_player;
-static struct { bool seek_audio_cut_pending; uint16_t seek_late_audio_chunks; } session;
+typedef struct { double target_ms, demux_ms; unsigned retries; } VidSeekPlan;
+#define Vid_media_info() (&vid_player)
+#define Vid_drain_state() vid_player.video_drain_state
+#define Vid_note_seek_progress() (++vid_player.seek_video_progress)
+#define Vid_seek_plan() session.plan
+typedef struct { VidSeekPlan plan; bool seek_audio_cut_pending; uint16_t seek_late_audio_chunks; } PlaybackSession;
+static PlaybackSession session;
 static double head;
 static unsigned queued_frames, drops, waits, missed, released;
-static void vid_raw_released(void){released++;}
-#define Util_decoder_video_peek_image_pos(p,i,s) (isfinite(head)?(*(p)=head,0):1)
+static void VidConveyor_raw_released(void){released++;}
+#define Util_decoder_video_peek_image_pos(p,i,s) ((void)(i),isfinite(head)?(*(p)=head,0):1)
 #define Util_decoder_mvd_peek_image_pos(p,s) Util_decoder_video_peek_image_pos(p,0,s)
 #define Util_decoder_mvd_get_available_raw_image_num(s) queued_frames
-#define Util_decoder_video_get_available_raw_image_num(i,s) queued_frames
+#define Util_decoder_video_get_available_raw_image_num(i,s) ((void)(i),queued_frames)
 #define Util_decoder_mvd_skip_image(p,s) ((void)(p),drops++)
-#define Util_decoder_video_skip_image(p,i,s) ((void)(p),drops++)
+#define Util_decoder_video_skip_image(p,i,s) ((void)(i),(void)(p),drops++)
 #define Vid_wait_converter(t) waits++
 #define Vid_queue_add_control(q,e,o) missed++
+#define VidConveyor_notify_control(g,e) ((void)(g), (void)(e), missed++)
 """
 CASES = r"""
 int main(void) {
@@ -73,7 +80,7 @@ int main(void) {
         Vid_convert_seek sk={0};
         vid_player.sub_state=hw;
         vid_player.state=PLAYER_STATE_SEEKING;
-        vid_player.seek_demux_target_ms=12000;
+        session.plan.target_ms=12000;
         vid_player.video_frametime[0]=40;
         vid_player.video_drain_state=0;
         drops=waits=released=0;
@@ -84,11 +91,11 @@ int main(void) {
         assert(!vid_convert_seek_filter(&sk,0,1) && drops==1);
         head=9960; queued_frames=1;
         assert(vid_convert_seek_filter(&sk,0,1) && sk.reached_unreported);
-        assert(drops==1 && released==1 && vid_player.seek_demux_target_ms==12000);
+        assert(drops==1 && released==1 && session.plan.target_ms==12000);
         session.seek_audio_cut_pending=true;
         double cut;
-        assert(!vid_decode_seek_filter_audio(11940,1152,48000,&cut));
-        assert(vid_decode_seek_filter_audio(11990,1152,48000,&cut) && cut==12000);
+        assert(!vid_decode_seek_filter_audio(&session,11940,1152,48000,&cut));
+        assert(vid_decode_seek_filter_audio(&session,11990,1152,48000,&cut) && cut==12000);
         // A frame that already covers the target need not wait for another.
         sk=(Vid_convert_seek){0}; head=11990; vid_player.video_drain_state=0;
         assert(vid_convert_seek_filter(&sk,0,1) && waits==1 && !missed);
@@ -102,12 +109,14 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--cc", default="gcc")
     args = parser.parse_args()
-    worker = "source/media/vid_worker.c"
+    worker = "source/media/vid_convert.c"
     content = (ROOT / worker).read_text(encoding="utf8")
     end = content.index("} Vid_convert_seek;") + len("} Vid_convert_seek;")
     code = SETUP + content[content.rindex("typedef struct", 0, end):end] + "\n"
+    for name in ("Vid_backend_peek", "Vid_backend_available", "Vid_backend_skip"):
+        code += function("source/media/vid_backend_config.c", name)
     code += function(worker, "vid_convert_seek_filter")
-    code += function("source/player/vid_decode.c", "vid_decode_seek_filter_audio") + CASES
+    code += function("source/player/vid_pump.c", "vid_decode_seek_filter_audio") + CASES
     with tempfile.TemporaryDirectory() as tmp:
         source = Path(tmp, "timeline.c")
         exe = Path(tmp, "timeline.exe")

@@ -1,4 +1,6 @@
+#include "vid_media.h"
 #include "vid_pipeline.h"
+#include "vid_conveyor.h"
 #include "video_player.h"
 #include "vid_sync.h"
 #include "vid_decode.h"
@@ -21,10 +23,10 @@ static void vid_audio_play_chunk(const Vid_audio_decoded_data *audio_data)
 {
 	uint32_t result = DEF_ERR_OTHER;
 	uint32_t skip_samples = 0;
-	uint8_t out_ch = (vid_player.audio_info[audio_data->packet_index].ch > 2
+	uint8_t out_ch = (Vid_media_info()->audio_info[audio_data->packet_index].ch > 2
 	                      ? 2
-	                      : vid_player.audio_info[audio_data->packet_index].ch); // 3DS only supports up to 2ch.
-	uint32_t sample_rate = vid_player.audio_info[audio_data->packet_index].sample_rate;
+	                      : Vid_media_info()->audio_info[audio_data->packet_index].ch); // 3DS only supports up to 2ch.
+	uint32_t sample_rate = Vid_media_info()->audio_info[audio_data->packet_index].sample_rate;
 	Converter_audio_parameters parameters = {
 	    0,
 	};
@@ -33,9 +35,9 @@ static void vid_audio_play_chunk(const Vid_audio_decoded_data *audio_data)
 		return;
 
 	parameters.source = audio_data->audio;
-	parameters.in_ch = vid_player.audio_info[audio_data->packet_index].ch;
+	parameters.in_ch = Vid_media_info()->audio_info[audio_data->packet_index].ch;
 	parameters.in_sample_rate = sample_rate;
-	parameters.in_sample_format = vid_player.audio_info[audio_data->packet_index].sample_format;
+	parameters.in_sample_format = Vid_media_info()->audio_info[audio_data->packet_index].sample_format;
 	parameters.in_samples = audio_data->audio_samples;
 	parameters.out_ch = out_ch;
 	parameters.out_sample_rate = sample_rate;
@@ -60,7 +62,7 @@ static void vid_audio_play_chunk(const Vid_audio_decoded_data *audio_data)
 	{
 		/* Queue unscaled PCM, with the end PTS of the untrimmed chunk. */
 		double queued_end_pos = audio_data->pos + (double)parameters.out_samples * 1000.0 / sample_rate;
-		while(!__atomic_load_n(&vid_player.audio_flush_requested, __ATOMIC_ACQUIRE) && Vid_pipeline_running())
+		while(VidConveyor_is_gen_current(audio_data->seek_gen) && Vid_pipeline_running())
 		{
 			result = Vid_clock_enqueue((const uint8_t *)parameters.converted + (skip_samples * out_ch * 2),
 			                           ((parameters.out_samples - skip_samples) * out_ch * 2), queued_end_pos);
@@ -68,7 +70,7 @@ static void vid_audio_play_chunk(const Vid_audio_decoded_data *audio_data)
 				break;
 
 			/* Full (> 10 s of audio): wait for space as long as it takes, e.g. while paused.
-			 * A seek or abort sets audio_flush_requested. */
+			 * A seek or abort advances Vid_seek_id(), immediately breaking this loop. */
 			result = DEF_ERR_OTHER;
 			Util_sleep(5000);
 		}
@@ -85,27 +87,30 @@ void Vid_audio_decode_thread(void *arg)
 
 	while(Vid_pipeline_running())
 	{
-		Vid_command event = NONE_REQUEST;
+		uint32_t raw_event = NONE_REQUEST;
+		uint32_t msg_gen = 0, op = NONE_REQUEST;
 		void *message = NULL;
 
 		result =
-		    Util_queue_get(Vid_channel(VID_AUDIO), (uint32_t *)&event, &message, DEF_THREAD_ACTIVE_SLEEP_TIME);
+		    VidConveyor_receive(VID_AUDIO, &raw_event, &message, DEF_THREAD_ACTIVE_SLEEP_TIME);
 		if(result == DEF_SUCCESS)
 		{
-			switch(event)
+			VidConveyor_unpack(raw_event, &msg_gen, &op);
+			switch((Vid_command)op)
 			{
 				case AUDIO_DECODE_THREAD_DECODE_REQUEST:
 				{
 					Vid_audio_decoded_data *audio_data = (Vid_audio_decoded_data *)message;
 					if(audio_data)
 					{
-						if(!__atomic_load_n(&vid_player.audio_flush_requested, __ATOMIC_ACQUIRE))
+						if(VidConveyor_is_gen_current(audio_data->seek_gen))
 							vid_audio_play_chunk(audio_data);
+						else
+							VidConveyor_diag_inc_stale_audio();
 
-						free(audio_data->audio);
-						free(audio_data);
+						VidConveyor_discard_audio(&audio_data);
 						// Now it is in the speaker queue (or dropped).
-						__atomic_sub_fetch(&vid_player.audio_chunks_in_flight, 1, __ATOMIC_SEQ_CST);
+						Vid_audio_finished();
 					}
 					break;
 				}
@@ -113,48 +118,21 @@ void Vid_audio_decode_thread(void *arg)
 				case AUDIO_DECODE_THREAD_ABORT_REQUEST:
 				{
 					/* Drain stale decode requests and free their data.
-					 * An ABORT that arrives while a SEEK is being handled must not be thrown
-					 * away with the audio data: the decode thread waits for its reply. */
-					while(true)
-					{
-						Vid_command queued_event = NONE_REQUEST;
-						void *queued_msg = NULL;
+					 * Preserve any queued ABORT and advance latest_seek_gen if a newer SEEK arrived. */
+					bool saw_abort = ((Vid_command)op == AUDIO_DECODE_THREAD_ABORT_REQUEST);
+					uint32_t latest_seek_gen = ((Vid_command)op == AUDIO_DECODE_THREAD_SEEK_REQUEST) ? msg_gen : 0u;
 
-						if(Util_queue_get(Vid_channel(VID_AUDIO), (uint32_t *)&queued_event, &queued_msg, 0) !=
-						   DEF_SUCCESS)
-							break;
-
-						if(queued_event == AUDIO_DECODE_THREAD_ABORT_REQUEST)
-							event = AUDIO_DECODE_THREAD_ABORT_REQUEST;
-
-						if(queued_event == AUDIO_DECODE_THREAD_DECODE_REQUEST)
-						{
-							Vid_audio_decoded_data *d = (Vid_audio_decoded_data *)queued_msg;
-							if(d)
-							{
-								free(d->audio);
-								free(d);
-								__atomic_sub_fetch(&vid_player.audio_chunks_in_flight, 1, __ATOMIC_SEQ_CST);
-							}
-						}
-						else
-							free(queued_msg);
-					}
+					VidConveyor_drain_audio(&saw_abort, &latest_seek_gen);
 
 					/* Empty the speaker here, in the only thread that fills it: a chunk this thread was
 					 * working on when the seek began can't be added after the speaker was emptied. */
 					Util_speaker_clear_buffer(DEF_VID_SPEAKER_SESSION_ID);
-					__atomic_store_n(&vid_player.audio_flush_requested, false, __ATOMIC_RELEASE);
 
 					// decode_thread waits for the reply in both cases.
-					if(event == AUDIO_DECODE_THREAD_SEEK_REQUEST)
-						Vid_queue_add_control(Vid_channel(VID_NOTICES),
-						                      AUDIO_DECODE_THREAD_FINISHED_SEEKING_NOTIFICATION,
-						                      QUEUE_OPTION_NONE);
+					if(saw_abort)
+						VidConveyor_notify_control(0u, AUDIO_DECODE_THREAD_FINISHED_ABORTING_NOTIFICATION);
 					else
-						Vid_queue_add_control(Vid_channel(VID_NOTICES),
-						                      AUDIO_DECODE_THREAD_FINISHED_ABORTING_NOTIFICATION,
-						                      QUEUE_OPTION_NONE);
+						VidConveyor_notify_control(latest_seek_gen, AUDIO_DECODE_THREAD_FINISHED_SEEKING_NOTIFICATION);
 					break;
 				}
 				default:

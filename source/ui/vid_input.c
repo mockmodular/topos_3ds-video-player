@@ -27,6 +27,33 @@
 
 static bool waiting_home, resume_home;
 
+void Vid_home_suspend(bool wake_bottom)
+{
+	if(waiting_home)
+		return;
+
+	waiting_home = true;
+	resume_home = Player_home_pause();
+
+	if(wake_bottom && Vid_player_top_should_fill_black())
+	{
+		//亮底以便从 HOME 返回时背光/UI 一致（唯一开关 → true）
+		Vid_exit_full_screen();
+	}
+
+	Player_capture();
+	Vid_watch_tick();//Saves the position.
+}
+
+void Vid_home_resume(void)
+{
+	if(resume_home)
+		Player_home_resume();
+
+	waiting_home = false;
+	resume_home = false;
+}
+
 static void vid_fill_router_state(VidHidRouterState *out)
 {
 	out->player_bottom_off = Vid_player_top_should_fill_black();
@@ -266,32 +293,11 @@ void Vid_hid(const Hid_info* key)
 
 	if(aptShouldJumpToHome())
 	{
-		if(waiting_home)
-			return;//Nothing to do.
-
-		waiting_home = true;
-
-		resume_home = Player_home_pause();
-
-		if(Vid_player_top_should_fill_black())
-		{
-			//亮底以便从 HOME 返回时背光/UI 一致（唯一开关 → true）
-
-			Vid_exit_full_screen();
-		}
-
-		Player_capture();
-		Vid_watch_tick();//Saves the position.
+		Vid_home_suspend(true);
 		return;
 	}
 	else
-	{
-		if(resume_home)
-			Player_home_resume();
-
-		waiting_home = false;
-		resume_home = false;
-	}
+		Vid_home_resume();
 
 	if(Util_err_query_show_flag())
 		Util_err_main(key);

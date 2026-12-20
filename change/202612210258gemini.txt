@@ -1,0 +1,44 @@
+日期：2026-12-21 02:58
+说明：Topos 0.12.4 模块化与解耦改造（queue 独立锁与唤醒封装、硬件加速后端插槽表、UI 按键与渲染合到同一条主线程）
+
+一、队列模块化（per-queue 独立 LightLock + 唤醒接口封装）
+1. include/system/util/queue_types.h、include/system/util/queue.h、source/system/util/queue.c：
+   - 保留原有数组结构与 LightEvent ONESHOT 唤醒语义，不改变既有排队/等待机制。
+   - 去掉全局 util_queue_mutex 以及对 system/util/sync.h 的耦合，给每个 Queue_data 独立配置一把 libctru 原生 LightLock，消除 5 条控制/解码通道之间的跨核锁竞争。
+   - 新增公开接口 Util_queue_wake(Queue_data*) 与 Util_queue_wait_wake(Queue_data*, int64_t wait_us)：
+     * Util_queue_wake 在队列自身的 LightLock 内执行 LightEvent_Signal，避免与 Util_queue_get 内的 LightEvent_Clear 并发冲突。
+     * Util_queue_wait_wake 正确维护 reference_count，防止队列销毁时出现悬空等待。
+   - Util_queue_delete 增加对未创建/全零 Queue_data 的空指针保护。
+2. source/media/vid_worker.c：
+   - 移除对 Queue_data 私有字段 receive_wait_event 的直接访问，全部改为调用 Util_queue_wake / Util_queue_wait_wake。
+3. scripts/check_module_boundaries.py、scripts/check_playback_flow.py：
+   - 模块边界检查新增规则，禁止 vid_*.c 直接访问 receive_wait_event / send_wait_event。
+   - 同步更新 host 流程测试中的队列唤醒桩函数。
+
+二、硬件加速路径改造成可插拔“后端插槽表”（VidFrameBackend）
+1. source/media/vid_worker.c：
+   - 定义统一的帧处理上下文 VidFrameJob 与后端插槽表 VidFrameBackend（包含 name、acquire、convert、upload 三个钩子）。
+   - 将原本嵌套在 Vid_convert_thread() 里的多层 if/else 分支拆分为 10 个独立后端描述符（mvd-2d、mvd-sbs、y2r-direct-2d、y2r-direct-sbs、y2r-buf-2d、y2r-buf-sbs、av1-2d、av1-sbs、sw-2d、sw-sbs）与纯函数选择器 vid_select_frame_backend()。
+   - Vid_convert_thread() 改为统一按 backend->acquire -> backend->convert -> backend->upload 三步调度，新增或修改某种加速后端只需增改对应插槽，不再牵动整条转换主循环。
+   - 保留既有 MVD >1024 多瓦片回退、Y2R 直写失败回退缓冲以及 SBS 像素边界保护。
+
+三、UI 按键采集、响应与渲染统一到同一条主线程
+1. include/system/util/hid.h、source/system/util/hid.c：
+   - 移除后台扫描线程 Util_hid_scan_hid_thread（释放一个 Core-0 实时线程与 64KB 线程栈）。
+   - 新增同步轮询函数 Util_hid_poll()，由主线程每帧调用一次，与 60Hz VBlank 严格 1:1 对齐，同时兼容保留 Util_hid_add_callback / Util_hid_remove_callback 接口。
+2. include/video_player.h、source/ui/vid_input.c、source/system/menu.c：
+   - 新增 Vid_home_suspend(bool wake_bottom) 与 Vid_home_resume()，并在 menu.c 中通过 libctru aptHook（APTHOOK_ONSUSPEND / APTHOOK_ONSLEEP / APTHOOK_ONRESTORE / APTHOOK_ONWAKEUP）在主线程同步处理 HOME 键与合盖休眠时的暂停、存进度与恢复。
+   - Menu_main() 每帧开头先执行 Menu_poll_input()（调用 Util_hid_poll -> Util_hid_query_key_state -> Vid_hid），再同步 3D 滑块/屏幕模式并执行 Vid_main()，按键响应与界面绘制在同一条主线程内顺序完成，零 UI 跨线程竞争。
+3. source/ui/vid_cmd.c：
+   - 命令队列现已严格仅在主线程访问，移除不再需要的 Sync_data 互斥锁及 sync.h 依赖。
+
+四、测试与构建验证
+1. scripts/check_safety_fixes.py：
+   - 新增 VidFrameBackend 全部 10 条后端选择路径与上传边界测试。
+   - 新增 queue.c 每队列独立 LightLock、Util_queue_wake / Util_queue_wait_wake 及空队列安全删除测试。
+2. 全量宿主自动化测试（18 个脚本全部通过）：
+   - check_module_boundaries.py、check_session_switch.py、check_player_controls.py、check_display_policy.py、check_subtitle_depth.py、check_timeline.py、check_pipeline.py、check_playback_flow.py、check_packet_refill.py、check_subtitle_encoding.py、check_y2r_frame_ref.py、check_audio_track.py、check_settings_path.py、check_panel_font.py、test_bottom_lcd.py、check_safety_fixes.py、check_subtitles.py、check_demux_audio.py。
+3. devkitARM 3DS 构建（0 警告）：
+   - 重新编译生成 topos-latest.3dsx 与 topos-latest.cia，check_cia_banner 校验通过。
+4. Azahar 模拟器 55 步全流程实测（runtime_probe.py）：
+   - 通过：PASS 43 checkpoints, 558 samples, shutdown（测试结束后已还原模拟器 sdmc 目录并清理临时构建目录）。

@@ -12,7 +12,7 @@ function T($case, $source, $ext, $at, [string[]]$opt) {
   Copy-Item "$Src\$source" $film
   if ($ext -eq 'srt') { [IO.File]::WriteAllBytes("$Work\$case.srt", $gb.GetBytes($srt)) }
   if ($ext -eq 'ass') { [IO.File]::WriteAllText("$Work\$case.ass", $ass, [Text.Encoding]::Unicode) }
-  $r = & "$Work\CoreTest.exe" $ff $film "$Work\out" 0 speed=veryfast limit=9 @opt
+  $r = & "$Work\CoreTest.exe" $ff $film "$Work\out" 0 speed=veryfast limit=9 burn_external=1 @opt
   "$case  $opt`n   $($r[1])"
   & $ff -v error -y -ss $at -i ("$Work\out\" + [regex]::Match($r[1], 'OK (.*?\.mkv)').Groups[1].Value) -frames:v 1 -update 1 "$Work\$case.png"
 }
@@ -25,7 +25,7 @@ T '06 2d' 'h 2d.mkv' srt 2
 T '07 2d pad' 'j 2d scope with bars.mkv' srt 2 'fit=Pad'
 T '08 squeezed' 'a half.mkv' srt 2 'squeezed=1'
 T '09 tb large' 'f tb half.mkv' srt 2 'text_size=21'
-T '10 off' 'a half.mkv' srt 2 'burn=0'
+T '10 off' 'a half.mkv' srt 2 'burn_external=0'
 T '11 second try' 'a half.mkv' srt 2 'break=1'
 foreach ($d in -8, -1, 0, 1, 12) { T "depth $d" 't black HSBS.mkv' srt 2 'effects=0','kind=Stereo',"depth=$d" }
 T 'depth 3 swapped' 't black HSBS.mkv' srt 2 'effects=0','kind=Stereo','depth=3','swap=1'

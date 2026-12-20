@@ -47,7 +47,8 @@ namespace Topos
         public int AudioKbps = 128;
         public AudioTracks Tracks = AudioTracks.All;
         public bool KeepSubtitles = true;     // embedded text tracks
-        public bool Burn = true;              // external file with the film's name
+        public bool Embed;                    // the external file becomes a track. With neither this nor Burn it is copied next to the video
+        public bool Burn;                     // external file with the film's name
         public bool Effects = true;
         public int TextSize = 16;             // height of a character on the 240 line screen
         public int Depth = DefaultDepth;      // pixels each eye's text moves on the 400 pixel wide screen, + = towards the viewer
@@ -64,7 +65,7 @@ namespace Topos
         public static readonly int[] TextSizes = { 14, 16, 18, 21 };
         public static readonly string[] Tunes = { "", "film", "animation", "grain" };
         public static readonly int[] KeyValues = { 0, 5, 2, 1 };
-        public const int PresetCount = 4;
+        public const int PresetCount = 2;
 
         public bool Nvenc { get { return Codec == VideoCodec.H264 && Encoder == VideoEncoder.Nvidia; } }
 
@@ -78,8 +79,6 @@ namespace Topos
                 s.AudioMp2 = true;
                 s.AudioKbps = 96;
             }
-            if (index == 2) s.Fps = "20";
-            if (index == 3) { s.Squeezed = true; s.AudioMp2 = false; s.AudioKbps = 128; }
             return s;
         }
 
@@ -118,7 +117,7 @@ namespace Topos
             m["fps"] = Fps; m["codec"] = Codec.ToString(); m["crf"] = Crf.ToString(); m["speed"] = Speed;
             m["video_kbps"] = VideoKbps.ToString(); m["audio_mp2"] = AudioMp2 ? "1" : "0";
             m["audio_kbps"] = AudioKbps.ToString(); m["tracks"] = Tracks.ToString();
-            m["keep_subtitles"] = KeepSubtitles ? "1" : "0"; m["burn"] = Burn ? "1" : "0"; m["effects"] = Effects ? "1" : "0";
+            m["keep_subtitles"] = KeepSubtitles ? "1" : "0"; m["embed_external"] = Embed ? "1" : "0"; m["burn_external"] = Burn ? "1" : "0"; m["effects"] = Effects ? "1" : "0";
             m["text_size"] = TextSize.ToString(); m["depth"] = Depth.ToString();
             m["encoder"] = Encoder.ToString(); m["cq"] = Cq.ToString(); m["nv_preset"] = NvPreset.ToString(); m["nv_max_kbps"] = NvMaxKbps.ToString();
             m["nv_passes"] = NvPasses.ToString(); m["nv_spatial"] = NvSpatial ? "1" : "0"; m["nv_temporal"] = NvTemporal ? "1" : "0"; m["nv_aq"] = NvAq.ToString();
@@ -151,7 +150,7 @@ namespace Topos
             Read(m, "crf", ref s.Crf, 10, 30); Read(m, "video_kbps", ref s.VideoKbps, 500, 8000);
             Read(m, "audio_mp2", ref s.AudioMp2); Read(m, "audio_kbps", ref s.AudioKbps, 0, 1000);
             if (Array.IndexOf(AudioRates, s.AudioKbps) < 0) s.AudioKbps = 128;
-            Read(m, "keep_subtitles", ref s.KeepSubtitles); Read(m, "burn", ref s.Burn); Read(m, "effects", ref s.Effects);
+            Read(m, "keep_subtitles", ref s.KeepSubtitles); Read(m, "embed_external", ref s.Embed); Read(m, "burn_external", ref s.Burn); Read(m, "effects", ref s.Effects);
             Read(m, "text_size", ref s.TextSize, 0, 1000);
             if (Array.IndexOf(TextSizes, s.TextSize) < 0) s.TextSize = 16;
             Read(m, "depth", ref s.Depth, MinDepth, MaxDepth);
@@ -448,12 +447,13 @@ namespace Topos
     public sealed class Code
     {
         public const string In = "{input}", Out = "{output}";
-        public readonly List<string> Input = new List<string>(), Maps = new List<string>(), Output = new List<string>();
+        public readonly List<string> Input = new List<string>(), Extra = new List<string>(), Maps = new List<string>(), Output = new List<string>();
         public string Filter;
 
         public List<string> Args()
         {
             var a = new List<string>(Input);
+            a.AddRange(Extra);
             a.AddRange(new[] { "-filter_complex", Filter, "-map", "[V]" });
             a.AddRange(Maps); a.AddRange(Output);
             return a;
@@ -558,13 +558,44 @@ namespace Topos
             return r;
         }
 
-        // Nearest keyframe, quick enough to follow a dragged slider.
-        public static List<string> Glance(List<string> args, string input, string output, double at)
+        // One picture as it goes into the encoder. exact: the frame at that time, otherwise the keyframe before it, which is quicker to reach.
+        // The log says which frame it was, see TimeOf.
+        public static List<string> Glance(List<string> args, string input, string output, double at, double frame, bool exact, bool gpu)
         {
-            var a = new List<string> { "-hide_banner", "-nostdin", "-y", "-nostats", "-noaccurate_seek", "-ss", Num(at), "-copyts", "-start_at_zero", "-i", input };
-            a.AddRange(Picture(args));
+            double start = Math.Max(0, at - frame / 4); // time stamps are rounded in most files
+            var a = new List<string> { "-hide_banner", "-nostdin", "-y", "-nostats" };
+            if (gpu) a.AddRange(new[] { "-hwaccel", "auto" });
+            if (!exact) a.Add("-noaccurate_seek");
+            a.AddRange(new[] { "-ss", Num(exact ? Early(input, start) : start), "-copyts", "-start_at_zero", "-i", input });
+            List<string> p = Picture(args);
+            const string Report = "showinfo=checksum=0";
+            if (p.Count == 4) { p[1] += ";" + p[3] + Report + "[shown]"; p[3] = "[shown]"; }
+            else if (p.Count == 2) p[1] += "," + Report;
+            else p.AddRange(new[] { "-vf", Report });
+            a.AddRange(p);
+            if (exact) a.AddRange(new[] { "-ss", Num(start) });
             a.AddRange(new[] { "-frames:v", "1", "-update", "1", "-f", "image2", "-c:v", "png", output });
             return a;
+        }
+
+        // When the picture Glance made is shown in the film, or -1.
+        public static double TimeOf(string log, double at, double frame, bool exact)
+        {
+            foreach (Match m in Regex.Matches(log, @"\[Parsed_showinfo_\d+ @ [^\]]*\] n: *\d+ .*?pts_time:(-?[\d.]+)"))
+            {
+                double t = double.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture);
+                if (!exact || t >= Math.Max(0, at - frame / 4) - 0.0006) return Math.Max(0, t);
+            }
+            return -1;
+        }
+
+        // Where a clip has to start so that the frame shown at "at" is its frame number "index", whatever the rounding.
+        public static double ClipStart(double at, double frame, out double inside)
+        {
+            int index = (int)Math.Min(Math.Round(0.5 / frame), Math.Floor(at / frame + 0.01));
+            double from = Math.Max(0, at - (index + 0.25) * frame);
+            inside = index * frame;
+            return from;
         }
 
         // The clip before encoding, to compare with.
@@ -572,13 +603,13 @@ namespace Topos
         {
             var a = new List<string> { "-hide_banner", "-nostdin", "-y", "-nostats", "-ss", Num(Early(input, from)), "-copyts", "-start_at_zero", "-i", input };
             a.AddRange(Picture(args));
-            a.AddRange(new[] { "-ss", Num(from), "-t", Num(length), "-an", "-sn", "-dn", "-fps_mode", "cfr", "-c:v", "rawvideo", "-f", "nut", output });
+            a.AddRange(new[] { "-ss", Num(from), "-t", Num(length), "-an", "-sn", "-dn", "-fps_mode", "cfr", "-c:v", "ffv1", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-f", "matroska", output });
             return a;
         }
 
         public static List<string> Still(string clip, string output, double at)
         {
-            return new List<string> { "-hide_banner", "-nostdin", "-y", "-nostats", "-ss", Num(Math.Max(0, at - 0.01)), "-i", clip, "-frames:v", "1", "-update", "1", "-f", "image2", "-c:v", "png", output };
+            return new List<string> { "-hide_banner", "-nostdin", "-y", "-nostats", "-ss", Num(Math.Max(0, at - 0.008)), "-i", clip, "-frames:v", "1", "-update", "1", "-f", "image2", "-c:v", "png", output };
         }
     }
 
@@ -598,12 +629,15 @@ namespace Topos
                 while (n < maps.Count && a[i + n] == maps[n]) n++;
                 if (n < maps.Count) continue;
                 a.RemoveRange(i, n); a.InsertRange(i, film.Maps);
+                // The tracks name the external file as second input, so that one has to follow as well.
+                int soft = a.FindIndex(delegate(string x) { return x == SubtitleFile.SoftSrt || x == SubtitleFile.SoftAss; });
+                if (soft > 0 && a[soft - 1] == "-i" && maps.Contains(Command.SoftMap)) { a.RemoveRange(soft - 1, 2); soft = -1; }
+                int input = a.IndexOf(Code.In);
+                if (soft < 0 && input > 0 && a[input - 1] == "-i") a.InsertRange(input + 1, film.Extra);
                 break;
             }
             return a;
         }
-
-        public bool UsesSubtitles { get { return Text.IndexOf(SubtitleFile.ScriptName, StringComparison.OrdinalIgnoreCase) >= 0 || Text.IndexOf("%SUB_ESC%", StringComparison.OrdinalIgnoreCase) >= 0; } }
     }
 
     public static class Command
@@ -695,6 +729,7 @@ namespace Topos
 
         // What makes NVENC work on this computer's card: 0 = everything, 1 = no B-frames as reference (before RTX), 2 = only the basics.
         public static int NvencLevel;
+        public const string SoftMap = "1:s:0";
 
         static string Int(int v) { return v.ToString(CultureInfo.InvariantCulture); }
 
@@ -716,7 +751,8 @@ namespace Topos
         static bool OnCard(SourceInfo src) { return !src.Interlaced && Array.IndexOf(new[] { "h264", "hevc", "vp9", "av1" }, src.VideoCodec) >= 0; }
 
         // safe: last try after a failure, without everything that may have caused it.
-        public static Code Build(SourceInfo src, Settings s, string text, bool safe)
+        // soft: external file that becomes the first subtitle track, or null.
+        public static Code Build(SourceInfo src, Settings s, string text, Soft soft, bool safe)
         {
             string rate = Rate(src, s);
             var c = new Code { Filter = Filter(src, s, text, rate, safe) };
@@ -729,9 +765,18 @@ namespace Topos
             else if (s.Tracks == AudioTracks.First && src.FirstAudio) { if (src.Audio.Count > 0) c.Maps.AddRange(new[] { "-map", "0:a:0?" }); }
             else if (s.Tracks != AudioTracks.None)
                 for (int i = 0; i < src.Audio.Count && (i == 0 || s.Tracks == AudioTracks.All); i++) { c.Maps.Add("-map"); c.Maps.Add("0:" + src.Audio[i]); }
+            int n = 0;
+            if (soft != null && !safe)
+            {
+                // First, because that is the one the player starts with.
+                n = 1;
+                c.Extra.AddRange(new[] { "-i", soft.Name });
+                c.Maps.AddRange(new[] { "-map", SoftMap, "-c:s:0", "copy" });
+                if (soft.Language != null) c.Maps.AddRange(new[] { "-metadata:s:s:0", "language=" + soft.Language });
+                c.Maps.AddRange(new[] { "-disposition:s:0", "default" });
+            }
             if (s.KeepSubtitles && !safe)
             {
-                int n = 0;
                 foreach (SubtitleStream sub in src.Subtitles)
                 {
                     if (!IsTextSubtitle(sub.Codec)) continue;
@@ -788,7 +833,8 @@ namespace Topos
             string stem = Path.Combine(dir, Path.GetFileNameWithoutExtension(input)
                 + (custom ? "_custom" : (s.Codec == VideoCodec.H264 ? "_h264" : "_mpeg2") + (s.LimitSeconds > 0 ? "_test" : "")));
             string path = stem + ".mkv";
-            for (int i = 2; File.Exists(path) || File.Exists(path + ".part"); i++) path = stem + " (" + i + ").mkv";
+            // Subtitles that happen to have the new name would be shown with the film.
+            for (int i = 2; File.Exists(path) || File.Exists(path + ".part") || SubtitleFile.Beside(path.Substring(0, path.Length - 4)); i++) path = stem + " (" + i + ").mkv";
             return path;
         }
     }
@@ -970,7 +1016,7 @@ namespace Topos
     }
 
     [Flags]
-    public enum Note { None = 0, NoSubtitleFile = 1, EmbeddedLost = 2, SafeMode = 4, Short = 8, PlainText = 16, CpuUsed = 32 }
+    public enum Note { None = 0, NoSubtitleFile = 1, EmbeddedLost = 2, SafeMode = 4, Short = 8, PlainText = 16, CpuUsed = 32, Beside = 64, BesideFailed = 128 }
 
     public sealed class Encoder
     {
@@ -978,7 +1024,7 @@ namespace Topos
         volatile bool cancelled;
         public readonly StringBuilder Log = new StringBuilder();
         public Note Notes;                    // things the user should know about a finished file
-        public string Burnt;                  // subtitle file that was used
+        public string Used;                   // subtitle file that was burnt in, added or copied
         public bool Cancelled { get { return cancelled; } }
 
         public void Cancel() { cancelled = true; Ffmpeg.Kill(process); }
@@ -994,21 +1040,24 @@ namespace Topos
                 folder = Ffmpeg.NewFolder();
                 string text = null;
                 bool stereo = src.Resolve(s).Stereo;
-                SubtitleFile subtitle = s.Burn ? SubtitleFile.Find(input, chosen) : null;
-                if (subtitle != null)
+                SubtitleFile subtitle = SubtitleFile.Find(input, chosen);
+                Soft soft = null;
+                List<string> args = null;
+                if (subtitle == null) { if (!string.IsNullOrEmpty(chosen)) Notes |= Note.NoSubtitleFile; }
+                else Used = subtitle.Path;
+                if (subtitle != null && s.Embed) { soft = subtitle.Soft; subtitle.WriteSoft(folder); }
+                if (subtitle != null && s.Burn)
                 {
                     subtitle.Write(folder, s.Effects, s.TextSize, stereo);
                     text = SubtitleFile.ScriptName;
-                    Burnt = subtitle.Path;
                     if (s.Effects && stereo && subtitle.Doubled) Notes |= Note.PlainText;
                 }
-                else if (s.Burn && !string.IsNullOrEmpty(chosen)) Notes |= Note.NoSubtitleFile;
 
                 double reached;
                 if (custom != null)
                 {
-                    if (text == null && custom.UsesSubtitles) SubtitleFile.WriteEmpty(folder);
-                    List<string> args = custom.For(Command.Build(src, s, text, false));
+                    args = custom.For(Command.Build(src, s, text, soft, false));
+                    SubtitleFile.Provide(folder, args, subtitle, s, stereo);
                     error = Attempt(ffmpeg, Code.Complete(args, input, part), folder, Seconds(args, src.Duration), progress, out reached);
                 }
                 else
@@ -1019,9 +1068,10 @@ namespace Topos
                     foreach (Try t in Command.Tries(src, s))
                     {
                         if (first != null && (cancelled || Hopeless(error) || (reached >= 1 && !t.AnyTime))) break;
-                        if (t.Safe && subtitle != null) subtitle.Write(folder, false, s.TextSize, stereo);
+                        if (t.Safe && text != null) subtitle.Write(folder, false, s.TextSize, stereo);
                         if (first != null) Log.Append("\r\n\r\n");
-                        error = Attempt(ffmpeg, Code.Complete(Command.Build(src, t.Settings, text, t.Safe).Args(), input, part), folder,
+                        args = Command.Build(src, t.Settings, text, soft, t.Safe).Args();
+                        error = Attempt(ffmpeg, Code.Complete(args, input, part), folder,
                             s.LimitSeconds == 0 ? src.Duration : src.Duration > 0 ? Math.Min(src.Duration, s.LimitSeconds) : s.LimitSeconds, progress, out reached);
                         if (error == null)
                         {
@@ -1038,6 +1088,10 @@ namespace Topos
                     // Audio and subtitles may outlast the picture a little. A large gap means a damaged or cut off source.
                     if (custom == null && s.LimitSeconds == 0 && src.Duration > 20 && reached < src.Duration * 0.9) Notes |= Note.Short;
                     File.Move(part, output);
+                    // Subtitles the command did not take go next to the video, under its name.
+                    if (subtitle != null && !args.Exists(delegate(string x) { return x == SubtitleFile.SoftSrt || x == SubtitleFile.SoftAss || x.Contains(SubtitleFile.ScriptName); }))
+                        try { subtitle.WriteBeside(output); Notes |= Note.Beside; }
+                        catch (Exception) { Notes |= Note.BesideFailed; }
                 }
             }
             catch (Exception e) { error = e.Message; }

@@ -35,16 +35,24 @@ static void publish(PlaybackState s)
     Draw_set_refresh_needed(true);
 }
 
+void Playback_reset(void)
+{
+    publish((PlaybackState){ .phase = PLAYER_STATE_IDLE, .paused = true });
+}
+
 void Player_transition(Vid_player_main_state next)
 {
     PlaybackState s = Playback_read();
     s.buffering_after_seek = next == PLAYER_STATE_BUFFERING && s.phase == PLAYER_STATE_SEEKING;
-    s.phase = next;
     if(next == PLAYER_STATE_IDLE || next == PLAYER_STATE_PREPARE_PLAYING)
-    {
-        s.home = false;
         s.paused = next == PLAYER_STATE_IDLE;
+    if(next == PLAYER_STATE_PLAYING && s.home)
+    {
+        Util_speaker_pause(DEF_VID_SPEAKER_SESSION_ID);
+        s.phase = PLAYER_STATE_PAUSE;
     }
+    else
+        s.phase = next;
     publish(s);
 }
 
@@ -77,7 +85,6 @@ bool Player_apply_pause(bool paused)
 void Playback_home(bool away)
 {
     PlaybackState s = Playback_read();
-    if(s.phase == PLAYER_STATE_IDLE) return;
     s.home = away;
     apply_intent(s);
 }

@@ -42,24 +42,41 @@ enum { READ_PACKET_THREAD_FINISHED_READING_NOTIFICATION=10,
 #define DEF_LOG_RESULT_SMART(r, call, ...) ((r)=(call))
 static struct { int state, num_of_video_tracks; bool thread_run, thread_suspend;
  int read_packet_thread_command_queue, decode_thread_notification_queue;
- double seek_demux_pos_ms; } vid_player;
+ double demux_ms; } vid_player;
+#define Vid_media_info() (&vid_player)
+#define Vid_seek_plan() vid_player
 #define Vid_pipeline_running() vid_player.thread_run
 enum {VID_READER, VID_NOTICES};
+#define Queue_data int
+#define VidConveyor_receive(c,e,p,t) Util_queue_get(Vid_channel(c),e,p,t)
 #define Vid_channel(c) ((c)==VID_READER? &vid_player.read_packet_thread_command_queue : &vid_player.decode_thread_notification_queue)
+static uint32_t mock_seek_id = 0;
+static uint32_t Vid_seek_id(void) { return mock_seek_id; }
+static uint32_t Vid_tag(uint32_t id, uint32_t op) { return id | op; }
+static void VidConveyor_unpack(uint32_t raw, uint32_t *g, uint32_t *op) { *g = raw & ~255u; *op = raw & 255u; }
+static bool VidConveyor_is_gen_current(uint32_t g) { return g == 0u || g == mock_seek_id; }
+#define VidConveyor_diag_inc_stale_read() ((void)0)
 static unsigned packets, reads, requests, notifications[20], queue_gets, sleeps;
 static unsigned stop_after, eof_after;
 static bool fail_seek, fail_read;
 static unsigned seeks;
 static bool io_abort, fail_queue, concurrent_consumer;
 static int pending_control, initial_command;
+static uint32_t last_notice_gen;
 static uint16_t Util_decoder_get_available_packet_num(int s) { (void)s; return packets; }
 static bool Util_decoder_io_abort_requested(int s) { (void)s; return io_abort; }
 static unsigned Util_queue_add(int* q, unsigned e, void* p, unsigned t, unsigned o) {
  (void)p; (void)t; (void)o;
  if(fail_queue) return DEF_ERR_OTHER;
  if(q==&vid_player.read_packet_thread_command_queue) requests++;
- else notifications[e]++;
+ else { last_notice_gen = e & ~255u; notifications[e & 255u]++; }
  return DEF_SUCCESS;
+}
+static unsigned VidConveyor_notify(uint32_t g, unsigned n) {
+ return Util_queue_add(Vid_channel(VID_NOTICES), Vid_tag(g, n), NULL, 0, 0);
+}
+static unsigned VidConveyor_notify_control(uint32_t g, unsigned n) {
+ return Util_queue_add(Vid_channel(VID_NOTICES), Vid_tag(g, n), NULL, 0, 0);
 }
 static unsigned Util_queue_get(int* q, uint32_t* e, void* p, unsigned t) {
  (void)q; (void)p; (void)t;
@@ -89,6 +106,7 @@ static void reset(unsigned n) {
  fail_seek=fail_read=false; seeks=0; vid_player.num_of_video_tracks=0;
  packets=n; reads=requests=queue_gets=sleeps=0; stop_after=eof_after=0;
  io_abort=fail_queue=concurrent_consumer=false; pending_control=0;
+ mock_seek_id=0; last_notice_gen=0;
  initial_command=READ_PACKET_THREAD_READ_PACKET_REQUEST;
  for(int i=0;i<20;i++) notifications[i]=0;
  vid_player.state=PLAYER_STATE_PLAYING;
@@ -98,20 +116,20 @@ static void reset(unsigned n) {
 TESTS = r'''
 int main(void) {
  bool active=false;
- reset(64); vid_request_packet_refill(&active,false); assert(!active && !requests);
- packets--; vid_request_packet_refill(&active,false); assert(active && requests==1);
- packets=0; vid_request_packet_refill(&active,false); assert(requests==1);
+ reset(64); Vid_pump_request_refill(&active,false); assert(!active && !requests);
+ packets--; Vid_pump_request_refill(&active,false); assert(active && requests==1);
+ packets=0; Vid_pump_request_refill(&active,false); assert(requests==1);
  /* Completion arriving after consumption must still restart an empty cache. */
- active=false; vid_request_packet_refill(&active,false); assert(active && requests==2);
- active=false; vid_request_packet_refill(&active,true); assert(!active && requests==2);
- io_abort=true; vid_request_packet_refill(&active,false); assert(!active && requests==2);
+ active=false; Vid_pump_request_refill(&active,false); assert(active && requests==2);
+ active=false; Vid_pump_request_refill(&active,true); assert(!active && requests==2);
+ io_abort=true; Vid_pump_request_refill(&active,false); assert(!active && requests==2);
  io_abort=false; vid_player.state=PLAYER_STATE_PREPARE_SEEKING;
- vid_request_packet_refill(&active,false); assert(!active && requests==2);
+ Vid_pump_request_refill(&active,false); assert(!active && requests==2);
  vid_player.state=PLAYER_STATE_SEEKING;
- vid_request_packet_refill(&active,false); assert(active && requests==3);
+ Vid_pump_request_refill(&active,false); assert(active && requests==3);
  active=false; fail_queue=true;
- vid_request_packet_refill(&active,false); assert(!active);
- fail_queue=false; vid_request_packet_refill(&active,false); assert(active && requests==4);
+ Vid_pump_request_refill(&active,false); assert(!active);
+ fail_queue=false; Vid_pump_request_refill(&active,false); assert(active && requests==4);
  reset(0); Vid_read_packet_thread(NULL); assert(reads==128 && packets==128);
  assert(notifications[READ_PACKET_THREAD_FINISHED_READING_NOTIFICATION]==1);
  reset(127); Vid_read_packet_thread(NULL); assert(reads==1 && packets==128);
@@ -122,6 +140,12 @@ int main(void) {
  assert(notifications[READ_PACKET_THREAD_FINISHED_READING_EOF_NOTIFICATION]==1);
  reset(0); pending_control=READ_PACKET_THREAD_SEEK_REQUEST; stop_after=3;
  Vid_read_packet_thread(NULL); assert(reads==3);
+ reset(0); mock_seek_id=512; initial_command=Vid_tag(512, READ_PACKET_THREAD_READ_PACKET_REQUEST);
+ pending_control=Vid_tag(512, READ_PACKET_THREAD_SEEK_REQUEST); stop_after=3;
+ Vid_read_packet_thread(NULL); assert(reads==3 && last_notice_gen==512);
+ reset(0); mock_seek_id=512; initial_command=Vid_tag(512, READ_PACKET_THREAD_READ_PACKET_REQUEST);
+ pending_control=Vid_tag(256, READ_PACKET_THREAD_SEEK_REQUEST);
+ Vid_read_packet_thread(NULL); assert(reads==128);
  reset(0); pending_control=READ_PACKET_THREAD_ABORT_REQUEST;
  Vid_read_packet_thread(NULL); assert(reads==0);
  reset(0); io_abort=true; Vid_read_packet_thread(NULL); assert(reads==0);
@@ -142,7 +166,14 @@ int main(void) {
  reset(0); initial_command=READ_PACKET_THREAD_ABORT_REQUEST; io_abort=true;
  Vid_read_packet_thread(NULL); assert(!io_abort);
  assert(notifications[READ_PACKET_THREAD_FINISHED_ABORTING_NOTIFICATION]==1);
- puts("PASS: 64/128 boundaries, deduplication, delayed completion, EOF, seek, abort, concurrent consumption");
+ /* Generation-tagged stale read/seek requests are dropped immediately; current gen propagates tag. */
+ reset(0); mock_seek_id=512; initial_command=Vid_tag(256, READ_PACKET_THREAD_READ_PACKET_REQUEST);
+ Vid_read_packet_thread(NULL); assert(reads==0 && !notifications[READ_PACKET_THREAD_FINISHED_READING_NOTIFICATION]);
+ reset(0); mock_seek_id=512; initial_command=Vid_tag(256, READ_PACKET_THREAD_SEEK_REQUEST);
+ Vid_read_packet_thread(NULL); assert(!seeks && !notifications[READ_PACKET_THREAD_FINISHED_SEEKING_NOTIFICATION]);
+ reset(0); mock_seek_id=512; eof_after=2; initial_command=Vid_tag(512, READ_PACKET_THREAD_READ_PACKET_REQUEST);
+ Vid_read_packet_thread(NULL); assert(reads==2 && notifications[READ_PACKET_THREAD_FINISHED_READING_EOF_NOTIFICATION]==1 && last_notice_gen==512);
+ puts("PASS: 64/128 boundaries, deduplication, delayed completion, EOF, seek, abort, generation tagging, concurrent consumption");
 }
 '''
 
@@ -153,13 +184,15 @@ def main():
     args = parser.parse_args()
     state = (ROOT / 'include/vid_state.h').read_text(encoding='utf-8')
     constants = '\n'.join(re.findall(r'^#define VID_PACKET_.*WATER_MARK[^\n]*', state, re.M))
-    source = (ROOT / 'source/player/vid_decode.c').read_text(encoding='utf-8')
+    source = (ROOT / 'source/player/vid_pump.c').read_text(encoding='utf-8')
     assert 'DEF_DECODER_MAX_CACHE_PACKETS / 2' not in source
     start = source.index('result = Util_decoder_parse_packet(')
-    consume = source[start:source.index('vid_decode_seek_mark_progress();', start)]
-    assert consume.index('else if(result != DEF_SUCCESS)') < consume.rindex('vid_request_packet_refill(')
+    consume = source[start:source.index('Vid_session_note_progress();', start)]
+    assert consume.index('else if(result != DEF_SUCCESS)') < consume.rindex('Vid_pump_request_refill(')
     code = constants + '\n' + PREAMBLE
-    code += function('source/player/vid_decode.c', 'vid_request_packet_refill')
+    code += function('source/media/vid_conveyor.c', 'VidConveyor_reader_interrupted')
+    code += function('source/media/vid_conveyor.c', 'VidConveyor_request_read')
+    code += function('source/player/vid_pump.c', 'Vid_pump_request_refill')
     code += function('source/media/vid_reader.c', 'Vid_read_packet_thread') + TESTS
     with tempfile.TemporaryDirectory() as tmp:
         c = pathlib.Path(tmp) / 'refill.c'

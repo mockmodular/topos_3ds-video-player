@@ -82,26 +82,26 @@ static uint64_t cached_heap_check_time = 0;
 static inline bool Util_is_heap_low(void)
 {
 	uint64_t now = osGetTime();
-
-	//Return cached result if within cache interval.
-	if((now - cached_heap_check_time) < HEAP_LOW_CACHE_INTERVAL_MS)
-		return cached_is_heap_low;
-
-	//Time to re-probe the heap.
-	bool is_low = true;
-	void* ptr = NULL;
+	bool is_low = false;
 
 	LightLock_Lock(&util_malloc_mutex);
-	ptr = __real_malloc(DEF_UTIL_LOW_HEAP_THRESHOLD);
-	if(ptr)
-		is_low = false;
+	//Return cached result if within cache interval.
+	if((now - cached_heap_check_time) < HEAP_LOW_CACHE_INTERVAL_MS)
+	{
+		is_low = cached_is_heap_low;
+		LightLock_Unlock(&util_malloc_mutex);
+		return is_low;
+	}
 
+	//Time to re-probe the heap.
+	void* ptr = __real_malloc(DEF_UTIL_LOW_HEAP_THRESHOLD);
+	is_low = (ptr == NULL);
 	__real_free(ptr);
-	LightLock_Unlock(&util_malloc_mutex);
 
 	//Update cache.
 	cached_is_heap_low = is_low;
 	cached_heap_check_time = now;
+	LightLock_Unlock(&util_malloc_mutex);
 
 	return is_low;
 }
@@ -299,15 +299,19 @@ void* __wrap_malloc(size_t size)
 
 void* __wrap_calloc(size_t items, size_t size)
 {
+	if(items != 0 && size > SIZE_MAX / items)
+		return NULL;
+
+	size_t total = items * size;
 	bool is_heap_low = Util_is_heap_low();
 	void* ptr = NULL;
 
 	//Alloc memory on linear ram if requested size is greater than threshold
 	//or running low on heap to prevent slow down (linear alloc is slow).
 	//If allocation failed, try different memory before giving up.
-	if((size * items) > LINEAR_THRESHOLD_SIZE || is_heap_low)
+	if(total > LINEAR_THRESHOLD_SIZE || is_heap_low)
 	{
-		ptr = linearAlloc(size * items);
+		ptr = linearAlloc(total);
 		if(!ptr)
 		{
 			LightLock_Lock(&util_malloc_mutex);
@@ -315,7 +319,7 @@ void* __wrap_calloc(size_t items, size_t size)
 			LightLock_Unlock(&util_malloc_mutex);
 		}
 		else
-			memset(ptr, 0x00, (size * items));
+			memset(ptr, 0x00, total);
 	}
 	else
 	{
@@ -325,9 +329,9 @@ void* __wrap_calloc(size_t items, size_t size)
 
 		if(!ptr)
 		{
-			ptr = linearAlloc(size * items);
+			ptr = linearAlloc(total);
 			if(ptr)
-				memset(ptr, 0x00, (size * items));
+				memset(ptr, 0x00, total);
 		}
 	}
 	return ptr;

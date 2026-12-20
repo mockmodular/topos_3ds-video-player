@@ -59,6 +59,26 @@ uint32_t Util_queue_get(Queue_data* queue, uint32_t* event_id, void** data, int6
 */
 bool Util_queue_check_event_exist(const Queue_data* queue, uint32_t event_id);
 
+#if VID_PIPELINE_DIAG
+// Read the high water mark. A reset starts the next interval at the current depth.
+uint32_t Util_queue_peak_depth(Queue_data* queue, bool reset);
+#endif
+
+/**
+ * @brief Signal a queue's consumer wait event without enqueuing a message.
+ * @param queue (in/out) Pointer for the queue.
+ * @note Thread safe.
+*/
+void Util_queue_wake(Queue_data* queue);
+
+/**
+ * @brief Wait for either a new message or an explicit Util_queue_wake() signal.
+ * @param queue (in/out) Pointer for the queue.
+ * @param wait_us (in) Maximum wait time in microseconds.
+ * @note Thread safe. Does not pop any queued message.
+*/
+void Util_queue_wait_wake(Queue_data* queue, int64_t wait_us);
+
 /**
  * @brief Delete the queue and if any, free all data in the queue.
  * Do nothing if queue is not initialized.

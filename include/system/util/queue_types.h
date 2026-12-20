@@ -11,11 +11,15 @@ typedef uint8_t Queue_option;
 
 typedef struct
 {
+	LightLock lock;					//Per-queue lock isolating independent channels.
 	bool deleting;					//Whether this queue is being deleted.
 	void** data;					//Data list.
 	uint32_t* event_id;				//Event ID list.
 	uint32_t max_items;				//Queue capacity.
 	uint32_t next_index;			//Next free index.
+#if VID_PIPELINE_DIAG
+	uint32_t peak_depth;			//Sampled under lock at enqueue, including control messages.
+#endif
 	uint32_t reference_count;		//Reference count for this queue.
 	LightEvent receive_wait_event;	//If timeout is not 0, this is used to wait for new message from this queue.
 	LightEvent send_wait_event;		//If timeout is not 0, this is used to wait for available space to send data to this queue.

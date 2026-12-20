@@ -1,0 +1,4 @@
+GitHub 0.12.4.3 工作目录快照
+本次以 main 的 0.12.4.2 为基线，整理播放器重构、字幕与界面改动、转换器源码及测试、架构说明、修改记录、正式版 3DSX 和 CIA。使用附注标签 0.12.4.3。没有另外改动程序版本字符串、源代码或安装包。
+涉及 ARCHITECTURE.md、Makefile、include、source、scripts、change、video converter、topos-latest.3dsx、topos-latest.cia。未跟踪的 suggestion 讨论稿和被忽略的本地产物留在本地。
+提交前已核对远端 main 基线和标签可用性，重新运行模块边界检查，通过 49 个播放器实现单元、20 个 UI 单元。前轮测试说明见 202612210420gpt.txt。本次没有重跑完整测试、真机验证或创建 GitHub Release。

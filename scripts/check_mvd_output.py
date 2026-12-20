@@ -143,14 +143,14 @@ c+=getter.replace("DecoderMvd_get_image","take_image")
 for name in ("mvd_output_samples","mvd_input_accepted","mvd_render_completed","DecoderMvd_decode",
              "DecoderMvd_skip_image","DecoderMvd_clear_raw_image","DecoderMvd_exit"):
     c+=function(dec,name)
-for name in ("Vid_mvd_2d_morton_opt","Vid_mvd_sbs_morton_opt"):
-    c+=function("source/media/vid_worker.c",name)
+for name in ("Vid_mvd_2d_morton_opt","vid_sbs_morton_opt_at_half"):
+    c+=function("source/media/vid_frame_upload.c",name)
 c+=r'''
 static uint8_t input[B],a[T],b[T];
 static void convert(uint8_t *p,uint8_t *dst,int mode){
  C3D_Tex left={512,dst},right={512,dst+T/2},mono={1024,dst};
  memset(dst,0xab,T);
- if(mode)Vid_mvd_sbs_morton_opt(p,W,H,&left,&right);
+ if(mode)vid_sbs_morton_opt_at_half(p,W,W/2,H,&left,&right);
  else Vid_mvd_2d_morton_opt(p,W,H,&mono);
 }
 // One real producer, one real consumer. Stop before each simulated seek/close

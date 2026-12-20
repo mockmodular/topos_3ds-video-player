@@ -5,6 +5,7 @@
 void VidSeekEngine_init(void);
 void VidSeekEngine_reset(void);
 bool VidSeekEngine_take(double *target);
+bool VidSeekEngine_take_pending(double *target);
 void VidSeekEngine_retry(void);
 bool VidSeekEngine_started(void);
 void VidSeekEngine_mark_playback_started(uint32_t session);

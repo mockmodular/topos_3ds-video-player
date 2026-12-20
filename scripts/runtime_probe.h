@@ -1,5 +1,6 @@
 // Diagnostic copy only. Input is simulated at Menu_hid_callback.
 #include "vid_skin.h"
+#include "vid_conveyor.h"
 static int touch_x;
 #include "vid_player.h"
 #include "vid_seek_engine.h"
@@ -348,6 +349,20 @@ static void probe(void)
         case 54:
             if (t < 84240)
                 return;
+#if VID_PIPELINE_DIAG
+            {
+                VidConveyorDiag d;
+                VidConveyor_diag_get(&d);
+                FILE *stats = fopen("sdmc:/probe-diag.tsv", "w");
+                if (stats)
+                {
+                    fprintf(stats, "%lu\t%lu\t%lu\t%lu\t%lu\n", (unsigned long)d.max_audio_queue_depth,
+                            (unsigned long)d.audio_queue_retries, (unsigned long)d.audio_chunks_sent,
+                            (unsigned long)d.seek_waves_started, (unsigned long)d.seek_waves_completed);
+                    fclose(stats);
+                }
+            }
+#endif
             Vid_settings_apply(original);
             Menu_set_must_exit_flag(true);
             break;

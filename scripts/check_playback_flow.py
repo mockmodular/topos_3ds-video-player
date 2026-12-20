@@ -6,6 +6,8 @@ from check_y2r_frame_ref import function
 
 code = r'''
 #include <assert.h>
+#define Vid_media_info() (&vid_player)
+#define Vid_converting() vid_player.convert_frame_in_flight
 #define Player_phase() (vid_player.state)
 #include <stdint.h>
 #include <stdbool.h>
@@ -72,10 +74,13 @@ static unsigned speaker_bytes,sw_count,hw,space,urgent,waits;
 #define Util_decoder_video_get_available_raw_image_num(i,s) sw_count
 #define Util_decoder_mvd_get_available_raw_image_num(s) hw
 #define Util_check_free_linear_space() space
-#define Util_queue_check_event_exist(q,c) (urgent==(c))
-#define LightEvent_Signal(p) (++*(p))
-static void LightEvent_WaitTimeout(int *p,uint64_t ns){
- assert(ns==20000000 && *p);(*p)--;waits++;
+#define Vid_seek_id() 512u
+#define Vid_tag(g,op) ((g)|(op))
+#define VidConveyor_is_gen_current(g) ((g)==512u)
+#define Util_queue_check_event_exist(q,c) ((void)(q),urgent==(c))
+static void Util_queue_wake(Queue_data *q){++q->receive_wait_event;}
+static void Util_queue_wait_wake(Queue_data *q,int64_t us){
+ assert(us==20000 && q->receive_wait_event);q->receive_wait_event--;waits++;
 }
 '''
 for src, names in [
@@ -85,8 +90,8 @@ for src, names in [
     ("media/vid_frames", ["Vid_reset_texture_queue", "Vid_commit_texture_draw", "Vid_texture_depth", "Vid_publish_frame", "Vid_frame_read_slot", "Vid_frame_write_slot", "Vid_front_pts"]),
     ("timing/vid_clock", ["Vid_clock_format","Vid_audio_low", "Vid_clock_reset", "Vid_clock_enqueue", "refresh_locked", "Vid_clock_sample"]),
     ("timing/vid_sync", ["Vid_next_flip"]),
-    ("player/vid_decode", ["vid_decode_has_pending_video", "vid_decode_wait_for_capacity"]),
-    ("media/vid_worker", ["vid_raw_released", "vid_video_wait_for_space"]),
+    ("player/vid_pump", ["Vid_pump_has_pending_video", "vid_decode_wait_for_capacity"]),
+    ("media/vid_conveyor", ["VidConveyor_video_space", "VidConveyor_memory_released", "VidConveyor_raw_released", "video_interrupted", "VidConveyor_wait_video_space"]),
 ]:
     if src.endswith("/speaker"):
         code += "#define free reclaim\n"
@@ -152,12 +157,12 @@ int main(void){
  vid_player.num_of_video_tracks=1;
  for(int i=0;i<4;i++)for(int j=0;j<4;j++){
   frames.next_draw_index[0]=i;frames.next_store_index[0]=(i+j)%4;
-  assert(Vid_texture_depth(0)==j && vid_decode_has_pending_video()==(j!=0));
+  assert(Vid_texture_depth(0)==j && Vid_pump_has_pending_video()==(j!=0));
  }
  frames.next_draw_index[0]=frames.next_store_index[0]=0;
- sw_count=1;assert(vid_decode_has_pending_video());vid_player.sub_state=1;
- assert(!vid_decode_has_pending_video());hw=1;assert(vid_decode_has_pending_video());
- hw=0;vid_player.convert_frame_in_flight=true;assert(vid_decode_has_pending_video());
+ sw_count=1;assert(Vid_pump_has_pending_video());vid_player.sub_state=1;
+ assert(!Vid_pump_has_pending_video());hw=1;assert(Vid_pump_has_pending_video());
+ hw=0;vid_player.convert_frame_in_flight=true;assert(Vid_pump_has_pending_video());
  assert(!Vid_audio_low());vid_player.num_of_audio_tracks=1;
  Vid_clock_format(48000,6);
  speaker_bytes=96000;assert(Vid_audio_low());speaker_bytes++;assert(!Vid_audio_low());
@@ -187,11 +192,12 @@ int main(void){
  vid_player.state=PLAYER_STATE_SEEKING;
  assert(!vid_decode_wait_for_capacity(1,100) && vid_decode_wait_for_capacity(2,100));
  space=100;assert(!vid_decode_wait_for_capacity(63,100) && vid_decode_wait_for_capacity(64,100));
- vid_player.thread_run=true;vid_raw_released();
+ vid_player.thread_run=true;VidConveyor_raw_released();
  assert(vid_player.decode_thread_command_queue.receive_wait_event);
- assert(vid_video_wait_for_space() && waits==1);
- urgent=DECODE_VIDEO_THREAD_CLEAR_CACHE_REQUEST;assert(!vid_video_wait_for_space());
- urgent=DECODE_VIDEO_THREAD_ABORT_REQUEST;assert(!vid_video_wait_for_space() && waits==1);
+ assert(!VidConveyor_wait_video_space(256u,20000) && !waits);
+ assert(VidConveyor_wait_video_space(512u,20000) && waits==1);
+ urgent=Vid_tag(512u, DECODE_VIDEO_THREAD_CLEAR_CACHE_REQUEST);assert(!VidConveyor_wait_video_space(512u,20000));
+ urgent=DECODE_VIDEO_THREAD_ABORT_REQUEST;assert(!VidConveyor_wait_video_space(512u,20000) && waits==1);
  puts("PASS: low-memory seek progress, full queue wake, clear and abort priority");
 }
 '''
