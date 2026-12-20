@@ -107,8 +107,8 @@ void Vid_watch_flush(void)
     char name[24];
     p_file_name(s_film_key, name);
     s_dirty = false;
-    /* Always the same size, so the old file does not have to be deleted first. */
-    (void)Util_file_save_to_file(name, WATCH_DIR, (const uint8_t *)&s_film, sizeof(s_film), false);
+    /* true = replace the old record; with false it would be added to the end of the file. */
+    (void)Util_file_save_to_file(name, WATCH_DIR, (const uint8_t *)&s_film, sizeof(s_film), true);
     for (int i = 0; i < SLOTS; i++)
         if (s_slot[i].key == s_film_key && __atomic_load_n(&s_slot[i].state, __ATOMIC_ACQUIRE) == SLOT_READY)
             __atomic_store_n(&s_slot[i].state, SLOT_WANTED, __ATOMIC_RELEASE);

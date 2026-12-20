@@ -1,0 +1,12 @@
+2026-12-20 22:17  GPT
+
+0.12.4 清理历史构建
+
+- 将根目录 topos-compact、topos-fontfix、topos-fonts、topos-osd、topos-sarasa 的 3dsx、cia、elf、smdh 共 20 个旧文件，以及 topos-latin.3dsx、topos-latin.elf、topos-latin.smdh 移到 Windows 回收站。
+- 同时移入回收站的目录有 build_fonts、build_fontservice、build_osd、build_sarasa、scripts/__pycache__。未清空回收站。
+- 保留 topos-latest.3dsx，将 topos-latin.cia 改名为 topos-latest.cia。保留 Git 跟踪的 build 目录、测试视频、字幕、源码、字库、依赖和现有修改记录。
+- 工作目录共移出 511 个文件，合计 650,386,914 字节（620.26 MiB），由 1,027.79 MiB 降至约 407.53 MiB。回收站内的文件仍占用 C 盘空间。
+
+验证
+- 回收站确认有 23 个文件和 5 个目录。清理前后 Git 工作区状态相同（本条记录写入前）。两份最新成品 SHA-256 与清理前一致，重复的 3DSX 与保留版相同。
+- 本次仅整理构建产物与缓存，未修改代码，未重新编译或运行播放器。

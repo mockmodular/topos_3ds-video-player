@@ -51,7 +51,8 @@ PREAMBLE = r'''
 static struct {
  VidSubPrefs subtitles;
  uint8_t font_choice,skin,pad_turn;
- bool seek_exact,auto_dim_5s,ui_mod,disable_audio,disable_video,use_hw_decoding,use_hw_decoding_pending;
+ bool sarasa;
+ bool seek_exact,auto_dim_5s,osd,disable_audio,disable_video,use_hw_decoding,use_hw_decoding_pending;
  bool use_multi_threaded_decoding,sbs_swap_eyes;
  uint8_t fs_browser_root_mode,texture_filter_mode,video_scale_mode,seek_duration;
  uint8_t use_hw_color_conversion,use_hw_color_conversion_pending,num_of_threads;
@@ -85,6 +86,11 @@ uint32_t Topos_md_write_bundle(const char* s,uint32_t sn,const char* v,uint32_t 
 
 TESTS = r'''
 int main(void) {
+ const VpSettingRowDesc *size=&s_subtitle_rows[3];
+ assert(size->id==VP_SETTING_ID_SUB_SARASA_SIZE && size->kind==VP_SETTING_ROW_CHOICE && size->num_opts==3);
+ for(int i=0;i<3;i++) assert(atoi(size->opt_labels[i])==14+2*i);
+ size=&s_subtitle_rows[4];
+ assert(size->id==VP_SETTING_ID_SUB_SIZE && size->kind==VP_SETTING_ROW_SLIDER);
  size_t track_row=0;
  while(s_playback_rows[track_row].id!=VP_SETTING_ID_AUDIO_TRACK) track_row++;
  assert(!strcmp(s_playback_rows[track_row].label,"audio track") && s_playback_rows[track_row].num_opts==4);
@@ -92,9 +98,29 @@ int main(void) {
  Vid_init_settings();assert(vid_player.audio_track==0 && get_track()==3);
  Vid_load_settings();assert(vid_player.audio_track==0); /* absent file */
  assert(!vid_player.seek_exact);
- assert(!vid_player.subtitles.enabled && vid_player.subtitles.pixels==16);
- vid_player.subtitles=(VidSubPrefs){true,true,24,"sdfgs3fw",2};
+ assert(vid_player.osd);
+ for(int i=0;i<=1;i++) {
+  vid_player.osd=i; Vid_save_settings();
+  assert(strstr(disk,i ? "<23>1</23>" : "<23>0</23>"));
+  vid_player.osd=!i; Vid_load_settings(); assert(vid_player.osd==i);
+ }
+ puts("PASS: OSD default and saved field 23");
+ assert(!vid_player.subtitles.enabled && vid_player.subtitles.pixels==16 && vid_player.subtitles.sarasa_pixels==16);
+ vid_player.subtitles=(VidSubPrefs){true,true,24,14,"sdfgs3fw",2};
  assert(vid_player.font_choice==VID_FONT_CHN);
+ assert(vid_player.sarasa);
+ for (int px=12; px<=24; ++px) {
+  const int own=14+2*(px%3);
+  vid_player.subtitles.pixels=px; vid_player.subtitles.sarasa_pixels=own; vid_player.sarasa=px%2;
+  Vid_save_settings(); vid_player.sarasa=!vid_player.sarasa;
+  Vid_load_settings();
+  assert(vid_player.sarasa==px%2 && vid_player.subtitles.pixels==px && vid_player.subtitles.sarasa_pixels==own);
+  *strstr(disk,"<39>")=0; Vid_load_settings(); /* one size for both fonts */
+  assert(vid_player.sarasa==px%2 && vid_player.subtitles.pixels==px && vid_player.subtitles.sarasa_pixels==(px<=14?14:px<=16?16:18));
+ }
+ vid_player.subtitles.pixels=24; vid_player.subtitles.sarasa_pixels=14;
+ vid_player.sarasa=false; Vid_save_settings(); vid_player.sarasa=true; Vid_load_settings(); assert(!vid_player.sarasa);
+ *strstr(disk,"<38>")=0; Vid_load_settings(); assert(vid_player.sarasa); /* older file */
  vid_player.seek_exact=true;
  for(uint8_t i=0; i<VID_FONT_COUNT; i++) {
   vid_player.font_choice=i;
@@ -186,7 +212,7 @@ def main():
     assert len(assignments) == 2 and all(start < m.start() < end for m in assignments), \
         "only a fresh playback open may choose the track"
     code = PREAMBLE + "\n" + "\n".join(re.findall(r"^#define SETTINGS_ELEMENTS_.*", state, re.M)) + "\n"
-    code += re.search(r"enum \{ VID_FONT_KOR,[^}]+\};", state).group() + "\n"
+    code += re.search(r"enum \{ VID_FONT_KOR,[^}]+\};", (ROOT / "include/system/font.h").read_text()).group() + "\n"
     code += function("source/vid_settings.c", "parse_font_choice")
     code += function("source/system/util/util.c", "Util_parse_file")
     vid_settings = (ROOT / "source/vid_settings.c").read_text(encoding="utf-8")
@@ -194,6 +220,7 @@ def main():
     for name in ("Vid_init_settings", "Vid_load_settings", "Vid_save_settings"):
         code += function("source/vid_settings.c", name)
     code += settings[settings.index("#define CHOICE("):settings.index("static const VpSettingRowDesc s_root_rows[]")] + settings[settings.index("static const VpSettingRowDesc s_playback_rows[]"):].split("};", 1)[0] + "};\n"
+    code += settings[settings.index("static const VpSettingRowDesc s_subtitle_rows[]"):].split("};", 1)[0] + "};\n"
     get_case = settings.split("static int get_value", 1)[1].split("case VP_SETTING_ID_AUDIO_TRACK:", 1)[1].split("case ", 1)[0]
     set_case = settings.split("static void set_value", 1)[1].split("case VP_SETTING_ID_AUDIO_TRACK:", 1)[1].split("case ", 1)[0]
     code += "static int get_track(void){" + get_case + "}\n"

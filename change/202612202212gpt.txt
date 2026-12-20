@@ -1,0 +1,14 @@
+2026-12-20 22:12  GPT
+
+0.12.4 更纱英文字母与数字原生精简字库
+
+- 接入 8 至 16 px 的所有整数、18 至 32 px 的所有偶数，共 17 档，16 px 共用一份。每档有 52 个大小写字母和 10 个数字，共 1,054 个字形。空格只移动笔位。11 px 沿用原来的七个 OSD 符号。
+- 使用同一份更纱 Sarasa Gothic SC Regular 1.0.44 直接生成 A4 纹理。8、13、26 px 各多保留一行以容纳下伸笔画。每档独立 zlib 压缩，合计 55,178 字节。首次测宽或绘制时才解压对应字号并缓存，退出时释放。11 px 纹理 4 KiB，全部纹理合计 188 KiB，字符表等额外计。
+- 字体模块新增 Font_latin，支持测宽与左、中、右对齐。现有 Font_osd 调用其中的 11 px 档，其余字号供界面调用。保留现有皮肤布局、菜单和字幕选项。文件名和多语言字幕仍走完整字库。未向正式版加入测试页。
+- 文件涉及 Makefile、README.md、include/system/font.h、source/system/font/font_osd.c、source/system/font/osd_data.h、source/system/font/README.md、scripts/build_osd.py、scripts/check_sarasa.py、romfs/sarasa/latin.bin。
+- 输出 topos-latin.3dsx、topos-latin.cia、topos-latest.3dsx，旧版 latest 已备份到 ../osd-test/latin-before。相对上一版 OSD，3DSX 增加 51,760 字节，CIA 增加 53,248 字节。../Topos-0.12.4-Latin-17.zip 含安装包、许可证和两张字号预览图。
+
+验证
+- devkitPro 正式构建通过。3DSX 和 CIA 各含一份完整 latin.bin。build_osd.py --check、check_sarasa.py、check_panel_font.py、verify_cia_banner.py、git diff --check、ZIP 完整性均通过。
+- 独立解码并核对 1,054 个字形，与 FreeType 原生输出量化到 A4 后逐像素一致，字形横向偏移和步进值一致。11 px 纹理及字符表与旧版完全相同。
+- 在隔离的 Azahar 旧 3DS 模式下用测试副本绘制全部 17 档，检查 classic、black 的 OSD 和混合语言标题。尚未在实体 3DS 上测试或安装 CIA。

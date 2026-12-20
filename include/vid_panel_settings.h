@@ -9,9 +9,9 @@
  *   settings    theme, volume, 5 groups
  *     playback    audio track, seek step, seek mode, (fibre) pad turn
  *     picture     3d or 2d, scale, filter, swap 3d eyes
- *     subtitles   show, use first, language, text size
- *     system      start folder, font, auto dim, eco mode
- *     decoder     hw decode, hw color, multi decode, fake model, play audio, play video, (classic, black) player info
+ *     subtitles   show, use first, language, sarasa size, system size
+ *     system      start folder, font, region, auto dim, eco mode
+ *     decoder     hw decode, hw color, multi decode, fake model, play audio, play video, (classic, black) osd
  *
  * A page has at most VP_SETTINGS_MAX_ROWS rows, so that every theme can show it without scrolling.
  */
@@ -57,9 +57,11 @@ typedef enum {
     VP_SETTING_ID_SUB_ENABLE,
     VP_SETTING_ID_SUB_PRIORITY,
     VP_SETTING_ID_SUB_LANGUAGE,
-    VP_SETTING_ID_SUB_SIZE,
+    VP_SETTING_ID_SUB_SARASA_SIZE,
+    VP_SETTING_ID_SUB_SIZE,           /* with the system font */
 
     VP_SETTING_ID_FS_BROWSER_ROOT,    /* movies folder vs SD root */
+    VP_SETTING_ID_FONT_SOURCE,
     VP_SETTING_ID_FONT,
     VP_SETTING_ID_AUTO_DIM_5S,
     VP_SETTING_ID_ECO_MODE,
@@ -70,7 +72,7 @@ typedef enum {
     VP_SETTING_ID_FAKE_MODEL,
     VP_SETTING_ID_SW_SE1_NO_AUDIO,
     VP_SETTING_ID_SW_SE1_NO_VIDEO,
-    VP_SETTING_ID_UI_MOD,             /* full bottom info vs minimal, classic and black themes */
+    VP_SETTING_ID_OSD,             /* full bottom info vs minimal, classic and black themes */
 } VpSettingId;
 
 #define VP_SETTING_MAX_OPTS  4

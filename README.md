@@ -105,17 +105,29 @@ The main page has the theme, the volume and five groups. Each group shows its mo
 - **Theme** — `classic` (the original blue look), `black`, `cloth` or `fibre`.
 - **Playback** — audio track, seek step and seek mode.
 - **Picture** — 3D or 2D, scaling, texture filter and left/right eye order.
-- **Subtitles** — enable plain-text subtitles, use internal or external ones first, select an embedded track and set the text size from 12 to 24 pixels.
+- **Subtitles** — enable plain-text subtitles, use internal or external ones first, select an embedded track and set the size. **Sarasa size** (14, 16 or 18 px) applies when the font is Sarasa, **system size** (12 to 24 px) when it is the system font. Both are saved and default to 16 px. If only one size was saved by an older version, the Sarasa size is the closest option, rounding ties up.
 - **System** — folder the file list starts in, font, auto-dim and power saving.
-- **Decoder** — hardware decoding, color conversion, multithreading, model simulation, audio/video playback and the details shown in the player.
+- **Decoder** — hardware decoding, color conversion, multithreading, model simulation, audio/video playback and **osd**. On classic and black, the OSD switch shows codec, frame rate, CPU and memory details on the bottom screen.
 
 Up and down select a row, left and right change it. A opens a group or takes the next option, B goes back. On the touch screen, tap the option you want.
 
 On first launch, topos creates `/3ds/topos/topos_setting.txt` and any missing parent folders on the SD card. In Azahar, look for this file on the virtual SD card. Settings persist across reboots.
 
-#### System font
+#### Font source and region
 
-Choose **Settings → System → Font** to use one system font for menus, file names, overlays and subtitles. The change takes effect on the next frame. Existing settings files default to `chn` until you choose another font.
+**Settings → System → Font** switches general menu text, overlays and subtitles between `system` and `sarasa` (default). The choice is saved. Settings files from versions without this option also start with Sarasa. **Region** picks the system font and has no effect while Sarasa is active.
+
+On classic and black, file lists and playback titles always request full Sarasa faces, including when the selected font is system. Classic uses 14 px. Black uses 16 px for file names, 14 px for paths and extensions, and 18 px for playback titles. OSD diagnostics and the FPS counter use native 11 px Sarasa with seven UI marks for separators.
+
+The compact Latin bank provides 62 letters and digits at each of 17 native sizes, every integer from 8 to 16 px and every even size from 18 to 32 px. Each size has its own zlib block and loads on first use. The 11 px texture occupies 4 KiB. All 17 textures together occupy 188 KiB. The extra sizes are available through `Font_latin`. Subtitle choices remain unchanged.
+
+Sarasa uses hinted Sarasa Gothic SC Regular 1.0.44 with simplified Chinese forms for shared Han characters. The 14, 16 and 18 px sizes are rasterized independently. Each bank uses independent zlib blocks of up to 16 glyphs and shares a code point index with the other sizes. Menus draw the size nearest to the one asked for pixel for pixel, so their text is not blurred by scaling. The top screen uses the chosen subtitle size. Each atlas streams glyphs from RomFS into a 512 KiB texture. The bundled character maps support 43,676 BMP code points per size. Supplementary-plane glyphs and complex shaping are outside this renderer.
+
+The [font module](source/system/font/README.md) owns the glyph caches, text layouts and optional read-ahead worker. All rendering clients use the [public API](include/system/font.h).
+
+To test mixed scripts, put an included SRT next to its matching MKV. Turn on **Subtitles → Show** and choose **Use first → External**. The clips contain synthetic type samples.
+
+To regenerate the bundled files, extract `SarasaGothicSC-Regular.ttf` from the [hinted SC Gothic release](https://github.com/be5invis/Sarasa-Gothic/releases/tag/v1.0.44), install `freetype-py` and `numpy`, and run `python scripts/build_sarasa.py path/to/SarasaGothicSC-Regular.ttf`. Generate the Latin bank and its index with `python scripts/build_osd.py path/to/SarasaGothicSC-Regular.ttf` or append `--check` to verify both files. Run `python scripts/check_sarasa.py` to validate all three full sizes and the 17 Latin sizes. Keep the [font license](romfs/sarasa/OFL.txt) with the generated assets.
 
 | Option | System font |
 | --- | --- |
@@ -124,7 +136,7 @@ Choose **Settings → System → Font** to use one system font for menus, file n
 | `twn` | Traditional Chinese |
 | `chn` | Simplified Chinese (default) |
 
-Missing characters use the selected font’s replacement symbol. If the selected font archive is unavailable, the menu displays `font (unavailable)` and topos uses the device’s default font. No fonts are bundled with the player.
+Missing characters use the selected font’s replacement symbol. If a font cannot be opened, the device’s default font remains available for the interface.
 
 
 ---

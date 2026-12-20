@@ -1,4 +1,5 @@
 #include "vid_panel.h"
+#include "system/font.h"
 #include "vid_panel_fs.h"
 #include "vid_panel_menu.h"
 #include "vid_panel_theme.h"
@@ -26,7 +27,6 @@
 #include <malloc.h>
 
 #include "system/draw/draw.h"
-#include "system/draw/text_cache.h"
 #include "system/sem.h"
 #include "system/util/err.h"
 #include "system/util/hid.h"
@@ -38,15 +38,6 @@
 /* ──────────────────────────────────────────────────────────────────────────────
  * Static state (private to this module)
  * ────────────────────────────────────────────────────────────────────────────*/
-static C2D_Font    s_font = NULL;
-static unsigned    s_applied_font = VID_FONT_COUNT;
-static bool        s_font_unavailable;
-static C2D_TextBuf s_tbuf = NULL;
-/* Layout cache for s_font: unchanged strings are not re-parsed on every redraw (see text_cache.h).
- * NULL is fine: p_text_layout() then parses into s_tbuf every time, as before. */
-static Draw_text_cache* s_tcache = NULL;
-#define VP_TEXT_CACHE_GLYPHS 2048
-
 /* 依赖注入上下文（由 Vid_panel_init 写入，之后只读） */
 static VidPanelCtx s_ctx = { 0, };
 
@@ -116,33 +107,6 @@ static Draw_image_data s_files_play_err_ok      = { 0, };
 #define VP_Z_ROW_TEXT VP_Z
 #define VP_Z_NOTE     0.60f
 
-/* Lay out str (parse + optimize) for drawing/measuring with s_font.
- * Uses the layout cache; falls back to parsing into s_tbuf (old path) if the string can not be cached.
- * The result must be used (measured / drawn) before the next p_text_layout() call.
- * Returns false if nothing could be laid out: the caller then skips this text. */
-static bool p_text_layout(const char *str, C2D_Text *out)
-{
-    if (!str || str[0] == '\0' || !out) return false;
-    if (Draw_text_cache_get(s_tcache, str, strlen(str), out)) return true;
-    if (!s_tbuf) return false;
-    /* Fallback: the result is used right away, so the buffer can be cleared first (no truncation). */
-    C2D_TextBufClear(s_tbuf);
-    if (!C2D_TextFontParse(out, s_font, s_tbuf, str)) return false;
-    C2D_TextOptimize(out);
-    return true;
-}
-
-/* Width as drawn. This citro2d measures with the system font's scale but draws with the scale of s_font;
- * the two differ when the fonts have different cell heights. */
-static float p_drawn_width(const C2D_Text *t, float scale)
-{
-    FINF_s *used = s_font ? C2D_FontGetInfo(s_font) : NULL;
-    FINF_s *sys = used ? C2D_FontGetInfo(NULL) : NULL;
-    if (used && sys && used->tglp && sys->tglp && used->tglp->cellHeight && sys->tglp->cellHeight)
-        scale *= (float)sys->tglp->cellHeight / (float)used->tglp->cellHeight;
-    return t->width * scale;
-}
-
 typedef enum { VP_LEFT, VP_CENTER, VP_RIGHT_ALIGN } VpAlign;
 
 static void p_rect(float x, float y, float w, float h, u32 color)
@@ -157,59 +121,14 @@ static u32 p_alpha(u32 color, float a)
     return (color & 0x00FFFFFFu) | (v << 24);
 }
 
-/* One line, vertically centered on cy. Returns its width. */
 static float p_text_z(const char *str, float x, float cy, float z, float scale, u32 color, VpAlign align)
 {
-    C2D_Text t;
-    if (!p_text_layout(str, &t)) return 0.0f;
-    float w = p_drawn_width(&t, scale);
-    if (align == VP_CENTER) x -= w * 0.5f;
-    else if (align == VP_RIGHT_ALIGN) x -= w;
-    /* Whole pixels keep the glyph edges sharp. */
-    C2D_DrawText(&t, C2D_WithColor, floorf(x + 0.5f), floorf(cy - 15.0f * scale + 0.5f), z, scale, scale, color);
-    return w;
+    return Font_label(str, x, cy, z, scale, color, (FontAlign)align);
 }
 
 static float p_text(const char *str, float x, float cy, float scale, u32 color, VpAlign align)
 {
     return p_text_z(str, x, cy, VP_Z, scale, color, align);
-}
-
-static float p_text_width(const char *str, float scale)
-{
-    C2D_Text t;
-    return p_text_layout(str, &t) ? p_drawn_width(&t, scale) : 0.0f;
-}
-
-/* Copy str, shortened with "..." when it is wider than max_w. Glyph widths only, nothing is parsed,
- * and the result is the same every frame so that it stays in the layout cache. */
-static const char *p_fit(const char *str, float scale, float max_w, char *out, size_t cap)
-{
-    FINF_s *info = C2D_FontGetInfo(s_font);
-    /* Citro2D scales every font to a 30 px cell (same as the subtitle measuring below). */
-    float k = scale * 30.0f / ((info && info->tglp && info->tglp->cellHeight)
-        ? (float)info->tglp->cellHeight : 30.0f);
-    charWidthInfo_s *dot = C2D_FontGetCharWidthInfo(s_font, C2D_FontGlyphIndexFromCodePoint(s_font, '.'));
-    float dots = 3.0f * (dot ? (float)dot->charWidth : 10.0f) * k;
-    float width = 0.0f;
-    size_t pos = 0, cut = 0;
-
-    while (str[pos]) {
-        uint32_t cp;
-        ssize_t len = decode_utf8(&cp, (const uint8_t *)&str[pos]);
-        if (len <= 0) break;
-        charWidthInfo_s *w = C2D_FontGetCharWidthInfo(s_font, C2D_FontGlyphIndexFromCodePoint(s_font, cp));
-        width += (w ? (float)w->charWidth : 30.0f) * k;
-        if (width > max_w) {
-            if (cut > cap - 4) cut = 0;
-            memcpy(out, str, cut);
-            strcpy(out + cut, "...");
-            return out;
-        }
-        pos += (size_t)len;
-        if (width + dots <= max_w) cut = pos;
-    }
-    return str;
 }
 
 /* Arrow tip pointing right (dir = 1) or left (dir = -1) */
@@ -368,8 +287,8 @@ static void p_draw_tabs(void)
         else
             key = (tab[i].panel == VID_PANEL_SETTING) ? "start" : "x";
 
-        float w = p_text_width(tab[i].label, VP_FONT_BODY);
-        float kw = key[0] ? p_text_width(key, VP_FONT_HINT) + 5.0f : 0.0f;
+        float w = Font_width(tab[i].label, VP_FONT_BODY);
+        float kw = key[0] ? Font_width(key, VP_FONT_HINT) + 5.0f : 0.0f;
         float x = (i == 0) ? (float)VP_MARGIN : (i == 2) ? (float)VP_RIGHT - w - kw
                                                          : ((float)VP_SCREEN_W - w - kw) * 0.5f;
         x = floorf(x + 0.5f);
@@ -388,7 +307,7 @@ static void p_draw_header(const char *title, bool can_go_back, const char *right
         p_chevron(x + 2, VP_HEADER_CY, -1, VP_COL_DIM);
         x += 13.0f;
     }
-    p_text(p_fit(title, VP_FONT_SMALL, 220.0f - x, fit, sizeof(fit)), x, VP_HEADER_CY, VP_FONT_SMALL, VP_COL_DIM, VP_LEFT);
+    p_text(Font_fit(title, VP_FONT_SMALL, 220.0f - x, fit, sizeof(fit)), x, VP_HEADER_CY, VP_FONT_SMALL, VP_COL_DIM, VP_LEFT);
     if (right)
         p_text(right, VP_RIGHT, VP_HEADER_CY, VP_FONT_SMALL, VP_COL_FAINT, VP_RIGHT_ALIGN);
 }
@@ -522,8 +441,6 @@ static void p_draw_files_play_error_overlay(void)
 {
     if (!s_files_play_err_visible)
         return;
-    if (!s_tbuf)
-        return;
     if (vid_player.skin == VID_SKIN_CLASSIC) {
         Vid_classic_draw_error();
         return;
@@ -653,7 +570,7 @@ static void draw_files_panel(void)
             playing_cy = cy;
 
         p_copy(name, sizeof(name), e->name, e->type == FS_DIR ? strlen(e->name) : p_split_ext(e->name, &ext));
-        p_text(p_fit(name, VP_FONT_BODY, VP_LIST_NAME_RIGHT - VP_MARGIN, fit, sizeof(fit)),
+        p_text(Font_fit(name, VP_FONT_BODY, VP_LIST_NAME_RIGHT - VP_MARGIN, fit, sizeof(fit)),
                VP_MARGIN, cy, VP_FONT_BODY, on ? VP_COL_TEXT : VP_COL_DIM, VP_LEFT);
         if (e->type == FS_DIR)
             p_chevron(VP_LIST_EXT_X - 4, cy, 1, on ? VP_COL_TEXT : VP_COL_FAINT);
@@ -680,7 +597,7 @@ static void p_draw_options(const VpSettingRowDesc *d, int value, float cy)
 {
     float x = VP_RIGHT;
     for (int k = 0; k < d->num_opts; k++)
-        x -= p_text_width(d->opt_labels[k], VP_FONT_BODY) + (k ? VP_SET_OPTION_GAP : 0.0f);
+        x -= Font_width(d->opt_labels[k], VP_FONT_BODY) + (k ? VP_SET_OPTION_GAP : 0.0f);
     for (int k = 0; k < d->num_opts; k++) {
         s_option_x[k] = x;
         x += p_text(d->opt_labels[k], x, cy, VP_FONT_BODY, k == value ? VP_COL_TEXT : VP_COL_FAINT, VP_LEFT) + VP_SET_OPTION_GAP;
@@ -717,7 +634,7 @@ static void draw_setting_panel(void)
                 break;
             case VP_SETTING_ROW_STEPPER: {
                 const float right = on ? VP_RIGHT - 14.0f : VP_RIGHT;
-                const float w = p_text(p_fit(text, VP_FONT_BODY, 150.0f, fit, sizeof(fit)), right, cy, VP_FONT_BODY, color, VP_RIGHT_ALIGN);
+                const float w = p_text(Font_fit(text, VP_FONT_BODY, 150.0f, fit, sizeof(fit)), right, cy, VP_FONT_BODY, color, VP_RIGHT_ALIGN);
                 if (!on) break;
                 p_chevron(floorf(right - w - 12.0f), cy, -1, VP_COL_DIM);
                 p_chevron(VP_SET_CHEVRON_X, cy, 1, VP_COL_DIM);
@@ -748,26 +665,6 @@ static void draw_setting_panel(void)
     p_draw_tabs();
 }
 
-/* Citro2D represents the already mapped regional font with NULL. All four
- * standard regions share one archive. Only non-native handles are owned here. */
-static bool p_load_panel_font(unsigned choice, C2D_Font *out)
-{
-    static const CFG_Region regions[VID_FONT_COUNT] = {
-        [VID_FONT_KOR] = CFG_REGION_KOR, [VID_FONT_STD] = CFG_REGION_JPN,
-        [VID_FONT_TWN] = CFG_REGION_TWN, [VID_FONT_CHN] = CFG_REGION_CHN,
-    };
-    *out = NULL;
-    u8 region;
-    if (choice >= VID_FONT_COUNT || R_FAILED(CFGU_SecureInfoGetRegion(&region)))
-        return false;
-    bool standard = region == CFG_REGION_JPN || region == CFG_REGION_USA ||
-                    region == CFG_REGION_EUR || region == CFG_REGION_AUS;
-    if (region == regions[choice] || (standard && choice == VID_FONT_STD))
-        return R_SUCCEEDED(fontEnsureMapped());
-    *out = C2D_FontLoadSystem(regions[choice]);
-    return *out != NULL;
-}
-
 /* ──────────────────────────────────────────────────────────────────────────────
  * Public API
  * ────────────────────────────────────────────────────────────────────────────*/
@@ -775,16 +672,7 @@ static bool p_load_panel_font(unsigned choice, C2D_Font *out)
 void Vid_panel_init(VidPanelCtx ctx)
 {
     s_ctx = ctx;
-    // Settings are read after panel initialization. Load only the saved choice
-    // on the first rendered frame.
-    s_applied_font = VID_FONT_COUNT;
-    s_font_unavailable = false;
-
-    s_tbuf = C2D_TextBufNew(VP_TEXT_BUF_CHARS);
     p_num_init();
-    /* Optional: on failure text is parsed every time as before. Bound to s_font: destroyed before it. */
-    s_tcache = Draw_text_cache_create(s_font, VP_TEXT_CACHE_GLYPHS);
-
     vid_panel_settings_init();
 
     {
@@ -805,100 +693,22 @@ void Vid_panel_init(VidPanelCtx ctx)
     s_files_play_err_ok.selected = false;
 }
 
-/* The top screens share one immutable layout per frame. Keep its buffer
- * separate from the menu cache, which can be recycled on any lookup. */
-static C2D_TextBuf sub_buf;
-static char sub_last[SUB_TEXT_CAP];
-static unsigned sub_size, sub_lines;
-static float sub_scale;
-static C2D_Text sub_rows[5];
-
-// The HID callback only publishes the choice. Wait for FrameBegin to finish
-// the previous GPU draw before retiring glyph sheets used by either screen.
-void Vid_panel_sync_font(void)
+bool Vid_panel_prepare_subtitle(int64_t ms)
 {
-    unsigned choice = __atomic_load_n(&vid_player.font_choice, __ATOMIC_ACQUIRE);
-    if (choice == s_applied_font) return;
-
-    Draw_text_cache_set_font(s_tcache, NULL);
-    Draw_set_text_font(NULL);
-    if (s_tbuf) C2D_TextBufClear(s_tbuf);
-    if (sub_buf) C2D_TextBufClear(sub_buf);
-    memset(sub_rows, 0, sizeof(sub_rows));
-    sub_size = sub_lines = 0;
-    if (s_font) C2D_FontFree(s_font);
-
-    // A missing archive leaves the mapped system font available for the UI.
-    // Never search other archives or replace individual characters.
-    s_font_unavailable = !p_load_panel_font(choice, &s_font);
-    s_applied_font = choice;
-    Draw_text_cache_set_font(s_tcache, s_font);
-    Draw_set_text_font(s_font);
-}
-
-
-bool Vid_panel_prepare_subtitle(int64_t ms, unsigned pixels)
-{
+    // A hint is optional. Only the subtitle provider knows the movie timeline.
+    static int64_t next_hint;
     char text[SUB_TEXT_CAP];
-    if (!VidSub_snapshot(ms, text)) return false;
-    if (sub_size == pixels && !strcmp(text, sub_last)) return sub_lines > 0;
-    if (!sub_buf) sub_buf = C2D_TextBufNew(512);
-    if (!sub_buf) return false;
-    C2D_TextBufClear(sub_buf);
-    strcpy(sub_last, text);
-    sub_size = pixels;
-    sub_lines = 0;
-    FINF_s *info = C2D_FontGetInfo(s_font);
-    // Citro2D scales every font to a 30 px cell. Measure raw advances with
-    // the same cell height to keep wrapping and drawing in agreement.
-    sub_scale = (float)pixels / 30.0f;
-    float advance_scale = (float)pixels / (info && info->tglp && info->tglp->cellHeight
-        ? (float)info->tglp->cellHeight : 30.0f);
-    char *line = text;
-    while (*line && sub_lines < sizeof(sub_rows)/sizeof(sub_rows[0])) {
-        char *p = line, *space = NULL;
-        float width = 0;
-        /* Word boundaries when available, glyph boundaries for CJK. */
-        while (*p && *p != '\n') {
-            uint32_t cp;
-            ssize_t len = decode_utf8(&cp, (const uint8_t *)p);
-            if (len <= 0) break;
-            int index = C2D_FontGlyphIndexFromCodePoint(s_font, cp);
-            charWidthInfo_s *w = C2D_FontGetCharWidthInfo(s_font, index);
-            width += (w ? (float)w->charWidth : 30.0f) * advance_scale;
-            if (*p == ' ') space = p;
-            if (width > 380.0f && p != line) {
-                if (space && space != line) p = space;
-                break;
-            }
-            p += len;
-        }
-        char saved = *p;
-        *p = 0;
-        C2D_Text *row = &sub_rows[sub_lines];
-        if (*line && C2D_TextFontParse(row, s_font, sub_buf, line)) {
-            C2D_TextOptimize(row);
-            ++sub_lines;
-        }
-        *p = saved;
-        if (!saved || (p == line && saved != '\n')) break;
-        line = p + (saved == '\n' || saved == ' ');
+    bool visible = VidSub_snapshot(ms, text) && Font_prepare_subtitle(text, 380);
+    if (ms >= next_hint || ms < next_hint - 250) {
+        next_hint = ms + 250;
+        if (VidSub_snapshot(ms + 850, text)) Font_prefetch(text);
     }
-    return sub_lines > 0;
+    return visible;
 }
 
 void Vid_panel_draw_subtitle(void)
 {
-    float y = 232.0f - (float)(sub_lines * (sub_size + 2));
-    static const int offset[][2] = {{-1,0},{1,0},{0,-1},{0,1},{0,0}};
-    for (unsigned i = 0; i < sub_lines; ++i) {
-        C2D_Text *row = &sub_rows[i];
-        float x = floorf(200.0f - row->width * sub_scale * 0.5f);
-        for (unsigned j = 0; j < 5; ++j)
-            C2D_DrawText(row, C2D_WithColor, x + (float)offset[j][0], y + (float)offset[j][1],
-                         VP_Z_ROW_TEXT, sub_scale, sub_scale, j == 4 ? 0xffffffffu : 0xff000000u);
-        y += (float)(sub_size + 2);
-    }
+    Font_draw_subtitle(200.0f, 232.0f, VP_Z_ROW_TEXT);
 }
 
 void Vid_panel_exit(void)
@@ -906,13 +716,7 @@ void Vid_panel_exit(void)
     if (s_unsaved_since) Vid_save_settings();
     s_unsaved_since = 0;
     Vid_skin_exit();
-    if (sub_buf) { C2D_TextBufDelete(sub_buf); sub_buf = NULL; }
-    sub_lines = sub_size = 0;
     p_num_exit();
-    Draw_text_cache_destroy(s_tcache); s_tcache = NULL;
-    if (s_tbuf) { C2D_TextBufDelete(s_tbuf); s_tbuf = NULL; }
-    Draw_set_text_font(NULL);
-    if (s_font)  { C2D_FontFree(s_font);        s_font  = NULL; }
     s_touch_x0 = s_touch_y0 = -1;
     s_quick_menu_open = false;
     s_files_play_err_visible     = false;
@@ -921,7 +725,7 @@ void Vid_panel_exit(void)
 
 void Vid_panel_draw_overlay(void)
 {
-    if (!s_quick_menu_open || !s_tbuf) return;
+    if (!s_quick_menu_open) return;
     if (vid_player.panel != VID_PANEL_SETTING) return;
 
     C2D_DrawRectSolid(0, 0, VP_Z_NOTE, VP_SCREEN_W, VP_SCREEN_H, VP_COL_BG);
@@ -958,13 +762,13 @@ static float p_ratio(double pos, double duration)
 
 static void draw_player_panel(void)
 {
-    const bool mod = vid_player.ui_mod;
+    const bool osd = vid_player.osd;
     const u64 now = osGetTime();
     char name[FS_NAME_LEN], fit[FS_NAME_LEN], buf[64];
 
     if (vid_player.state == PLAYER_STATE_IDLE) {
         s_seek_x = -1;
-        if (!mod) {
+        if (!osd) {
             /* The same instrument, not lit. */
             p_text("nothing playing", VP_MARGIN, VP_PLAYER_TITLE_CY, VP_FONT_TITLE, VP_COL_TEXT, VP_LEFT);
             p_text("choose a video in files", VP_MARGIN, VP_PLAYER_META_CY, VP_FONT_SMALL, VP_COL_FAINT, VP_LEFT);
@@ -978,8 +782,10 @@ static void draw_player_panel(void)
     const VidSeekEngineView sv = VidSeekEngine_get_view();
     const char *ext;
     p_copy(name, sizeof(name), vid_player.file.name, p_split_ext(vid_player.file.name, &ext));
-    p_text(p_fit(name, VP_FONT_TITLE, VP_RIGHT - VP_MARGIN, fit, sizeof(fit)), VP_MARGIN,
-           mod ? VP_PLAYER_MOD_TITLE_CY : VP_PLAYER_TITLE_CY, VP_FONT_TITLE, VP_COL_TEXT, VP_LEFT);
+    Font_file_text(true);
+    p_text(Font_fit(name, VP_FONT_TITLE, VP_RIGHT - VP_MARGIN, fit, sizeof(fit)), VP_MARGIN,
+           osd ? VP_PLAYER_OSD_TITLE_CY : VP_PLAYER_TITLE_CY, VP_FONT_TITLE, VP_COL_TEXT, VP_LEFT);
+    Font_file_text(false);
 
     const bool paused = vid_player.state == PLAYER_STATE_PREPARE_PLAYING || vid_player.user_playback_paused;
     const bool preview = sv.is_drag_active && sv.duration_ms > 0.0;
@@ -989,10 +795,10 @@ static void draw_player_panel(void)
     if (volume_msg || sub_msg)
         Draw_set_refresh_needed(true);
 
-    if (mod) {
+    if (osd) {
         snprintf(buf, sizeof(buf), "%02" PRIu32 "fps", (uint32_t)Draw_query_fps());
-        p_text(buf, VP_RIGHT, VP_PLAYER_STATUS_Y + 6, VP_FONT_HINT, VP_COL_TEXT, VP_RIGHT_ALIGN);
-        p_num(glyph, VP_PLAYER_MOD_PLAY_X, VP_PLAYER_SUB_CY - 11, 0.5f, VP_COL_TEXT);
+        Font_osd(buf, VP_RIGHT, VP_PLAYER_STATUS_Y, VP_Z, VP_COL_TEXT, FONT_RIGHT);
+        p_num(glyph, VP_PLAYER_OSD_PLAY_X, VP_PLAYER_SUB_CY - 11, 0.5f, VP_COL_TEXT);
         p_clock(sv.display_pos_ms, hours, '\0', buf, sizeof(buf));
         float w = p_text(buf, VP_MARGIN, VP_PLAYER_SUB_CY, VP_FONT_SMALL, VP_COL_TEXT, VP_LEFT);
         char status[32];
@@ -1160,11 +966,13 @@ void Vid_panel_toggle_subtitles(void)
 
 void Vid_panel_draw_bottom(void)
 {
-    if (!s_tbuf) return;
-    C2D_TextBufClear(s_tbuf);
 
     switch (vid_player.panel) {
-        case VID_PANEL_FILES:   draw_files_panel();   break;
+        case VID_PANEL_FILES:
+            Font_file_text(true);
+            draw_files_panel();
+            Font_file_text(false);
+            break;
         case VID_PANEL_SETTING: draw_setting_panel(); break;
         default: break;
     }
@@ -1285,8 +1093,8 @@ static bool hit_header_back(int px, int py)
 
 static bool hit_play(int px, int py)
 {
-    if (vid_player.ui_mod)
-        return px >= VP_PLAYER_MOD_PLAY_HIT_X && px < VP_PLAYER_MOD_PLAY_HIT_X + VP_PLAYER_MOD_PLAY_HIT_W
+    if (vid_player.osd)
+        return px >= VP_PLAYER_OSD_PLAY_HIT_X && px < VP_PLAYER_OSD_PLAY_HIT_X + VP_PLAYER_OSD_PLAY_HIT_W
             && py >= VP_PROGRESS_HIT_TOP + VP_PROGRESS_HIT_H && py < VP_TAB_Y;
     return px >= VP_PLAYER_PLAY_HIT_X && py >= VP_PLAYER_PLAY_HIT_Y && py < VP_PLAYER_PLAY_HIT_Y + VP_PLAYER_PLAY_HIT_H;
 }
@@ -1638,7 +1446,7 @@ void Vid_panel_settings_kbd_use(void)
     else vid_panel_settings_use(vid_panel_settings_get_selected());
 }
 
-/* Codec / res / decode / CPU / SBS / preview thumbnail — only when ui mod on */
+/* Codec / res / decode / CPU / SBS / preview thumbnail — only when OSD on */
 static void p_draw_status(const VidStatusStyle *style)
 {
     /* 底屏坐标偏移（与 vid_draw.c 保持一致：x-=40, y-=240） */
@@ -1668,7 +1476,6 @@ void Vid_panel_draw_bottom_screen(bool     is_bottom_lcd_on,
 
     if (Vid_skin_on())
     {
-        C2D_TextBufClear(s_tbuf);
         Vid_skin_draw_bottom();
         if (is_err_shown)
             Util_err_draw();
@@ -1677,8 +1484,7 @@ void Vid_panel_draw_bottom_screen(bool     is_bottom_lcd_on,
     else if (vid_player.skin == VID_SKIN_CLASSIC)
     {
         Draw_screen_ready(DRAW_SCREEN_BOTTOM, DEF_DRAW_BLACK);
-        C2D_TextBufClear(s_tbuf);
-        if (vid_player.panel == VID_PANEL_PLAYER && vid_player.ui_mod)
+        if (vid_player.panel == VID_PANEL_PLAYER && vid_player.osd)
             p_draw_status(&vid_classic_status);
         Vid_classic_draw_bottom();
         if (is_err_shown)
@@ -1701,7 +1507,7 @@ void Vid_panel_draw_bottom_screen(bool     is_bottom_lcd_on,
         /* PLAYER 面板 */
         Draw_screen_ready(DRAW_SCREEN_BOTTOM, VP_COL_BG);
 
-        if (vid_player.ui_mod)
+        if (vid_player.osd)
         {
             const VidStatusStyle style = {
                 .x = VP_MARGIN, .step = 76, .y = VP_PLAYER_STATUS_Y, .bar_x = 34, .bar_w = 236, .bar_h = 3, .percent_x = 278,
@@ -1709,7 +1515,6 @@ void Vid_panel_draw_bottom_screen(bool     is_bottom_lcd_on,
             };
             p_draw_status(&style);
         }
-        C2D_TextBufClear(s_tbuf);
         draw_player_panel();
 
         if (is_err_shown)
@@ -1727,33 +1532,16 @@ float Vid_ui_text(const char *str, float x, float cy, float scale, u32 color, in
     return p_text(str, x, cy, scale, color, (VpAlign)align);
 }
 
-float Vid_ui_text_width(const char *str, float scale) { return p_text_width(str, scale); }
+float Vid_ui_text_width(const char *str, float scale) { return Font_width(str, scale); }
 
 const char *Vid_ui_fit(const char *str, float scale, float max_w, char *out, size_t cap)
 {
-    return p_fit(str, scale, max_w, out, cap);
+    return Font_fit(str, scale, max_w, out, cap);
 }
 
 size_t Vid_ui_line(const char *str, float scale, float max_w)
 {
-    FINF_s *info = C2D_FontGetInfo(s_font);
-    float k = scale * 30.0f / ((info && info->tglp && info->tglp->cellHeight)
-        ? (float)info->tglp->cellHeight : 30.0f);
-    float width = 0.0f;
-    size_t pos = 0, space = 0;
-    while (str[pos] && str[pos] != '\n') {
-        uint32_t cp;
-        ssize_t len = decode_utf8(&cp, (const uint8_t *)&str[pos]);
-        if (len <= 0) break;
-        charWidthInfo_s *w = C2D_FontGetCharWidthInfo(s_font, C2D_FontGlyphIndexFromCodePoint(s_font, cp));
-        width += (w ? (float)w->charWidth : 30.0f) * k;
-        if (cp == ' ') space = pos;
-        if (width > max_w && pos) return space ? space : pos;
-        pos += (size_t)len;
-        /* File names often have no spaces. */
-        if (cp == '-' || cp == '_' || cp == '.') space = pos;
-    }
-    return pos;
+    return Font_line(str, scale, max_w);
 }
 
 float Vid_ui_num(const char *str, float x, float y, float size, u32 color) { return p_num(str, x, y, size, color); }
@@ -1791,7 +1579,7 @@ void Vid_ui_title(const char *file_name, char *out, size_t cap)
     p_copy(out, cap, file_name, len);
 }
 
-bool  Vid_ui_font_missing(void)   { return s_font_unavailable; }
+bool  Vid_ui_font_missing(void)   { return Font_unavailable(); }
 bool  Vid_ui_about_open(void)     { return s_quick_menu_open; }
 bool  Vid_ui_error_open(void)     { return s_files_play_err_visible; }
 bool  Vid_ui_volume_shown(void)   { return osGetTime() < s_volume_until; }

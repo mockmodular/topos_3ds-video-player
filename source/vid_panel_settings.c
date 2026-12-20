@@ -82,12 +82,14 @@ static const VpSettingRowDesc s_subtitle_rows[] = {
     CHOICE (VP_SETTING_ID_SUB_ENABLE,   "show", 2, "off", "on"),
     CHOICE (VP_SETTING_ID_SUB_PRIORITY, "use first", 2, "internal", "external"),
     STEPPER(VP_SETTING_ID_SUB_LANGUAGE, "language"),
-    SLIDER (VP_SETTING_ID_SUB_SIZE,     "text size (px)", 12, 24),
+    CHOICE (VP_SETTING_ID_SUB_SARASA_SIZE, "sarasa size", 3, "14", "16", "18"),
+    SLIDER (VP_SETTING_ID_SUB_SIZE,     "system size", 12, 24),
 };
 
 static const VpSettingRowDesc s_system_rows[] = {
     CHOICE (VP_SETTING_ID_FS_BROWSER_ROOT, "start folder", 2, "/movies", "sd root"),
-    CHOICE (VP_SETTING_ID_FONT,            "font", VID_FONT_COUNT, "kor", "std", "twn", "chn"),
+    CHOICE (VP_SETTING_ID_FONT_SOURCE,     "font", 2, "system", "sarasa"),
+    CHOICE (VP_SETTING_ID_FONT,            "region", VID_FONT_COUNT, "kor", "std", "twn", "chn"),
     CHOICE (VP_SETTING_ID_AUTO_DIM_5S,     "auto dim (5s)", 2, "off", "on"),
     CHOICE (VP_SETTING_ID_ECO_MODE,        "eco mode", 2, "off", "on"),
 };
@@ -99,7 +101,7 @@ static const VpSettingRowDesc s_decoder_rows[] = {
     CHOICE (VP_SETTING_ID_FAKE_MODEL,      "fake model", 3, "off", "o3ds", "n3ds"),
     CHOICE (VP_SETTING_ID_SW_SE1_NO_AUDIO, "play audio", 2, "off", "on"),
     CHOICE (VP_SETTING_ID_SW_SE1_NO_VIDEO, "play video", 2, "off", "on"),
-    CHOICE (VP_SETTING_ID_UI_MOD,          "player info", 2, "off", "on"), /* last: see page_rows() */
+    CHOICE (VP_SETTING_ID_OSD,             "osd", 2, "off", "on"), /* last: see page_rows() */
 };
 
 #define COUNT(rows) ((int)(sizeof(rows) / sizeof((rows)[0])))
@@ -128,7 +130,7 @@ static const VpSettingRowDesc *page_rows(int *count_out)
     int n = s_pages[s_subpage].count;
     const VpSettingRowDesc *rows = s_pages[s_subpage].rows;
     const VpSettingId last = rows[n - 1].id;
-    if ((last == VP_SETTING_ID_PAD_TURN && vid_player.skin != VID_SKIN_FIBRE) || (last == VP_SETTING_ID_UI_MOD && Vid_skin_on()))
+    if ((last == VP_SETTING_ID_PAD_TURN && vid_player.skin != VID_SKIN_FIBRE) || (last == VP_SETTING_ID_OSD && Vid_skin_on()))
         n--;
     *count_out = n;
     return rows;
@@ -160,11 +162,13 @@ static int get_value(VpSettingId id)
 {
     Sem_config cfg = { 0, };
     switch (id) {
+        case VP_SETTING_ID_FONT_SOURCE: return __atomic_load_n(&vid_player.sarasa, __ATOMIC_ACQUIRE);
         case VP_SETTING_ID_FONT: return __atomic_load_n(&vid_player.font_choice, __ATOMIC_ACQUIRE);
         case VP_SETTING_ID_SKIN: return vid_player.skin;
         case VP_SETTING_ID_PAD_TURN: return vid_player.pad_turn;
         case VP_SETTING_ID_SUB_ENABLE: return vid_player.subtitles.enabled;
         case VP_SETTING_ID_SUB_PRIORITY: return vid_player.subtitles.external;
+        case VP_SETTING_ID_SUB_SARASA_SIZE: return (vid_player.subtitles.sarasa_pixels - 14) / 2;
         case VP_SETTING_ID_SUB_SIZE: return vid_player.subtitles.pixels;
         case VP_SETTING_ID_SUB_LANGUAGE: return -1;
         case VP_SETTING_ID_AUTO_DIM_5S:
@@ -202,8 +206,8 @@ static int get_value(VpSettingId id)
             return vid_player.seek_exact ? 0 : 1;
         case VP_SETTING_ID_FS_BROWSER_ROOT:
             return (vid_player.fs_browser_root_mode == VID_FS_BROWSER_ROOT_MOVIE) ? 0 : 1;
-        case VP_SETTING_ID_UI_MOD:
-            return vid_player.ui_mod ? 1 : 0;
+        case VP_SETTING_ID_OSD:
+            return vid_player.osd ? 1 : 0;
         case VP_SETTING_ID_SW_TEX_FILTER: {
             int m = (int)vid_player.texture_filter_mode;
             if (m < 0 || m > 2) m = (int)VID_TEX_FILTER_AUTO;
@@ -233,6 +237,10 @@ static void set_value(VpSettingId id, int v)
 {
     Sem_config cfg = { 0, };
     switch (id) {
+        case VP_SETTING_ID_FONT_SOURCE:
+            __atomic_store_n(&vid_player.sarasa, v != 0, __ATOMIC_RELEASE);
+            Draw_set_refresh_needed(true);
+            break;
         case VP_SETTING_ID_FONT:
             if (v < 0 || v >= VID_FONT_COUNT) break;
             __atomic_store_n(&vid_player.font_choice, (uint8_t)v, __ATOMIC_RELEASE);
@@ -250,11 +258,14 @@ static void set_value(VpSettingId id, int v)
             break;
         case VP_SETTING_ID_SUB_ENABLE:
         case VP_SETTING_ID_SUB_PRIORITY:
+        case VP_SETTING_ID_SUB_SARASA_SIZE:
         case VP_SETTING_ID_SUB_SIZE:
         case VP_SETTING_ID_SUB_LANGUAGE: {
             VidSubPrefs *prefs = &vid_player.subtitles;
             if (id == VP_SETTING_ID_SUB_LANGUAGE)
                 VidSub_step(prefs, v ? 1 : -1);
+            else if (id == VP_SETTING_ID_SUB_SARASA_SIZE)
+                prefs->sarasa_pixels = (uint8_t)(14 + (v < 0 ? 0 : v > 2 ? 2 : v) * 2);
             else if (id == VP_SETTING_ID_SUB_SIZE)
                 prefs->pixels = (uint8_t)(v < 12 ? 12 : v > 24 ? 24 : v);
             else {
@@ -324,11 +335,11 @@ static void set_value(VpSettingId id, int v)
             Vid_panel_files_on_root_mode_changed();
             break;
         }
-        case VP_SETTING_ID_UI_MOD: {
+        case VP_SETTING_ID_OSD: {
             int m = v;
             if (m < 0) m = 0;
             if (m > 1) m = 1;
-            vid_player.ui_mod = (m == 1);
+            vid_player.osd = (m == 1);
             Vid_panel_player_invalidate_cpu_bar_layout();
             break;
         }
@@ -401,7 +412,7 @@ const char *vid_panel_settings_value_text(int row, char *buf, size_t cap)
             snprintf(buf, cap, "%d", get_value(d->id));
             break;
         case VP_SETTING_ROW_CHOICE:
-            snprintf(buf, cap, "%s%s", option_text(d), d->id == VP_SETTING_ID_FONT && Vid_ui_font_missing() ? " (missing)" : "");
+            snprintf(buf, cap, "%s%s", option_text(d), d->id == VP_SETTING_ID_FONT_SOURCE && Vid_ui_font_missing() ? " (missing)" : "");
             break;
         case VP_SETTING_ROW_SUBMENU:
             /* What you would otherwise have to open the page for. */
@@ -410,7 +421,7 @@ const char *vid_panel_settings_value_text(int row, char *buf, size_t cap)
             else if (d->id == VP_SETTING_ID_ENTER_PICTURE)
                 snprintf(buf, cap, "%s, %s", option_text(&s_picture_rows[0]), option_text(&s_picture_rows[1]));
             else if (d->id == VP_SETTING_ID_ENTER_SUBTITLES && vid_player.subtitles.enabled)
-                snprintf(buf, cap, "on, %u px", (unsigned)vid_player.subtitles.pixels);
+                snprintf(buf, cap, "on, %u px", (unsigned)(get_value(VP_SETTING_ID_FONT_SOURCE) ? vid_player.subtitles.sarasa_pixels : vid_player.subtitles.pixels));
             else if (d->id == VP_SETTING_ID_ENTER_SUBTITLES)
                 snprintf(buf, cap, "off");
             else if (d->id == VP_SETTING_ID_ENTER_SYSTEM)
@@ -529,9 +540,11 @@ const char *vid_panel_settings_hint(VpSettingId id)
         case VP_SETTING_ID_SUB_ENABLE:       return "press y in the player to switch";
         case VP_SETTING_ID_SUB_PRIORITY:     return "in the video, or a file next to it";
         case VP_SETTING_ID_SUB_LANGUAGE:     return "subtitle track inside the video";
-        case VP_SETTING_ID_SUB_SIZE:         return "size on the top screen";
+        case VP_SETTING_ID_SUB_SARASA_SIZE:  return "subtitle pixels when font is sarasa";
+        case VP_SETTING_ID_SUB_SIZE:         return "subtitle pixels when font is system";
         case VP_SETTING_ID_FS_BROWSER_ROOT:  return "where the file list starts";
-        case VP_SETTING_ID_FONT:             return "system font for all text";
+        case VP_SETTING_ID_FONT_SOURCE:      return "for the whole player";
+        case VP_SETTING_ID_FONT:             return "only for the system font";
         case VP_SETTING_ID_AUTO_DIM_5S:      return "turn this screen off after 5 seconds";
         case VP_SETTING_ID_ECO_MODE:         return "redraw less to save battery";
         case VP_SETTING_ID_ADV_HW_DECODE:    return "h.264 on new 3ds, if the file allows it";
@@ -540,7 +553,7 @@ const char *vid_panel_settings_hint(VpSettingId id)
         case VP_SETTING_ID_FAKE_MODEL:       return "for testing only";
         case VP_SETTING_ID_SW_SE1_NO_AUDIO:  return "off: play without sound";
         case VP_SETTING_ID_SW_SE1_NO_VIDEO:  return "off: play sound only";
-        case VP_SETTING_ID_UI_MOD:           return "codec, speed and memory in the player";
+        case VP_SETTING_ID_OSD:              return "codec, speed and memory in the player";
     }
     return "";
 }

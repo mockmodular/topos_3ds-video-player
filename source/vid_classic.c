@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "system/draw/draw.h"
+#include "system/font.h"
 #include "vid_cmd.h"
 #include "vid_panel.h"
 #include "vid_panel_draw.h"
@@ -188,15 +189,17 @@ static void p_draw_player(void)
     char now[24], all[24], text[64];
 
     p_strips();
+    Font_file_text(!idle);
     p_title(idle ? "no video open" : vid_player.file.name, idle ? COL_DIM : COL_TEXT);
+    Font_file_text(false);
     p_button(BTN_TOP_RIGHT, "setting", "(s)", true);
     const bool paused = vid_player.state == PLAYER_STATE_PREPARE_PLAYING || vid_player.user_playback_paused;
     p_button(BTN_FOOT_LEFT, idle || paused ? "play" : "pause", "(a)", !idle);
     p_button(BTN_FOOT_RIGHT, "file", "(x)", true);
 
-    if (vid_player.ui_mod) {
+    if (vid_player.osd) {
         snprintf(text, sizeof(text), "%02ufps", (unsigned)Draw_query_fps());
-        Vid_ui_text(text, TEXT_R, vid_classic_status.y + 6, 0.36f, COL_DIM, VID_UI_RIGHT);
+        Font_osd(text, TEXT_R, vid_classic_status.y, 0.5f, COL_DIM, FONT_RIGHT);
     }
 
     Vid_ui_rect(BAR_X, BAR_Y, BAR_W, BAR_H, COL_LINE);
@@ -318,7 +321,11 @@ void Vid_classic_draw_error(void)
 void Vid_classic_draw_bottom(void)
 {
     switch (vid_player.panel) {
-        case VID_PANEL_FILES: p_draw_files(); break;
+        case VID_PANEL_FILES:
+            Font_file_text(true);
+            p_draw_files();
+            Font_file_text(false);
+            break;
         case VID_PANEL_SETTING:
             p_draw_settings();
             if (Vid_ui_about_open()) p_message("software created by", COL_DIM, "William Lawvere", 0.64f, COL_TEXT, 108);

@@ -1,6 +1,6 @@
 //Includes.
 #include "system/draw/draw.h"
-#include "system/draw/text_cache.h"
+#include "system/font.h"
 
 #include <inttypes.h>
 #include <math.h>
@@ -71,119 +71,6 @@ static Draw_image_data util_draw_battery_charge_icon_image[1] = { 0, };
 static Draw_image_data util_draw_eco_image[2] = { 0, };
 static Draw_image_data util_draw_bot_ui = { 0, };
 static Draw_image_data util_draw_empty_image = { 0, };
-static C2D_TextBuf util_draw_text_buf = NULL;
-static C2D_Font util_draw_font = NULL;
-// The text cache is optional. Both paths use the same borrowed font.
-static Draw_text_cache* util_draw_text_cache = NULL;
-//Glyph capacity of the layout cache (a full screen of UI text fits; when full it is cleared and refilled).
-#define DRAW_TEXT_CACHE_GLYPHS	(size_t)(2048)
-
-void Draw_set_text_font(C2D_Font font)
-{
-	if(util_draw_font == font) return;
-	Draw_text_cache_set_font(util_draw_text_cache, font);
-	if(util_draw_text_buf) C2D_TextBufClear(util_draw_text_buf);
-	util_draw_font = font;
-}
-
-static uint32_t draw_abgr_to_c2d_color(uint32_t abgr8888)
-{
-	uint8_t a = (uint8_t)(abgr8888 >> 24);
-	uint8_t b = (uint8_t)(abgr8888 >> 16);
-	uint8_t g = (uint8_t)(abgr8888 >> 8);
-	uint8_t r = (uint8_t)abgr8888;
-	return C2D_Color32(r, g, b, a);
-}
-
-/* 将一行 UTF-8（无 \\n）解析到 util_draw_text_buf 并测量；失败则宽高为 0。 */
-static void draw_measure_line(const char* line_start, size_t line_len, float sx, float sy, float* out_w, float* out_h)
-{
-	C2D_Text t = { 0, };
-
-	if(!util_draw_text_buf || !line_start || !out_w || !out_h)
-	{
-		if(out_w)
-			*out_w = 0;
-		if(out_h)
-			*out_h = 0;
-		return;
-	}
-
-	*out_w = 0;
-	*out_h = 0;
-
-	if(line_len == 0)
-		return;
-
-	if(Draw_text_cache_get(util_draw_text_cache, line_start, line_len, &t))
-	{
-		C2D_TextGetDimensions(&t, sx, sy, out_w, out_h);
-		return;
-	}
-
-	{
-		char* copy = malloc(line_len + 1);
-		if(!copy)
-			return;
-		memcpy(copy, line_start, line_len);
-		copy[line_len] = '\0';
-
-		C2D_TextBufClear(util_draw_text_buf);
-		if(C2D_TextFontParse(&t, util_draw_font, util_draw_text_buf, copy) == NULL)
-		{
-			free(copy);
-			return;
-		}
-		free(copy);
-	}
-
-	C2D_TextOptimize(&t);
-	C2D_TextGetDimensions(&t, sx, sy, out_w, out_h);
-}
-
-static void draw_line_c2d(const char* line_start, size_t line_len, float x, float y, float z, float sx, float sy, uint32_t abgr8888)
-{
-	C2D_Text t = { 0, };
-	char* copy;
-
-	if(!util_draw_text_buf || !line_start)
-		return;
-
-	if(line_len == 0)
-		return;
-
-	if(Draw_text_cache_get(util_draw_text_cache, line_start, line_len, &t))
-	{
-		if(abgr8888 == DEF_DRAW_NO_COLOR)
-			C2D_DrawText(&t, C2D_AlignLeft, x, y, z, sx, sy);
-		else
-			C2D_DrawText(&t, C2D_AlignLeft | C2D_WithColor, x, y, z, sx, sy, draw_abgr_to_c2d_color(abgr8888));
-		return;
-	}
-
-	copy = malloc(line_len + 1);
-	if(!copy)
-		return;
-	memcpy(copy, line_start, line_len);
-	copy[line_len] = '\0';
-
-	C2D_TextBufClear(util_draw_text_buf);
-	if(C2D_TextFontParse(&t, util_draw_font, util_draw_text_buf, copy) == NULL)
-	{
-		free(copy);
-		return;
-	}
-	free(copy);
-
-	C2D_TextOptimize(&t);
-
-	if(abgr8888 == DEF_DRAW_NO_COLOR)
-		C2D_DrawText(&t, C2D_AlignLeft, x, y, z, sx, sy);
-	else
-		C2D_DrawText(&t, C2D_AlignLeft | C2D_WithColor, x, y, z, sx, sy, draw_abgr_to_c2d_color(abgr8888));
-}
-
-//Code.
 uint32_t Draw_init(bool _3d)
 {
 	uint32_t result = DEF_ERR_OTHER;
@@ -219,15 +106,12 @@ uint32_t Draw_init(bool _3d)
 
 	C2D_Prepare();
 
-	util_draw_text_buf = C2D_TextBufNew(8192);
-	if(!util_draw_text_buf)
+	if(!Font_init())
 	{
 		result = DEF_ERR_OTHER;
-		DEF_LOG_RESULT(C2D_TextBufNew, false, result);
+		DEF_LOG_RESULT(Font_init, false, result);
 		goto error_other;
 	}
-	//Optional: on failure text is just laid out every time (old behavior).
-	util_draw_text_cache = Draw_text_cache_create(util_draw_font, DRAW_TEXT_CACHE_GLYPHS);
 
 	util_draw_screen[DRAW_SCREEN_TOP_LEFT] = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
 	util_draw_screen[DRAW_SCREEN_BOTTOM] = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
@@ -304,13 +188,7 @@ uint32_t Draw_init(bool _3d)
 	return DEF_ERR_ALREADY_INITIALIZED;
 
 	error_other:
-	Draw_text_cache_destroy(util_draw_text_cache);
-	util_draw_text_cache = NULL;
-	if(util_draw_text_buf)
-	{
-		C2D_TextBufDelete(util_draw_text_buf);
-		util_draw_text_buf = NULL;
-	}
+	Font_shutdown();
 	C2D_Fini();
 	C3D_Fini();
 	Util_sync_destroy(&util_draw_need_refresh_mutex);
@@ -326,13 +204,7 @@ uint32_t Draw_reinit(bool _3d)
 	//Not sure why.
 	gspWaitForVBlank();
 	gspWaitForVBlank();
-	Draw_text_cache_destroy(util_draw_text_cache);
-	util_draw_text_cache = NULL;
-	if(util_draw_text_buf)
-	{
-		C2D_TextBufDelete(util_draw_text_buf);
-		util_draw_text_buf = NULL;
-	}
+	Font_shutdown();
 	C2D_Fini();
 	C3D_Fini();
 
@@ -352,14 +224,11 @@ uint32_t Draw_reinit(bool _3d)
 	}
 
 	C2D_Prepare();
-	util_draw_text_buf = C2D_TextBufNew(8192);
-	if(!util_draw_text_buf)
+	if(!Font_init())
 	{
-		DEF_LOG_RESULT(C2D_TextBufNew, false, DEF_ERR_OTHER);
+		DEF_LOG_RESULT(Font_init, false, DEF_ERR_OTHER);
 		goto error_other;
 	}
-	//Optional: on failure text is just laid out every time (old behavior).
-	util_draw_text_cache = Draw_text_cache_create(util_draw_font, DRAW_TEXT_CACHE_GLYPHS);
 
 	util_draw_screen[DRAW_SCREEN_TOP_LEFT] = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
 	util_draw_screen[DRAW_SCREEN_BOTTOM] = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
@@ -379,13 +248,7 @@ uint32_t Draw_reinit(bool _3d)
 
 	error_other:
 	util_draw_init = false;
-	Draw_text_cache_destroy(util_draw_text_cache);
-	util_draw_text_cache = NULL;
-	if(util_draw_text_buf)
-	{
-		C2D_TextBufDelete(util_draw_text_buf);
-		util_draw_text_buf = NULL;
-	}
+	Font_shutdown();
 	C2D_Fini();
 	C3D_Fini();
 	Util_sync_destroy(&util_draw_need_refresh_mutex);
@@ -401,18 +264,11 @@ void Draw_exit(void)
 	for (uint32_t i = 0; i < 128; i++)
 		Draw_free_texture(i);
 
-	Draw_text_cache_destroy(util_draw_text_cache);
-	util_draw_text_cache = NULL;
-	if(util_draw_text_buf)
-	{
-		C2D_TextBufDelete(util_draw_text_buf);
-		util_draw_text_buf = NULL;
-	}
-
 	//Without calling gspWaitForVBlank() twice before calling C3D_Fini(), it may hang in C3D_Fini().
 	//Not sure why.
 	gspWaitForVBlank();
 	gspWaitForVBlank();
+	Font_shutdown();
 	C2D_Fini();
 	C3D_Fini();
 	gfxExit();
@@ -778,7 +634,7 @@ void Draw_get_text_size(const char* text, float text_size_x, float text_size_y, 
 		size_t len = nl ? (size_t)(nl - p) : strlen(p);
 		float w, h;
 
-		draw_measure_line(p, len, sx, sy, &w, &h);
+		Font_measure_span(p, len, sx, sy, &w, &h);
 		{
 			float lh = fmaxf(h, 25.0f * sy);
 			if(w > used_x_max)
@@ -1159,7 +1015,7 @@ Draw_text_align_y y_align, float box_size_x, float box_size_y, Draw_background t
 			float w, h;
 			float lh;
 
-			draw_measure_line(q, len, sx, sy, &w, &h);
+			Font_measure_span(q, len, sx, sy, &w, &h);
 			lh = fmaxf(h, 25.0f * sy);
 			if(w > used_x_max)
 				used_x_max = w;
@@ -1220,9 +1076,9 @@ Draw_text_align_y y_align, float box_size_x, float box_size_y, Draw_background t
 			size_t len = nl ? (size_t)(nl - q) : strlen(q);
 			float w_line, h;
 
-			draw_measure_line(q, len, sx, sy, &w_line, &h);
+			Font_measure_span(q, len, sx, sy, &w_line, &h);
 			(void)w_line;
-			draw_line_c2d(q, len, draw_x, y, 0.5f, sx, sy, abgr8888);
+			Font_draw_span(q, len, draw_x, y, 0.5f, sx, sy, abgr8888);
 
 			y += fmaxf(h, 25.0f * sy);
 

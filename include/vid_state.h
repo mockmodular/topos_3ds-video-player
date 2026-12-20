@@ -2,6 +2,7 @@
 #define DEF_VID_STATE_HPP
 
 #include "vid_subtitle.h"
+#include "system/font.h"
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -94,10 +95,9 @@
 #define SETTINGS_ELEMENTS_V18						(uint8_t)(35)
 #define SETTINGS_ELEMENTS_V19						(uint8_t)(36)
 #define SETTINGS_ELEMENTS_V20						(uint8_t)(38)
-#define SETTINGS_ELEMENTS_NEWEST					(uint8_t)(SETTINGS_ELEMENTS_V20)
-
-// Saved as field 35. Keep these values in the same order as the Custom row.
-enum { VID_FONT_KOR, VID_FONT_STD, VID_FONT_TWN, VID_FONT_CHN, VID_FONT_COUNT };
+#define SETTINGS_ELEMENTS_V21						(uint8_t)(39)
+#define SETTINGS_ELEMENTS_V22						(uint8_t)(40)
+#define SETTINGS_ELEMENTS_NEWEST					(uint8_t)(SETTINGS_ELEMENTS_V22)
 
 /* File browser top level: TF root vs sdmc:/movies（若不存在则尝试旧名 sdmc:/movie）。 */
 #define VID_FS_BROWSER_ROOT_MOVIE					(uint8_t)(0)
@@ -291,12 +291,13 @@ typedef struct
 	//Settings (can be changed while playing videos).
 	bool auto_dim_5s;
 	uint8_t fs_browser_root_mode;	/* VID_FS_BROWSER_ROOT_MOVIE or VID_FS_BROWSER_ROOT_TF */
-	bool    ui_mod;			/* true = full bottom-screen info (codec/cpu/fps/thumb…); false = progress+time+seek+chrome buttons only */
+	bool    osd;			/* true = full bottom-screen info (codec/cpu/fps/thumb…); false = progress+time+seek+chrome buttons only */
 	uint8_t texture_filter_mode;	/* VID_TEX_FILTER_BILINEAR / NEAREST / AUTO */
 	uint8_t video_scale_mode;		/* VID_SCALE_PIXEL_PERFECT / VID_SCALE_FIT */
 	uint8_t seek_duration;
 	VidSubPrefs subtitles;
 	uint8_t font_choice;
+	bool sarasa;            /* Font source, independent of the saved system region. */
 	uint8_t skin;				/* VID_SKIN_*, vid_skin.h */
 	uint8_t pad_turn;			/* VID_TURN_*, vid_skin.h */
 	bool seek_exact;			/* true = start exactly at the chosen time; false (default) = at the keyframe before it. */

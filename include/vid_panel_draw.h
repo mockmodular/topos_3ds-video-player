@@ -7,7 +7,7 @@
 #include "vid_panel_fs.h"
 
 /*
- * What the other themes use from vid_panel.c: its font, text cache, thin numerals and file list.
+ * What the other themes use from vid_panel.c: text drawing, thin numerals and file list.
  * Draw thread, between Draw_frame_ready() and Draw_apply_draw(), unless noted.
  */
 enum { VID_UI_LEFT, VID_UI_CENTER, VID_UI_RIGHT };

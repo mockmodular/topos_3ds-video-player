@@ -1,2 +1,5 @@
 #Ignore 3rd-party libraries from language detection.
 library/** linguist-vendored
+
+# Keep the exact bytes of this mixed LF/CRLF source and asset tree on checkout.
+* -text

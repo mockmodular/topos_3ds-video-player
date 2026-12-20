@@ -126,6 +126,8 @@ void Menu_exit(void)
 	Util_hid_remove_callback(Menu_hid_callback);
 	Util_hid_exit();
 	Util_err_exit();
+	// Join the font reader and close RomFS files before service shutdown.
+	Draw_exit();
 	Util_exit();
 	Util_cpu_usage_exit();
 	Util_fake_pthread_exit();
@@ -140,7 +142,6 @@ void Menu_exit(void)
 	romfsExit();
 	cfguExit();
 	amExit();
-	Draw_exit();
 
 	Util_queue_exit();
 	Util_sync_exit();

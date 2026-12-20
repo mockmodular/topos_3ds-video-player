@@ -18,6 +18,7 @@
 #include "vid_worker.h"
 
 #include <inttypes.h>
+#include <stdio.h>
 #include <math.h>
 #include <malloc.h>
 #include <libavutil/cpu.h>
@@ -30,7 +31,7 @@
 #include "system/util/decoder.h"
 #include "system/util/err_types.h"
 #include "system/util/speaker.h"
-#include "system/util/str.h"
+#include "system/font.h"
 #include "system/util/sync.h"
 #include "system/util/util.h"
 #include "video_player.h"
@@ -57,24 +58,21 @@ void Vid_panel_player_draw_status(const VidStatusStyle *style,
                                    double   image_height_left,
                                    uint8_t  image_index_left)
 {
-	Str_data format_str = { 0, };
+	char text[96];
 	Draw_image_data background = Draw_get_empty_image();
 
-	Util_str_init(&format_str);
-
 	// ——— VIDEO / AUDIO：各占一行，与顶栏一致左对齐 ————————————————————————
-	Util_str_format(&format_str, "v:%-6s",
+	snprintf(text, sizeof(text), "v:%s",
 		vid_player.video_info[EYE_LEFT].short_format_name);
-	Draw(&format_str, style->x, ROW_Y(0), DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, style->text);
+	Font_osd(text, style->x, ROW_Y(0), 0.5f, style->text, FONT_LEFT);
 
-	Util_str_format(&format_str, "a:%-6s",
+	snprintf(text, sizeof(text), "a:%s",
 		vid_player.audio_info[vid_player.active_audio_track].short_format_name);
-	Draw(&format_str, style->x, ROW_Y(1), DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, style->text);
+	Font_osd(text, style->x, ROW_Y(1), 0.5f, style->text, FONT_LEFT);
 
 	// ——— 分辨率、帧率、SBS、3D 同一行；列左缘间距 step ————————
 	// AV1: show visible width/height (decoder context), not 128-padded codec_*.
 	{
-		const float res_scale = DEF_DRAW_TEXT_SCALE;
 		Media_v_info* vi      = &vid_player.video_info[EYE_LEFT];
 		uint32_t rw = vi->codec_width;
 		uint32_t rh = vi->codec_height;
@@ -85,22 +83,22 @@ void Vid_panel_player_draw_status(const VidStatusStyle *style,
 			rh = vi->height;
 		}
 		/* 无视频/未打开文件时为 0x0；有流后为例如 400x240 */
-		Util_str_format(&format_str, "%" PRIu32 "x%" PRIu32, rw, rh);
-		Draw(&format_str, COL_X(0), ROW_Y(2), res_scale, res_scale, style->text);
+		snprintf(text, sizeof(text), "%" PRIu32 "x%" PRIu32, rw, rh);
+		Font_osd(text, COL_X(0), ROW_Y(2), 0.5f, style->text, FONT_LEFT);
 
 		{
 			unsigned fps_i = 0;
 			if(vi->framerate > 0.0)
 				fps_i = (unsigned)(vi->framerate + 0.5);
-			Util_str_format(&format_str, "fps%uhz", fps_i);
-			Draw(&format_str, COL_X(1), ROW_Y(2), res_scale, res_scale, style->text);
+			snprintf(text, sizeof(text), "fps%uhz", fps_i);
+			Font_osd(text, COL_X(1), ROW_Y(2), 0.5f, style->text, FONT_LEFT);
 		}
 
-		Util_str_format(&format_str, "sbs:%d", (int)vid_player.is_sbs_3d);
-		Draw(&format_str, COL_X(2), ROW_Y(2), res_scale, res_scale, style->text);
+		snprintf(text, sizeof(text), "sbs:%d", (int)vid_player.is_sbs_3d);
+		Font_osd(text, COL_X(2), ROW_Y(2), 0.5f, style->text, FONT_LEFT);
 
-		Util_str_format(&format_str, "3d:%d", (int)Draw_is_3d_mode());
-		Draw(&format_str, COL_X(3), ROW_Y(2), res_scale, res_scale, style->text);
+		snprintf(text, sizeof(text), "3d:%d", (int)Draw_is_3d_mode());
+		Font_osd(text, COL_X(3), ROW_Y(2), 0.5f, style->text, FONT_LEFT);
 	}
 
 	// ——— DECODE：Dec / Tex / SAR / ASM 同一行，列左缘间距 step ——————————
@@ -119,19 +117,19 @@ void Vid_panel_player_draw_status(const VidStatusStyle *style,
 		const char* tex_tag =
 			Vid_effective_use_linear_texture_filter(EYE_LEFT) ? "linear" : "near";
 
-		Util_str_format(&format_str, "dec:%s", dec_tag);
-		Draw(&format_str, COL_X(0), ROW_Y(3), DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, style->detail);
+		snprintf(text, sizeof(text), "dec:%s", dec_tag);
+		Font_osd(text, COL_X(0), ROW_Y(3), 0.5f, style->detail, FONT_LEFT);
 
-		Util_str_format(&format_str, "tex:%s", tex_tag);
-		Draw(&format_str, COL_X(1), ROW_Y(3), DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, style->detail);
+		snprintf(text, sizeof(text), "tex:%s", tex_tag);
+		Font_osd(text, COL_X(1), ROW_Y(3), 0.5f, style->detail, FONT_LEFT);
 
-		Util_str_format(&format_str, "sar:%d/%d",
+		snprintf(text, sizeof(text), "sar:%d/%d",
 			(int)vid_player.video_info[EYE_LEFT].sar_width,
 			(int)vid_player.video_info[EYE_LEFT].sar_height);
-		Draw(&format_str, COL_X(2), ROW_Y(3), DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, style->detail);
+		Font_osd(text, COL_X(2), ROW_Y(3), 0.5f, style->detail, FONT_LEFT);
 
-		Util_str_format(&format_str, "asm:%s", asm_tag);
-		Draw(&format_str, COL_X(3), ROW_Y(3), DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, style->detail);
+		snprintf(text, sizeof(text), "asm:%s", asm_tag);
+		Font_osd(text, COL_X(3), ROW_Y(3), 0.5f, style->detail, FONT_LEFT);
 	}
 
 	// ——— Lin / Heap（一行两列）；下一行 CPU MHz + 条形图 ——————————————————————
@@ -172,15 +170,15 @@ void Vid_panel_player_draw_status(const VidStatusStyle *style,
 				? (u32)(OS_SharedConfig->timeref[tref_idx].sysclock_hz / 1000000) : 0;
 		}
 
-		Util_str_format(&format_str, "lin:%luk", diag_lin_kb);
-		Draw(&format_str, COL_X(0), ROW_Y(4), DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, style->memory);
+		snprintf(text, sizeof(text), "lin:%luk", diag_lin_kb);
+		Font_osd(text, COL_X(0), ROW_Y(4), 0.5f, style->memory, FONT_LEFT);
 
-		Util_str_format(&format_str, "heap:%lu/%luk",
+		snprintf(text, sizeof(text), "heap:%lu/%luk",
 			diag_heap_free_kb, diag_heap_tot_kb);
-		Draw(&format_str, COL_X(1), ROW_Y(4), DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, style->memory);
+		Font_osd(text, COL_X(1), ROW_Y(4), 0.5f, style->memory, FONT_LEFT);
 
-		Util_str_format(&format_str, "cpu %lumhz", (unsigned long)diag_cpu_mhz);
-		Draw(&format_str, style->x, ROW_Y(5), DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, style->memory);
+		snprintf(text, sizeof(text), "cpu %lumhz", (unsigned long)diag_cpu_mhz);
+		Font_osd(text, style->x, ROW_Y(5), 0.5f, style->memory, FONT_LEFT);
 
 		{
 			int k;
@@ -192,13 +190,13 @@ void Vid_panel_player_draw_status(const VidStatusStyle *style,
 				double pct    = diag_c[k] > 100.0 ? 100.0 : diag_c[k];
 				int    fill_w = (int)((double)style->bar_w * pct / 100.0);
 
-				Util_str_format(&format_str, "c%d", k);
-				Draw(&format_str, style->x, bar_y, DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, style->memory);
+				snprintf(text, sizeof(text), "c%d", k);
+				Font_osd(text, style->x, bar_y, 0.5f, style->memory, FONT_LEFT);
 				Draw_texture(&background, style->bar_back, style->bar_x, bar_top, style->bar_w, style->bar_h);
 				if(fill_w > 0)
 					Draw_texture(&background, style->bar, style->bar_x, bar_top, fill_w, style->bar_h);
-				Util_str_format(&format_str, "%.0f%%", pct);
-				Draw(&format_str, style->percent_x, bar_y, DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, style->memory);
+				snprintf(text, sizeof(text), "%.0f%%", pct);
+				Font_osd(text, style->percent_x, bar_y, 0.5f, style->memory, FONT_LEFT);
 				row++;
 			}
 		}
@@ -215,6 +213,4 @@ void Vid_panel_player_draw_status(const VidStatusStyle *style,
 			Util_sync_unlock(&vid_player.texture_init_free_lock);
 		}
 	}
-
-	Util_str_free(&format_str);
 }

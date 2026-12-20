@@ -15,7 +15,6 @@
 #define VP_FONT_SMALL  0.45f
 #define VP_FONT_HINT   0.40f
 
-#define VP_TEXT_BUF_CHARS   4096
 
 #define VP_COL_BG       C2D_Color32(0x00, 0x00, 0x00, 0xFF) /* 与边框连成一片 */
 #define VP_COL_PRESSED  C2D_Color32(0x24, 0x24, 0x24, 0xFF) /* 仅按下的瞬间 */

@@ -1,0 +1,20 @@
+2026-12-20 21:57  GPT
+
+0.12.4 底屏 OSD 和文件名字体
+
+- classic 和 black 的设置项统一为 decoder → osd，内部状态 ui_mod 改名为 osd，默认开启，旧存档继续读写第 23 项。cloth、fibre 仍隐藏此选项，皮肤代码和布局未改。
+- 诊断区和右上角 FPS 采用独立的 11 px 原生 Sarasa Gothic SC Regular 1.0.44。62 个大小写英文字母和数字，空格只移动笔位。冒号、句点、横线、下划线、加号、斜杠、百分号另绘成界面符号。11 px 行高保留 2 px 下伸区。128 × 64 A4 纹理占 4 KiB，首次使用时分配，退出释放。诊断格式化采用固定缓冲，遇未知字符或纹理分配失败时整条信息回退到通用接口。
+- classic 文件菜单、标题使用完整 14 px 更纱。black 文件列表用 16 px，路径和扩展名用 14 px，播放标题用 18 px。即使系统设置选择 system，上述位置也按需打开对应更纱，测宽、截断、绘制一致。其他菜单和字幕保留字体选择。完整字库沿用此前的共享索引和分块压缩资源。
+- 核查皮肤。fibre 圆盘秒数仍为 18 px 放大到 21.6 px，cloth 和 fibre 关于页人名仍为 18 px 放大到 28.5 px。独立大数字纹理不变。
+
+涉及文件
+- include/system/font.h，source/system/font/ 下的 font_service.c、font_bank.c、font_bank.h、font_osd.c、font_osd.h、osd_data.h、README.md。
+- include/ 下的 vid_panel_layout.h、vid_panel_menu.h、vid_panel_settings.h、vid_state.h。
+- source/ 下的 vid_classic.c、vid_panel.c、vid_panel_menu.c、vid_panel_settings.c、vid_settings.c。
+- scripts/build_osd.py、scripts/check_panel_font.py、scripts/check_audio_track.py、README.md。仅本地 .git/info/exclude 增加 /build_osd/。
+- 输出 topos-osd.3dsx、topos-osd.cia，同步 topos-latest.3dsx。旧 latest 已备份到 ../osd-test/before。打包 ../Topos-0.12.4-OSD.zip，含预览和许可文件。
+
+验证
+- devkitPro 正式构建 3DSX 和 CIA 通过，无编译警告。verify_cia_banner.py、build_osd.py --check、check_panel_font.py、check_audio_track.py、check_settings_path.py、check_sarasa.py、git diff --check 均通过。检查 ZIP 完整性通过。
+- 独立测试副本在 Azahar 旧 3DS 模式播放带简中、繁中、日文、韩文文件名的视频，检查了 classic、black、OSD 开关和 system / sarasa 切换。两种字体设置下播放标题与前四行静态诊断文字逐像素一致。测试插桩未进入正式包。
+- 尚未在实体 3DS 上实测，未实机安装 CIA。

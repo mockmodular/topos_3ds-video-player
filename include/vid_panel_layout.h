@@ -61,13 +61,13 @@
 #define VP_PLAYER_PLAY_HIT_Y   68
 #define VP_PLAYER_PLAY_HIT_H   68
 
-/* ui mod 开启：标题上移，中间让给诊断信息，播放键移到进度条下方正中 */
-#define VP_PLAYER_MOD_TITLE_CY 16
-#define VP_PLAYER_MOD_PLAY_X   154
-#define VP_PLAYER_MOD_PLAY_HIT_X 120
-#define VP_PLAYER_MOD_PLAY_HIT_W 80
+/* OSD 开启：标题上移，中间让给诊断信息，播放键移到进度条下方正中 */
+#define VP_PLAYER_OSD_TITLE_CY 16
+#define VP_PLAYER_OSD_PLAY_X   154
+#define VP_PLAYER_OSD_PLAY_HIT_X 120
+#define VP_PLAYER_OSD_PLAY_HIT_W 80
 
-#define VP_PLAYER_STATUS_Y     30               /* ui mod 信息区首行 */
+#define VP_PLAYER_STATUS_Y     30               /* OSD 信息区首行 */
 
 /* ── 时间刻度 ── */
 #define VP_PROGRESS_Y       171                 /* 刻度底边，刻度向上长 */

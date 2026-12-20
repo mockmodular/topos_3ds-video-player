@@ -1,0 +1,27 @@
+2026-12-20 21:28  Claude
+
+1. 菜单字不再发虚（sarasa）
+- 以前菜单只有 16 px 一套字，缩放成 12 到 20 px，笔画会糊。
+- 现在按需要的大小直接用 14、16、18 px 三套原尺寸的字，不缩放。
+- 例外：11 px 左右的播放信息小字，和 fibre 的音量数字、cloth 与 fibre 关于页的大字，仍然缩放。
+- 14 和 18 px 两套首次用到时才读取。菜单最多比以前多占约 1.25 MB 内存。
+- 文件：source/system/font/font_bank.c、font_bank.h、font_service.c、text_cache.c、text_cache.h
+
+2. 字体设置
+- system → font：system / sarasa，决定整个播放器用哪个字体。原来的 internal 改名 system。
+- system → region：只对系统字体有效。
+- subtitles → sarasa size：14 / 16 / 18。
+- subtitles → system size：12 到 24，滑杆。
+- 两个字幕大小分开保存，互不影响。默认都是 16，默认字体仍是 system。
+- 设置文件：字段 32 是系统字体的字幕大小，新增字段 39 是 sarasa 的字幕大小。没有字段 39 的旧文件，按字段 32 取最接近的 14 / 16 / 18。
+- 设置首页 system 一行显示当前字体（system 或 sarasa），不再显示 chn。subtitles 一行显示当前字体的字幕大小。
+- 文件：source/vid_panel_settings.c、vid_settings.c、vid_draw.c，include/vid_panel_settings.h、vid_subtitle.h、vid_state.h
+
+3. 说明和检查脚本
+- README.md、source/system/font/README.md、scripts/check_audio_track.py、scripts/check_panel_font.py
+
+测试
+- Windows devkitPro 编译，0 个警告，生成 topos-latest.3dsx。
+- Azahar：切换字体、18 px 字幕、中日韩字幕、classic 和 cloth 主题、播放记录保存，正常。
+- 电脑模拟程序：四个主题的界面，以及随机操作加反复切换字体，没有内存错误。
+- 没有在真机上测试。没有提交到 Git。

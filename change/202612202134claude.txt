@@ -1,0 +1,14 @@
+2026-12-20 21:34  Claude
+
+默认字体改成 sarasa
+- 新安装，以及从没有字体选项的旧版本升级，都直接用 sarasa。
+- 设置文件里已经存过 system 的，继续用 system，要自己在 system → font 里改。
+- sarasa 打不开时，仍然自动改用系统字体。
+- 文件：source/vid_settings.c、scripts/check_audio_track.py、README.md
+
+新增 202612202100.txt：0.12.4（之前叫 0.12.3.7）在 21:00 以前的全部改动。
+
+测试
+- Windows devkitPro 编译，0 个警告，已更新 topos-latest.3dsx。
+- Azahar：用没有字体选项的旧设置启动，界面直接是 sarasa。
+- 没有在真机上测试。没有提交到 Git。

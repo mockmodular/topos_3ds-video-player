@@ -33,7 +33,7 @@ include $(DEVKITARM)/3ds_rules
 #---------------------------------------------------------------------------------
 TARGET		:=	$(notdir $(CURDIR))
 BUILD		:=	build
-SOURCES		:=	source source/system source/system/util source/system/draw
+SOURCES		:=	source source/system source/system/util source/system/draw source/system/font
 DATA		:=	data
 INCLUDES	:=	include library/include
 GRAPHICS	:=	gfx
@@ -86,6 +86,12 @@ CXXFLAGS	:= $(CFLAGS) -fno-rtti -fno-exceptions -std=c++11
 #C only flags.
 #-U__STRICT_ANSI__ is needed for citro2d.
 CFLAGS		+= -U__STRICT_ANSI__ -std=c99
+
+# This exact vendored Citro2D frees the CFNT and sheets but leaves the 12-byte
+# font handle allocated. Never apply the workaround to an unrecognized library.
+ifeq ($(firstword $(shell sha256sum "$(TOPDIR)/library/lib/libcitro2d.a" 2>/dev/null)),18539f39f2025197b38dc123aec4f799deb2b6e3238a590a01d5c25eda747217)
+CFLAGS += -DTOPOS_C2D_FREE_HANDLE
+endif
 CFLAGS		+= -Wjump-misses-init -Wstrict-prototypes -Wnested-externs -Wmissing-prototypes -Wmissing-variable-declarations
 
 # 必须在顶层定义：子 make(-C build) 不走下方 export 分支，否则 DEF_LOG_* 仍会生成真实调用。
@@ -312,7 +318,7 @@ else
 #---------------------------------------------------------------------------------
 # main targets
 #---------------------------------------------------------------------------------
-$(OUTPUT).3dsx	:	$(OUTPUT).elf $(_3DSXDEPS)
+$(OUTPUT).3dsx	:	$(OUTPUT).elf $(_3DSXDEPS) $(TOPDIR)/$(ROMFS)/sarasa/latin.bin
 
 $(OFILES_SOURCES) : $(HFILES)
 

@@ -41,12 +41,13 @@ void Vid_init_settings(void)
 {
 	vid_player.auto_dim_5s = false;
 	vid_player.fs_browser_root_mode = VID_FS_BROWSER_ROOT_TF;
-	vid_player.ui_mod = true;
+	vid_player.osd = true;
 	vid_player.texture_filter_mode = VID_TEX_FILTER_AUTO;
 	vid_player.video_scale_mode = VID_SCALE_FIT;
 	vid_player.seek_duration = 10;
-	vid_player.subtitles = (VidSubPrefs){.pixels = 16};
+	vid_player.subtitles = (VidSubPrefs){.pixels = 16, .sarasa_pixels = 16};
 	vid_player.font_choice = VID_FONT_CHN;
+	vid_player.sarasa = true;
 	vid_player.skin = VID_SKIN_CLASSIC;
 	vid_player.pad_turn = VID_TURN_1MIN;
 	vid_player.seek_exact = false;
@@ -145,6 +146,8 @@ uint32_t Vid_load_settings(void)
 		{
 		const uint8_t settings_element_list[] =
 		{
+			SETTINGS_ELEMENTS_V22,
+			SETTINGS_ELEMENTS_V21,
 			SETTINGS_ELEMENTS_V20,
 			SETTINGS_ELEMENTS_V19,
 			SETTINGS_ELEMENTS_V18,
@@ -215,9 +218,9 @@ uint32_t Vid_load_settings(void)
 		if(br <= 1)
 			vid_player.fs_browser_root_mode = br;
 	}
-	vid_player.ui_mod = true;
+	vid_player.osd = true;
 	if(settings_valid_until >= SETTINGS_ELEMENTS_V13)
-		vid_player.ui_mod = (strtoul(DEF_STR_NEVER_NULL(&out_data[23]), NULL, 10) != 0);
+		vid_player.osd = (strtoul(DEF_STR_NEVER_NULL(&out_data[23]), NULL, 10) != 0);
 	if(settings_valid_until >= SETTINGS_ELEMENTS_V14)
 	{
 		Sem_config sem_cfg = { 0, };
@@ -249,7 +252,10 @@ uint32_t Vid_load_settings(void)
 	vid_player.seek_exact = false;
 	if(settings_valid_until >= SETTINGS_ELEMENTS_V17)
 		vid_player.seek_exact = (strtoul(DEF_STR_NEVER_NULL(&out_data[29]), NULL, 10) == 1);
-	vid_player.subtitles = (VidSubPrefs){.pixels = 16};
+	vid_player.subtitles = (VidSubPrefs){.pixels = 16, .sarasa_pixels = 16};
+	// Sarasa unless the system font was chosen. Older files have no such choice.
+	vid_player.sarasa = settings_valid_until < SETTINGS_ELEMENTS_V21
+		|| strcmp(DEF_STR_NEVER_NULL(&out_data[38]), "0");
 	vid_player.font_choice = settings_valid_until >= SETTINGS_ELEMENTS_V19
 		? parse_font_choice(DEF_STR_NEVER_NULL(&out_data[35])) : VID_FONT_CHN;
 	vid_player.skin = VID_SKIN_CLASSIC;
@@ -268,7 +274,17 @@ uint32_t Vid_load_settings(void)
 		prefs->enabled = strtoul(DEF_STR_NEVER_NULL(&out_data[30]), NULL, 10) == 1;
 		prefs->external = strtoul(DEF_STR_NEVER_NULL(&out_data[31]), NULL, 10) == 1;
 		unsigned long size = strtoul(DEF_STR_NEVER_NULL(&out_data[32]), NULL, 10);
-		if(size >= 12 && size <= 24) prefs->pixels = (uint8_t)size;
+		if(size >= 12 && size <= 24)
+		{
+			prefs->pixels = (uint8_t)size;
+			// Files without field 39 have one size for both fonts. Round it to a Sarasa size, ties up.
+			prefs->sarasa_pixels = size <= 14 ? 14 : size <= 16 ? 16 : 18;
+		}
+		if(settings_valid_until >= SETTINGS_ELEMENTS_V22)
+		{
+			size = strtoul(DEF_STR_NEVER_NULL(&out_data[39]), NULL, 10);
+			if(size == 14 || size == 16 || size == 18) prefs->sarasa_pixels = (uint8_t)size;
+		}
 		const char *lang = DEF_STR_NEVER_NULL(&out_data[33]);
 		if(*lang) Sub_language(prefs->language, lang);
 		unsigned long occurrence = strtoul(DEF_STR_NEVER_NULL(&out_data[34]), NULL, 10);
@@ -378,7 +394,7 @@ uint32_t Vid_save_settings(void)
 	Util_str_format_append(&data, "<20>%" PRIu8 "</20>", vid_player.texture_filter_mode);
 	Util_str_format_append(&data, "<21>%" PRIu8 "</21>", vid_player.video_scale_mode);
 	Util_str_format_append(&data, "<22>%" PRIu8 "</22>", vid_player.fs_browser_root_mode);
-	Util_str_format_append(&data, "<23>%" PRIu8 "</23>", (uint8_t)vid_player.ui_mod);
+	Util_str_format_append(&data, "<23>%" PRIu8 "</23>", (uint8_t)vid_player.osd);
 	Util_str_format_append(&data, "<24>%" PRIu8 "</24>", (uint8_t)sem_cfg.screen_mode);
 	Util_str_format_append(&data, "<25>%" PRIu8 "</25>", (uint8_t)(sem_cfg.is_eco ? 1 : 0));
 	Util_str_format_append(&data, "<26>%" PRIu8 "</26>", fake_ui_save);
@@ -390,6 +406,7 @@ uint32_t Vid_save_settings(void)
 		(int)prefs->enabled, (int)prefs->external, (int)prefs->pixels, prefs->language, prefs->occurrence);
 	Util_str_format_append(&data, "<35>%u</35>", (unsigned)__atomic_load_n(&vid_player.font_choice, __ATOMIC_ACQUIRE));
 	Util_str_format_append(&data, "<36>%u</36><37>%u</37>", (unsigned)saved_skin[vid_player.skin < VID_SKIN_COUNT ? vid_player.skin : VID_SKIN_CLASSIC], (unsigned)vid_player.pad_turn);
+	Util_str_format_append(&data, "<38>%u</38><39>%u</39>", (unsigned)__atomic_load_n(&vid_player.sarasa, __ATOMIC_ACQUIRE), (unsigned)prefs->sarasa_pixels);
 
 	{
 		Topos_md_bundle b = { 0, };
@@ -420,7 +437,7 @@ void Vid_log_settings(void)
 	DEF_LOG_UINT(vid_player.seek_duration);
 	DEF_LOG_BOOL(vid_player.seek_exact);
 	DEF_LOG_UINT(vid_player.fs_browser_root_mode);
-	DEF_LOG_BOOL(vid_player.ui_mod);
+	DEF_LOG_BOOL(vid_player.osd);
 	DEF_LOG_BOOL(vid_player.sbs_swap_eyes);
 	DEF_LOG_BOOL(vid_player.disable_audio);
 	DEF_LOG_BOOL(vid_player.disable_video);

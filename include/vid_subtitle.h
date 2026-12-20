@@ -6,7 +6,8 @@ struct AVPacket;
 
 typedef struct {
     bool enabled, external;
-    uint8_t pixels;
+    uint8_t pixels;        /* with the system font, 12..24 */
+    uint8_t sarasa_pixels; /* with Sarasa, 14, 16 or 18 */
     char language[SUB_LANGUAGE_CAP];
     unsigned occurrence; /* zero-based among identical normalized labels */
 } VidSubPrefs;

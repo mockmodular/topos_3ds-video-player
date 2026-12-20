@@ -15,6 +15,7 @@
 #include <libavutil/cpu.h>
 
 #include "system/draw/draw.h"
+#include "system/font.h"
 #include "system/sem.h"
 #include "system/util/converter.h"
 #include "system/util/err.h"
@@ -310,7 +311,10 @@ void Vid_main(void)
 	{
 		Draw_set_refresh_needed(false);
 		Draw_frame_ready();
-		Vid_panel_sync_font();
+		const bool sarasa = __atomic_load_n(&vid_player.sarasa, __ATOMIC_ACQUIRE);
+		const VidSubPrefs *subtitles = &vid_player.subtitles;
+		Font_begin_frame(sarasa, __atomic_load_n(&vid_player.font_choice, __ATOMIC_ACQUIRE),
+			!subtitles->enabled || !vid_player.num_of_video_tracks ? 0 : sarasa ? subtitles->sarasa_pixels : subtitles->pixels);
 		const bool skin_on = Vid_skin_on();
 		if(skin_on)
 			Vid_skin_frame(vid_player.large_image[image_index[EYE_LEFT]][EYE_LEFT].num_of_images > 0);
@@ -333,7 +337,7 @@ void Vid_main(void)
 			bool draw_subtitle = (!skin_on || Vid_skin_film_visible()) && vid_player.subtitles.enabled && vid_player.num_of_video_tracks &&
 				(vid_player.state == PLAYER_STATE_PLAYING || vid_player.state == PLAYER_STATE_PAUSE ||
 				 vid_player.state == PLAYER_STATE_BUFFERING) && isfinite(vid_player.media_current_pos) &&
-				Vid_panel_prepare_subtitle((int64_t)vid_player.media_current_pos, vid_player.subtitles.pixels);
+				Vid_panel_prepare_subtitle((int64_t)vid_player.media_current_pos);
 
 			const bool is_idle = vid_player.state == PLAYER_STATE_IDLE;
 			/* The skins show the time on the bottom screen; classic leaves the film alone. */

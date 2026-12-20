@@ -21,7 +21,7 @@ typedef struct {
     uint32_t bar_back, bar;
 } VidStatusStyle;
 
-/** ui_mod 等导致状态区需重配时调用：下次绘制时重新判定 2/4 核 CPU 条布局（非每帧）。 */
+/** osd 等导致状态区需重配时调用：下次绘制时重新判定 2/4 核 CPU 条布局（非每帧）。 */
 void Vid_panel_player_invalidate_cpu_bar_layout(void);
 
 /*

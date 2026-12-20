@@ -20,18 +20,17 @@
  *   the cache after a draw does not affect what was already drawn.
  * - Draw_text_cache_get() returning false means "not cached": the caller must fall back to its own
  *   uncached layout path. It never returns partially laid out text.
- * - Destroy the cache before freeing the C2D_Font it was created with.
+ * - The font is part of the key. Clear the cache before releasing or recycling any font used with it.
  */
 
 typedef struct Draw_text_cache Draw_text_cache;
 
 /**
- * @brief Create a cache for one font.
- * @param font (in) Font used for every string in this cache, NULL for the system font.
+ * @brief Create a cache.
  * @param max_glyphs (in) Glyph capacity of the cache's own text buffer.
  * @return Cache, or NULL on failure (callers then just use their uncached path).
 */
-Draw_text_cache* Draw_text_cache_create(C2D_Font font, size_t max_glyphs);
+Draw_text_cache* Draw_text_cache_create(size_t max_glyphs);
 
 /**
  * @brief Destroy a cache. NULL is allowed.
@@ -43,17 +42,15 @@ void Draw_text_cache_destroy(Draw_text_cache* cache);
 */
 void Draw_text_cache_clear(Draw_text_cache* cache);
 
-// Drop all layouts before releasing or replacing a borrowed font.
-void Draw_text_cache_set_font(Draw_text_cache* cache, C2D_Font font);
-
 /**
  * @brief Get the laid out (parsed and optimized) text for str[0..len).
  * @param cache (in) Cache, NULL is allowed (returns false).
+ * @param font (in) Font to lay the text out with, NULL for the system font.
  * @param str (in) UTF-8 text, does not need to be NUL terminated.
  * @param len (in) Length in bytes.
  * @param out_text (out) Laid out text.
  * @return true on success, false when the string can not be cached (caller must use its own path).
 */
-bool Draw_text_cache_get(Draw_text_cache* cache, const char* str, size_t len, C2D_Text* out_text);
+bool Draw_text_cache_get(Draw_text_cache* cache, C2D_Font font, const char* str, size_t len, C2D_Text* out_text);
 
 #endif //!defined(DEF_DRAW_TEXT_CACHE_H)
