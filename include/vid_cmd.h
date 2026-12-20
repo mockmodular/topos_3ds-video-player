@@ -12,18 +12,13 @@ typedef enum
 
 	VID_CMD_FULLSCREEN_EXIT,
 	VID_CMD_FULLSCREEN_TOGGLE_PLAY,
-	VID_CMD_FULLSCREEN_SEEK_BACK,
-	VID_CMD_FULLSCREEN_SEEK_FWD,
 
 	VID_CMD_ENTER_FULLSCREEN,
 	VID_CMD_TOGGLE_PLAY,
 	VID_CMD_ABORT,
-	VID_CMD_TOUCH_EMPTY_FULLSCREEN,
 
 	VID_CMD_SEEK_BAR_DRAG,
 	VID_CMD_SEEK_BAR_COMMIT,
-	VID_CMD_SEEK_BUTTON_BACK,
-	VID_CMD_SEEK_BUTTON_FWD,
 	/* 播放器：左右键/摇杆 — 按下与连发只改预览（seek_pos_cache），松手才 COMMIT+submit */
 	VID_CMD_SEEK_KBD_LR_PREVIEW_FWD,
 	VID_CMD_SEEK_KBD_LR_PREVIEW_BACK,
@@ -31,8 +26,6 @@ typedef enum
 	/* 左右同时按住：清预览、不 seek、不发 PREVIEW/RELEASE */
 	VID_CMD_SEEK_KBD_LR_CANCEL_PREVIEW,
 
-	VID_CMD_SCROLL_BAR_JUMP,
-	VID_CMD_SCROLL_TOUCH_DELTA,
 
 	/* ── Three-panel UI commands ── */
 	VID_CMD_PANEL_GO_FILES,
@@ -44,7 +37,6 @@ typedef enum
 	VID_CMD_PANEL_LIST_SCROLL,        /* uarg = packed (py<<16|px) */
 	VID_CMD_PANEL_LIST_RELEASE,       /* uarg = packed (py<<16|px) */
 	VID_CMD_PANEL_TOGGLE_QUICK_MENU,  /* Lawvere 信息层（仅设置面板；Y / info 键） */
-	VID_CMD_PANEL_TOGGLE_PLAYER_FILES, /* Player/文件 互切（右下 / Y） */
 	VID_CMD_PANEL_NAV_UP,             /* iarg = step (1 or accel) */
 	VID_CMD_PANEL_NAV_DOWN,           /* iarg = step (1 or accel) */
 	VID_CMD_PANEL_NAV_PAGE_UP,        /* jump up one screen */
@@ -67,8 +59,6 @@ typedef struct
 	VidCmdId id;
 	int32_t iarg;
 	uint32_t uarg;
-	double darg0;
-	double darg1;
 } VidCmd;
 
 uint32_t Vid_cmd_init(void);

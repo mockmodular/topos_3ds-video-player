@@ -20,7 +20,7 @@
 #define MAX_FILE_NAME_LENGTH						(uint16_t)(256)
 #define MAX_PATH_LENGTH								(uint16_t)(8192)
 
-/* 音画同步：按计划翻帧后对「下次翻帧时刻」±DEF_VID_MAIN_LOOP_PERIOD_MS。AV_SYNC_DEADBAND_MS 同 DEF_AV_SYNC_MS。 */
+/* 音画同步：按计划翻帧后对「下次翻帧时刻」±DEF_VID_MAIN_LOOP_PERIOD_MS。 */
 #define DEF_AV_SYNC_MS							(12.0)
 /* 与 Vid_main 目标节拍一致时约为一圈；用于相对 nominal 的下次翻帧计划微调，避免重复魔数。 */
 #define DEF_VID_MAIN_LOOP_PERIOD_MS				(1000.0 / 60.0)
@@ -30,10 +30,7 @@
  * compares the audio clock at that moment with the frame's PTS. Tune on
  * hardware if a lip-sync test shows a constant offset. */
 #define DEF_VID_DISPLAY_LATENCY_MS				(1000.0 / 60.0)
-#define DEF_AV_SYNC_DEADBAND_MS					(DEF_AV_SYNC_MS)
-#define AV_SYNC_DEADBAND_MS(frametime)			(DEF_AV_SYNC_MS)
 
-#define DELAY_SAMPLES								(uint8_t)(60)
 
 #define AUDIO_OUT_OF_BUFFER_THRESHOLD_MS			(uint32_t)(500)
 
@@ -122,7 +119,6 @@
 /** 上屏 `Vid_fit_to_screen` 用定数；底屏亮/息见 `Sem_config.is_bottom_lcd_on`。 */
 #define VID_PLAYER_TOP_FIT_W						TOP_SCREEN_WIDTH
 #define VID_PLAYER_TOP_FIT_H						TOP_SCREEN_HEIGHT
-#define ENTER_FULL_SCREEN_TRANSITION_PERIOD			(uint16_t)(180)
 
 /* Compressed packets (audio/video combined), not decoded frames. */
 #define VID_PACKET_LOW_WATER_MARK  64u
@@ -325,11 +321,6 @@ typedef struct
 	uint64_t previous_ts;
 	const void* frame_list[DEBUG_GRAPH_TEMP_ELEMENTS];
 
-	//A/V desync management.
-	uint64_t wait_threshold_exceeded_ts[EYE_MAX];
-	uint64_t last_video_frame_updated_ts[EYE_MAX];
-	double video_delay_ms[EYE_MAX][DELAY_SAMPLES];
-	double video_delay_avg_ms[EYE_MAX];
 
 	//Player.
 	Vid_player_main_state state;
@@ -367,7 +358,6 @@ typedef struct
 
 	//Video.
 	uint8_t num_of_video_tracks;
-	double next_vfps_update;
 	double buffer_progress;
 	// Reset and draw publication must agree on the same playback/seek cycle.
 	LightLock texture_index_lock;
@@ -382,8 +372,6 @@ typedef struct
 	 * Decode thread: NONE -> REQUESTED, and back to NONE on play/seek/abort.
 	 * Video decode thread: REQUESTED -> DONE (compare-and-swap, so a reset wins). */
 	volatile uint8_t video_drain_state;
-	uint16_t vps[EYE_MAX];
-	uint16_t vps_cache[EYE_MAX];
 	double next_frame_update_time[EYE_MAX];
 	double video_frametime[EYE_MAX];
 	double video_x_offset[EYE_MAX];
@@ -413,8 +401,6 @@ typedef struct
 
 	//UI.
 	bool is_waiting_home_menu;
-	bool is_setting_volume;
-	bool is_setting_seek_duration;
 	bool must_resume_after_home_menu;
 
 	//Buttons (底屏进度条命中区；R/L 肩键菜单已移除)。

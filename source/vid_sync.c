@@ -151,21 +151,6 @@ double Vid_get_first_flip_delay(Vid_eye eye_index)
 	return Util_min_d(Util_max_d(delay, 0.0), frametime);
 }
 
-void Vid_init_desync_data(void)
-{
-	for(uint32_t i = 0; i < EYE_MAX; i++)
-	{
-		vid_player.wait_threshold_exceeded_ts[i] = 0;
-		vid_player.last_video_frame_updated_ts[i] = 0;
-		vid_player.video_delay_avg_ms[i] = 0;
-		for(uint16_t k = 0; k < DELAY_SAMPLES; k++)
-			vid_player.video_delay_ms[i][k] = 0;
-	}
-
-	/* video_buffer_pts is not touched: this also runs while buffering, when the slots
-	 * hold frames that are about to be shown and need their PTS for A/V sync. */
-}
-
 /* A/V offset of the frame being flipped now, in ms (> 0: video late, < 0: video early).
  *
  * Vid_main calls this at the moment it flips to the slot at next_draw_index,
@@ -179,12 +164,10 @@ void Vid_init_desync_data(void)
  * Earlier versions compared the frame already on screen (one frame time
  * early) with an audio clock one packet late; the two errors partly cancelled
  * and the result moved with frame rate and audio codec. */
-void Vid_update_video_delay(Vid_eye eye_index)
+double Vid_video_delay(Vid_eye eye_index)
 {
-	uint8_t array_size = DELAY_SAMPLES;
 	uint8_t next_draw_index = __atomic_load_n(&vid_player.next_draw_index[eye_index], __ATOMIC_ACQUIRE);
 	double vpts = -1.0;
-	double total_delay = 0;
 	double delay = 0;
 
 	if(next_draw_index < VIDEO_BUFFERS)
@@ -195,20 +178,5 @@ void Vid_update_video_delay(Vid_eye eye_index)
 	if(vpts >= 0.0)
 		delay = ((vid_player.audio_current_pos + DEF_VID_DISPLAY_LATENCY_MS) - vpts);
 
-	for(uint8_t i = 0; i < array_size - 1; i++)
-		vid_player.video_delay_ms[eye_index][i] = vid_player.video_delay_ms[eye_index][i + 1];
-
-	vid_player.video_delay_ms[eye_index][array_size - 1] = delay;
-
-	for(uint8_t i = 0; i < array_size; i++)
-		total_delay += vid_player.video_delay_ms[eye_index][i];
-
-	vid_player.video_delay_avg_ms[eye_index] = (total_delay / array_size);
-}
-
-void Vid_update_decoding_delay(double decoding_time, double* total_delay, Vid_eye eye_index)
-{
-	(void)decoding_time;
-	(void)total_delay;
-	(void)eye_index;
+	return delay;
 }

@@ -1,0 +1,19 @@
+2026-12-20 23:06 GPT
+先保存清理后的工程并推送标签 0.12.4.1，远端已核对为 92b8945。第一阶段删除过时的解码、转换耗时和帧率统计，音画延迟按当前帧计算，移除废弃按键命令、占位参数与失效设置状态。3DSX 构建、播放流程及底屏测试通过。
+涉及文件
+include/vid_cmd.h
+include/vid_hid.h
+include/vid_hid_macros.h
+include/vid_seek_engine.h
+include/vid_state.h
+include/vid_sync.h
+source/vid_decode.c
+source/vid_draw.c
+source/vid_hid.c
+source/vid_input.c
+source/vid_lifecycle.c
+source/vid_seek_engine.c
+source/vid_sync.c
+source/vid_worker.c
+尚未在 3DS 真机验证。
+

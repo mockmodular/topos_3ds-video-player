@@ -128,32 +128,6 @@ void VidSeekEngine_on_bar_commit(void)
 	seek_engine_submit();
 }
 
-void VidSeekEngine_on_step_fwd(void)
-{
-	if(!seek_engine_can_submit())
-		return;
-
-	VidSeekEngine_cancel_kbd_preview();
-	double current_pos = seek_engine_step_base_is_seek_pos()
-		? vid_player.seek_pos : vid_player.media_current_pos;
-
-	vid_player.seek_pos = current_pos + DEF_UTIL_S_TO_MS_D(vid_player.seek_duration);
-	seek_engine_submit();
-}
-
-void VidSeekEngine_on_step_back(void)
-{
-	if(!seek_engine_can_submit())
-		return;
-
-	VidSeekEngine_cancel_kbd_preview();
-	double current_pos = seek_engine_step_base_is_seek_pos()
-		? vid_player.seek_pos : vid_player.media_current_pos;
-
-	vid_player.seek_pos = current_pos - DEF_UTIL_S_TO_MS_D(vid_player.seek_duration);
-	seek_engine_submit();
-}
-
 void VidSeekEngine_on_kbd_lr_preview_fwd(void)
 {
 	const double step = DEF_UTIL_S_TO_MS_D(vid_player.seek_duration);

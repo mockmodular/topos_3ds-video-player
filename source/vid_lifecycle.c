@@ -161,7 +161,6 @@ static void Vid_init_variable(void)
 	Vid_init_settings();
 	Vid_init_hidden_settings();
 	Vid_init_debug_view_data();
-	Vid_init_desync_data();
 	Vid_init_player_data();
 	Vid_init_media_data();
 	Vid_init_video_data();
@@ -210,15 +209,12 @@ void Vid_init_video_data(void)
 	u64 current_ts = osGetTime();
 
 	vid_player.num_of_video_tracks = 0;
-	vid_player.next_vfps_update = (current_ts + 1000);
 	vid_player.buffer_progress = 0;
 	vid_player.is_sbs_3d = false;
 	Vid_reset_texture_queue(false);
 
 	for(uint32_t i = 0; i < EYE_MAX; i++)
 	{
-		vid_player.vps[i] = 0;
-		vid_player.vps_cache[i] = 0;
 		vid_player.next_frame_update_time[i] = current_ts;
 		vid_player.video_frametime[i] = 0;
 		vid_player.video_x_offset[i] = 0;
@@ -280,8 +276,6 @@ void Vid_init_audio_data(void)
 static void Vid_init_ui_data(void)
 {
 	vid_player.is_waiting_home_menu = false;
-	vid_player.is_setting_volume = false;
-	vid_player.is_setting_seek_duration = false;
 	vid_player.must_resume_after_home_menu = false;
 
 	{
@@ -318,8 +312,6 @@ void Vid_init_thread(void* arg)
 
 	Util_watch_add(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.state, sizeof(vid_player.state));
 	Util_watch_add(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.user_playback_paused, sizeof(vid_player.user_playback_paused));
-	Util_watch_add(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.is_setting_seek_duration, sizeof(vid_player.is_setting_seek_duration));
-	Util_watch_add(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.is_setting_volume, sizeof(vid_player.is_setting_volume));
 	Util_watch_add(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.use_hw_decoding_pending, sizeof(vid_player.use_hw_decoding_pending));
 	Util_watch_add(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.use_hw_color_conversion_pending, sizeof(vid_player.use_hw_color_conversion_pending));
 	Util_watch_add(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.use_multi_threaded_decoding, sizeof(vid_player.use_multi_threaded_decoding));
@@ -401,8 +393,6 @@ void Vid_exit_thread(void* arg)
 
 	Util_watch_remove(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.state);
 	Util_watch_remove(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.user_playback_paused);
-	Util_watch_remove(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.is_setting_seek_duration);
-	Util_watch_remove(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.is_setting_volume);
 	Util_watch_remove(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.use_hw_decoding_pending);
 	Util_watch_remove(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.use_hw_color_conversion_pending);
 	Util_watch_remove(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.use_multi_threaded_decoding);

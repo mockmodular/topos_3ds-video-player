@@ -93,10 +93,7 @@ void Vid_main(void)
 							Util_sync_lock(&vid_player.delay_update_lock, UINT64_MAX);
 							//No queued audio (e.g. the audio track is shorter): the clock stands still, don't follow it.
 							if(Vid_refresh_audio_current_pos())
-							{
-								Vid_update_video_delay(i);
-								video_delay = vid_player.video_delay_ms[i][DELAY_SAMPLES - 1];
-							}
+								video_delay = Vid_video_delay(i);
 							Util_sync_unlock(&vid_player.delay_update_lock);
 						}
 						else
@@ -106,7 +103,7 @@ void Vid_main(void)
 						 * video_delay = audio−画面时间线（ms）。画面前置音频 >12ms → 计划延后 1 主循环；
 						 * 画面落后音频 >12ms → 计划提前 1 主循环。
 						 * video_delay 比较的是「本次要翻上屏的帧」的 PTS 与「该帧真正上屏时（下一次刷新）」
-						 * 的音频时钟，见 Vid_update_video_delay；同步时为 0。 */
+						 * 的音频时钟，见 Vid_video_delay；同步时为 0。 */
 
 						// Update buffer index.
 						image_index[i] = released_draw_index[i];
@@ -124,8 +121,6 @@ void Vid_main(void)
 						}
 
 						Draw_set_refresh_needed(true);
-						vid_player.vps_cache[i]++;
-						vid_player.last_video_frame_updated_ts[i] = current_ts;
 
 						/* 首帧已提交到本圈显示管线 →「真正开播」，合法 seek 见 VidSeekEngine。 */
 						if(vid_player.playback_not_started
@@ -214,21 +209,6 @@ void Vid_main(void)
 
 		if(vid_player.num_of_video_tracks == 1)
 			vid_player.next_frame_update_time[EYE_RIGHT] = vid_player.next_frame_update_time[EYE_LEFT];
-	}
-
-	//Update vps (video playback framerate).
-	if(current_ts >= vid_player.next_vfps_update)
-	{
-		if(current_ts >= (vid_player.next_vfps_update + 1000))
-			vid_player.next_vfps_update = (current_ts + 1000);
-		else
-			vid_player.next_vfps_update += 1000;
-
-		for(uint32_t i = 0; i < EYE_MAX; i++)
-		{
-			vid_player.vps[i] = vid_player.vps_cache[i];
-			vid_player.vps_cache[i] = 0;
-		}
 	}
 
 	//Calculate image size and drawing position.
@@ -445,10 +425,6 @@ void Vid_main(void)
 	else
 		gspWaitForVBlank();
 
-	if(vid_player.is_setting_volume)
-		vid_player.is_setting_volume = false;
-	else if(vid_player.is_setting_seek_duration)
-		vid_player.is_setting_seek_duration = false;
 }
 
 void Vid_draw_init_exit_message(void)

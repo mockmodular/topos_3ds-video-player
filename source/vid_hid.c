@@ -85,20 +85,18 @@ static void vid_hid_key_repeat_tick(Hid_key key_val,
 
 static bool vid_push(VidCmdId id)
 {
-	return Vid_cmd_push((VidCmd){ .id = id, .iarg = 0, .uarg = 0, .darg0 = 0, .darg1 = 0 });
+	return Vid_cmd_push((VidCmd){ .id = id, .iarg = 0, .uarg = 0 });
 }
 
 static bool vid_push_i(VidCmdId id, int32_t iarg)
 {
-	return Vid_cmd_push((VidCmd){ .id = id, .iarg = iarg, .uarg = 0, .darg0 = 0, .darg1 = 0 });
+	return Vid_cmd_push((VidCmd){ .id = id, .iarg = iarg, .uarg = 0 });
 }
 
-void Vid_hid_enqueue(const Hid_info *key, const VidHidLayout *layout, const VidHidRouterState *rs, const VidHidUiLocks *locks)
+void Vid_hid_enqueue(const Hid_info *key, const VidHidRouterState *rs, const VidHidUiLocks *locks)
 {
 	const Hid_info *k = key;
-	const VidHidLayout *L = layout;
 
-	(void)L;
 	(void)locks;
 
 	if(rs->player_bottom_off)
@@ -276,7 +274,7 @@ void Vid_hid_enqueue(const Hid_info *key, const VidHidLayout *layout, const VidH
 	}
 }
 
-void Vid_hid_enqueue_seek(const Hid_info *key, const VidHidLayout *layout, const VidHidRouterState *rs, const VidHidUiLocks *locks)
+void Vid_hid_enqueue_seek(const Hid_info *key, const VidHidRouterState *rs, const VidHidUiLocks *locks)
 {
 	const Hid_info *k = key;
 
@@ -289,9 +287,9 @@ void Vid_hid_enqueue_seek(const Hid_info *key, const VidHidLayout *layout, const
 	 * locks-based seek path for fullscreen mode. */
 	if(rs->player_bottom_off)
 	{
-		if(VID_HID_SEEK_BAR_PRE_CFM(*k, *layout, *locks))
+		if(VID_HID_SEEK_BAR_PRE_CFM(*k, *locks))
 			(void)vid_push_i(VID_CMD_SEEK_BAR_DRAG, (int32_t)k->touch_x);
-		else if(VID_HID_SEEK_BAR_CFM(*k, *layout, *locks))
+		else if(VID_HID_SEEK_BAR_CFM(*k, *locks))
 			(void)vid_push(VID_CMD_SEEK_BAR_COMMIT);
 		else
 		{
@@ -345,6 +343,5 @@ void Vid_hid_enqueue_seek(const Hid_info *key, const VidHidLayout *layout, const
 		}
 	}
 
-	(void)layout;
 	(void)locks;
 }

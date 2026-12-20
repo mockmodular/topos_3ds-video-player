@@ -385,7 +385,6 @@ void Vid_log_media_info(void)
 		Util_str_free(&time);
 	}
 
-
 	DEF_LOG_STRING(" ");//New line.
 }
 
@@ -479,10 +478,6 @@ void Vid_decode_video_thread(void* arg)
 	(void)arg;
 	DEF_LOG_STRING("Thread started.");
 	uint32_t result = DEF_ERR_OTHER;
-	double skip = 0;
-	TickCounter counter = { 0, };
-
-	osTickCounterStart(&counter);
 
 	while (vid_player.thread_run)
 	{
@@ -514,7 +509,6 @@ void Vid_decode_video_thread(void* arg)
 					free(packet_info);
 					packet_info = NULL;
 
-					(void)skip;
 					{
 						/* Keep the prepare result: the notification below used to overwrite it,
 						 * so a failed prepare still went on to decode. */
@@ -543,14 +537,11 @@ void Vid_decode_video_thread(void* arg)
 						{
 							while(true)
 							{
-								osTickCounterUpdate(&counter);
 
 								if(vid_player.sub_state & PLAYER_SUB_STATE_HW_DECODING)
 									result = Util_decoder_mvd_decode(DEF_VID_DECORDER_SESSION_ID);
 								else
 									result = Util_decoder_video_decode(packet_index, DEF_VID_DECORDER_SESSION_ID);
-
-								osTickCounterUpdate(&counter);
 
 								if(result == DEF_ERR_DECODER_TRY_AGAIN || result == DEF_ERR_DECODER_TRY_AGAIN_NO_OUTPUT
 								|| result == DEF_ERR_TRY_AGAIN)
@@ -558,14 +549,6 @@ void Vid_decode_video_thread(void* arg)
 									if(result == DEF_ERR_DECODER_TRY_AGAIN)//Got a frame.
 									{
 										LightEvent_Signal(&vid_player.convert_wakeup_event);
-										if(vid_player.video_info[packet_index].thread_type != MEDIA_THREAD_TYPE_FRAME
-										|| (vid_player.sub_state & PLAYER_SUB_STATE_HW_DECODING))
-										{
-											double time = osTickCounterRead(&counter);
-
-											Vid_update_decoding_delay(time, &skip, packet_index);
-										}
-
 
 									}
 									else if(result == DEF_ERR_TRY_AGAIN)//Buffer is full.
@@ -584,14 +567,6 @@ void Vid_decode_video_thread(void* arg)
 							{
 								//A decoded frame is ready: wake the convert thread instead of letting it poll.
 								LightEvent_Signal(&vid_player.convert_wakeup_event);
-
-								if(vid_player.video_info[packet_index].thread_type != MEDIA_THREAD_TYPE_FRAME
-								|| (vid_player.sub_state & PLAYER_SUB_STATE_HW_DECODING))
-								{
-									double time = osTickCounterRead(&counter);
-
-									Vid_update_decoding_delay(time, &skip, packet_index);
-								}
 
 							}
 							else if(result != DEF_ERR_NEED_MORE_INPUT)
@@ -719,7 +694,6 @@ void Vid_decode_video_thread(void* arg)
 
 				case DECODE_VIDEO_THREAD_ABORT_REQUEST:
 				{
-					skip = 0;
 
 					//The decoded frames are freed by the convert thread, which may still be using them.
 
@@ -867,14 +841,10 @@ void Vid_convert_thread(void* arg)
 	bool should_convert = false;
 	uint8_t packet_index = 0;
 	uint32_t result = DEF_ERR_OTHER;
-	double total_delay = 0;
 	Vid_convert_seek seek = { 0, };
 	double next_video_ms = 0;
-	TickCounter conversion_time_counter = { 0, };
 	/* Reuse the container; decoded pixels remain owned by FFmpeg references. */
 	AVFrame* direct_frame = av_frame_alloc();
-
-	osTickCounterStart(&conversion_time_counter);
 
 	while (vid_player.thread_run)
 	{
@@ -906,7 +876,6 @@ void Vid_convert_thread(void* arg)
 
 					should_convert = true;
 					packet_index = 0;
-					total_delay = 0;
 					next_video_ms = 0;
 					memset(&seek, 0, sizeof(seek));
 
@@ -944,7 +913,6 @@ void Vid_convert_thread(void* arg)
 				{
 					should_convert = false;
 					packet_index = 0;
-					total_delay = 0;
 
 					//Flush the command queue.
 					while(true)
@@ -1396,12 +1364,6 @@ void Vid_convert_thread(void* arg)
 					{
 						seek.reached_unreported = false;
 						Vid_queue_add_control(&vid_player.decode_thread_notification_queue, CONVERT_THREAD_SEEK_TARGET_REACHED_NOTIFICATION, QUEUE_OPTION_NONE);
-					}
-
-					if(vid_player.num_of_audio_tracks == 0)
-					{
-						osTickCounterUpdate(&conversion_time_counter);
-						total_delay += osTickCounterRead(&conversion_time_counter) - vid_player.video_frametime[packet_index];
 					}
 
 				}

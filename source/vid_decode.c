@@ -466,7 +466,6 @@ void Vid_decode_thread(void* arg)
 						}
 
 						Vid_init_debug_view_data();
-						Vid_init_desync_data();
 						Vid_init_media_data();
 						Vid_init_video_data();
 						Vid_init_audio_data();
@@ -1231,10 +1230,6 @@ void Vid_decode_thread(void* arg)
 					if(vid_player.state != PLAYER_STATE_BUFFERING)
 						break;
 
-					// Reset once per buffering cycle, before the first resumed flip.
-					Util_sync_lock(&vid_player.delay_update_lock, UINT64_MAX);
-					Vid_init_desync_data();
-					Util_sync_unlock(&vid_player.delay_update_lock);
 					vid_player.sub_state = (Vid_player_sub_state)(vid_player.sub_state & ~PLAYER_SUB_STATE_POST_SEEK_BUFFERING);
 
 					if(vid_player.sub_state & PLAYER_SUB_STATE_RESUME_LATER)

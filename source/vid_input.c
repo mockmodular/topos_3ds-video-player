@@ -27,18 +27,10 @@
 #define HID_SEEK_BAR_SEL(k)							(bool)(DEF_HID_PHY_PR((k).touch) && VidSeekBar_hit_test((k).touch_x, (k).touch_y))
 #define HID_SEEK_BAR_DESEL(k)						(bool)(DEF_HID_PHY_NP((k).touch))
 
-static void vid_fill_layout(VidHidLayout *out)
-{
-	out->_unused = 0;
-}
-
-static void vid_fill_router_state(VidHidRouterState *out, bool is_new_3ds, double scroll_speed)
+static void vid_fill_router_state(VidHidRouterState *out)
 {
 	out->player_bottom_off = Vid_player_top_should_fill_black();
 	out->state = vid_player.state;
-	out->sub_state = vid_player.sub_state;
-	out->scroll_speed = scroll_speed;
-	out->is_new_3ds = is_new_3ds;
 	out->panel = vid_player.panel;
 }
 
@@ -96,7 +88,6 @@ static void Vid_process_hid_cmd_queue(void)
 				break;
 
 			case VID_CMD_ENTER_FULLSCREEN:
-			case VID_CMD_TOUCH_EMPTY_FULLSCREEN:
 				Vid_toggle_bottom_lcd_player();
 				Util_hid_reset_key_state(HID_KEY_BIT_ALL);
 				break;
@@ -132,14 +123,6 @@ static void Vid_process_hid_cmd_queue(void)
 
 			case VID_CMD_SEEK_BAR_COMMIT:
 				VidSeekEngine_on_bar_commit();
-				break;
-
-			case VID_CMD_SEEK_BUTTON_FWD:
-				VidSeekEngine_on_step_fwd();
-				break;
-
-			case VID_CMD_SEEK_BUTTON_BACK:
-				VidSeekEngine_on_step_back();
 				break;
 
 			case VID_CMD_SEEK_KBD_LR_PREVIEW_FWD:
@@ -214,11 +197,6 @@ static void Vid_process_hid_cmd_queue(void)
 			Vid_panel_toggle_quick_menu();
 			break;
 
-		case VID_CMD_PANEL_TOGGLE_PLAYER_FILES:
-			Vid_panel_toggle_player_files();
-			Util_hid_reset_key_state(HID_KEY_BIT_ALL);
-			break;
-
 		case VID_CMD_PANEL_NAV_UP:
 			Vid_panel_nav_select(-1);
 			break;
@@ -273,7 +251,6 @@ void Vid_hid(const Hid_info* key)
 {
 	uint32_t result = DEF_ERR_OTHER;
 	Sem_config config = { 0, };
-	Sem_state state = { 0, };
 
 	if(!key)
 		return;
@@ -282,11 +259,7 @@ void Vid_hid(const Hid_info* key)
 	Vid_watch_tick();
 	Vid_skin_tick();
 
-	if(vid_player.is_setting_volume || vid_player.is_setting_seek_duration)
-		return;
-
 	Sem_get_config(&config);
-	Sem_get_state(&state);
 
 	/* Select：仅在 Player 面板切换底屏亮/灭（两态）；其它面板不改动底屏以免与列表/设置操作混淆。 */
 	if(DEF_HID_PHY_PR(key->select))
@@ -391,12 +364,10 @@ void Vid_hid(const Hid_info* key)
 		}
 
 		{
-			VidHidLayout layout = { 0, };
 			VidHidRouterState rs = { 0, };
 			VidHidUiLocks locks = { 0, };
 
-			vid_fill_layout(&layout);
-			vid_fill_router_state(&rs, DEF_SEM_MODEL_IS_NEW(state.console_model), config.scroll_speed);
+			vid_fill_router_state(&rs);
 			vid_fill_locks(&locks);
 
 			Vid_cmd_queue_reset();
@@ -406,13 +377,13 @@ void Vid_hid(const Hid_info* key)
 				Vid_process_hid_cmd_queue();
 				return;
 			}
-			Vid_hid_enqueue(key, &layout, &rs, &locks);
+			Vid_hid_enqueue(key, &rs, &locks);
 			Vid_process_hid_cmd_queue();
 
-			vid_fill_router_state(&rs, DEF_SEM_MODEL_IS_NEW(state.console_model), config.scroll_speed);
+			vid_fill_router_state(&rs);
 			vid_fill_locks(&locks);
 			Vid_cmd_queue_reset();
-			Vid_hid_enqueue_seek(key, &layout, &rs, &locks);
+			Vid_hid_enqueue_seek(key, &rs, &locks);
 			Vid_process_hid_cmd_queue();
 		}
 	}

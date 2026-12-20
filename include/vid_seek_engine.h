@@ -11,7 +11,6 @@
  *    - on_bar_drag：只写 seek_pos_cache，不入队、不碰解码。
  *    - on_bar_commit：松手提交触摸预览 → seek_pos + submit。
  *    - 左右键/摇杆：on_kbd_lr_preview_* 只累加 seek_pos_cache；on_kbd_lr_release 松手才 seek_pos=cache + submit。
- *    - on_step_fwd/back：仍供其它调用方「立即步进并 submit」（若仍使用）。
  *
  * 2) 提交策略 seek_engine_submit
  *    - seek_queued_pos_ms：仅在本波 demux 发起前由引擎写入，供解码线程冻结为 seek_demux_target_ms。
@@ -45,9 +44,6 @@ void VidSeekEngine_on_bar_drag(int16_t touch_x);
 //User released the bar; commit the previewed position as the seek target.
 void VidSeekEngine_on_bar_commit(void);
 
-//Step forward / backward by seek_duration seconds (immediate submit; legacy callers).
-void VidSeekEngine_on_step_fwd(void);
-void VidSeekEngine_on_step_back(void);
 
 void VidSeekEngine_on_kbd_lr_preview_fwd(void);
 void VidSeekEngine_on_kbd_lr_preview_back(void);
