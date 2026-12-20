@@ -1,10 +1,7 @@
 #include "vid_player.h"
 //Includes.
 #include "video_player.h"
-#include "vid_state.h"
 #include "vid_screen.h"
-#include "vid_texture.h"
-#include "vid_worker.h"
 #include "vid_cmd.h"
 #include "vid_hid.h"
 #include "vid_seekbar.h"
@@ -39,7 +36,7 @@ static void vid_fill_router_state(VidHidRouterState *out)
 
 static void vid_fill_locks(VidHidUiLocks *out)
 {
-	out->seek_bar_selected = vid_player.seek_bar.selected;
+	out->seek_bar_selected = VidSeekEngine_bar_selected();
 }
 
 static void Vid_process_hid_cmd_queue(void)
@@ -306,7 +303,7 @@ void Vid_hid(const Hid_info* key)
 		&& Player_view()->state != PLAYER_STATE_IDLE && Player_view()->state != PLAYER_STATE_PREPARE_PLAYING)
 		{
 			if(HID_SEEK_BAR_SEL(*key))
-				vid_player.seek_bar.selected = true;
+				VidSeekEngine_select_bar(true);
 		}
 
 		//Execute commands via enqueue→process queue.
@@ -350,7 +347,7 @@ void Vid_hid(const Hid_info* key)
 	}
 
 	if(HID_SEEK_BAR_DESEL(*key))
-		vid_player.seek_bar.selected = false;
+		VidSeekEngine_select_bar(false);
 
 	/* 屏上日志输入已禁用
 	if(Util_log_query_show_flag())

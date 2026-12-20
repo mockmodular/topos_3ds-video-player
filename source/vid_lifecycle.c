@@ -123,6 +123,7 @@ void Vid_init(bool draw)
 	//Reset everything first.
 	memset(&vid_player, 0x00, sizeof(Vid_player));
 	Player_control_init();
+	VidSeekEngine_init();
 
 	Sem_get_state(&state);
 	DEF_LOG_RESULT_SMART(result, Util_str_init(&vid_player.status), (result == DEF_SUCCESS), result);
@@ -218,19 +219,15 @@ static void Vid_init_player_data(void)
 
 void Vid_init_media_data(void)
 {
+	VidSeekEngine_reset();
 	vid_player.is_eof = false;
 	vid_player.media_duration = 0;
 	vid_player.media_current_pos = 0;
-	vid_player.seek_pos_cache = 0;
-	vid_player.seek_pos = 0;
-	vid_player.seek_queued_pos_ms = 0;
 	vid_player.seek_demux_target_ms = 0;
 	vid_player.seek_demux_pos_ms = 0;
 	vid_player.seek_retry_count = 0;
 	vid_player.seek_video_progress = 0;
 	__atomic_store_n(&vid_player.seek_first_frame_pending, false, __ATOMIC_RELEASE);
-	vid_player.seek_request_deferred = false;
-	vid_player.seek_exec_epoch_start_ms = 0;
 }
 
 void Vid_init_video_data(void)
@@ -326,17 +323,13 @@ void Vid_init_thread(void* arg)
 	DEF_LOG_RESULT_SMART(result, Util_sync_create(&vid_player.delay_update_lock, SYNC_TYPE_NON_RECURSIVE_MUTEX), (result == DEF_SUCCESS), result);
 	DEF_LOG_RESULT_SMART(result, Vid_cmd_init(), (result == DEF_SUCCESS), result);
 
-	vid_player.seek_bar = Draw_get_empty_image();
 
 	Util_watch_add(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.state, sizeof(vid_player.state));
 	Util_watch_add(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.user_playback_paused, sizeof(vid_player.user_playback_paused));
 
 
-	Util_watch_add(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.seek_pos_cache, sizeof(vid_player.seek_pos_cache));
-	Util_watch_add(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.seek_pos, sizeof(vid_player.seek_pos));
 	Util_watch_add(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.buffer_progress, sizeof(vid_player.buffer_progress));
 
-	Util_watch_add(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.seek_bar.selected, sizeof(vid_player.seek_bar.selected));
 
 	for(uint32_t i = 0; i < EYE_MAX; i++)
 	{
@@ -410,11 +403,8 @@ void Vid_exit_thread(void* arg)
 	Util_watch_remove(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.user_playback_paused);
 
 
-	Util_watch_remove(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.seek_pos_cache);
-	Util_watch_remove(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.seek_pos);
 	Util_watch_remove(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.buffer_progress);
 
-	Util_watch_remove(WATCH_HANDLE_VIDEO_PLAYER, &vid_player.seek_bar.selected);
 
 	for(uint32_t i = 0; i < EYE_MAX; i++)
 	{

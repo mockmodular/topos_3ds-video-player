@@ -34,7 +34,6 @@ extern void memcpy_asm(uint8_t*, uint8_t*, uint32_t);
  * (damaged file, blocked SD card). Decoding from the keyframe to the target can take
  * longer than this in total, so it is measured from the last progress, not from the start. */
 #define VID_SEEK_STALL_TIMEOUT_MS	((uint64_t)5000)
-#define VID_SEEK_COALESCE_DELAY_MS	((uint64_t)100)
 /* While the video thread still holds the previous packet (it is decoding a
  * frame, ~20-40 ms on O3DS), block on the notification queue: its
  * FINISHED_COPYING notification wakes this thread at once. This replaces a 1 ms
@@ -82,52 +81,6 @@ static bool vid_decode_mvd_blocked_real_o3ds_fake_off(void)
 	}
 }
 
-/*
- * Seek coordination with VidSeekEngine:
- * - Keep seek_demux_target_ms fixed for the current seek, including video buffering.
- * - Defer requests during PREPARE_SEEKING so workers can finish clearing old data.
- *   A newer request can interrupt a long decode from a keyframe or a buffering wait.
- * - Retry a pending request when video buffering finishes.
- * - Coalesce requests for VID_SEEK_COALESCE_DELAY_MS from seek_exec_epoch_start_ms.
- *   Queue only the most recent seek_pos when that interval expires.
- */
-/* After one SEEKING wave: enqueue at most one follow-up seek (latest seek_pos), gated by wall clock. */
-static void vid_decode_finish_seek_wave_try_deferred(void)
-{
-	uint32_t r = DEF_ERR_OTHER;
-
-	if(!vid_player.seek_request_deferred)
-		return;
-
-	if(vid_player.playback_not_started)
-		return;
-
-	//It would only be deferred again.
-	if(vid_player.state == PLAYER_STATE_PREPARE_SEEKING)
-		return;
-
-	if(vid_player.seek_exec_epoch_start_ms != 0
-	&& osGetTime() < vid_player.seek_exec_epoch_start_ms + VID_SEEK_COALESCE_DELAY_MS)
-		return;
-
-	{
-		double saved_queued = vid_player.seek_queued_pos_ms;
-
-		vid_player.seek_queued_pos_ms = vid_player.seek_pos;
-		DEF_LOG_RESULT_SMART(r, Util_queue_add(&vid_player.decode_thread_command_queue,
-			DECODE_THREAD_SEEK_REQUEST, NULL, QUEUE_OP_TIMEOUT_US,
-			(Queue_option)(QUEUE_OPTION_SEND_TO_FRONT | QUEUE_OPTION_DO_NOT_ADD_IF_EXIST)),
-			(r == DEF_SUCCESS), r);
-		if(r == DEF_SUCCESS)
-			vid_player.seek_request_deferred = false;
-		else
-		{
-			vid_player.seek_queued_pos_ms = saved_queued;
-			/* seek_request_deferred 保持 true，缓冲结束等路径会再试 */
-		}
-	}
-}
-
 /* End of one seek wave: the target was reached (or can not be reached). */
 static void vid_decode_seek_wave_complete(void)
 {
@@ -136,27 +89,13 @@ static void vid_decode_seek_wave_complete(void)
 	{
 		__atomic_store_n(&vid_player.seek_first_frame_pending, true, __ATOMIC_RELEASE);
 		vid_player.sub_state = (Vid_player_sub_state)(vid_player.sub_state | PLAYER_SUB_STATE_POST_SEEK_BUFFERING);
-		vid_player.state = PLAYER_STATE_BUFFERING;
+		Player_transition(PLAYER_STATE_BUFFERING);
 		LightEvent_Signal(&vid_player.convert_wakeup_event);
-		/* 不在此处 try_deferred：视频 seek 后须先完成本轮 BUFFERING，再发下一波 demux，否则会与读包/转码重叠。 */
 	}
 	else
 	{
-		if(vid_player.sub_state & PLAYER_SUB_STATE_RESUME_LATER)
-		{
-			vid_player.sub_state = (Vid_player_sub_state)(vid_player.sub_state & ~PLAYER_SUB_STATE_RESUME_LATER);
-			if(!vid_player.user_playback_paused)
-			{
-				Util_speaker_resume(DEF_VID_SPEAKER_SESSION_ID);
-				vid_player.state = PLAYER_STATE_PLAYING;
-			}
-			else
-				vid_player.state = PLAYER_STATE_PAUSE;
-		}
-		else
-			vid_player.state = PLAYER_STATE_PAUSE;
-
-		vid_decode_finish_seek_wave_try_deferred();
+		Player_finish_wait();
+		VidSeekEngine_retry();
 	}
 }
 
@@ -173,7 +112,7 @@ static void vid_decode_seek_wave_complete(void)
  * has confirmed that it is empty before the first new packet is even read. */
 static void vid_decode_start_seek_wave(void)
 {
-	vid_player.state = PLAYER_STATE_PREPARE_SEEKING;
+	Player_transition(PLAYER_STATE_PREPARE_SEEKING);
 	vid_player.sub_state = (Vid_player_sub_state)(vid_player.sub_state & ~PLAYER_SUB_STATE_POST_SEEK_BUFFERING);
 	vid_player.is_eof = false;
 	__atomic_store_n(&vid_player.video_drain_state, VID_DRAIN_NONE, __ATOMIC_SEQ_CST);
@@ -189,8 +128,10 @@ static void vid_decode_start_seek_wave(void)
 }
 
 /* A seek to target_ms requested by the user. */
+static bool s_seek_exact;
 static void vid_decode_start_seek(double target_ms)
 {
+	s_seek_exact = Vid_settings_read().seek_exact;
 	vid_player.seek_demux_target_ms = target_ms;
 	vid_player.seek_demux_pos_ms = target_ms;
 	vid_player.seek_retry_count = 0;
@@ -198,7 +139,7 @@ static void vid_decode_start_seek(double target_ms)
 		vid_player.seek_demux_pos_ms = Util_max_d(target_ms - VID_SEEK_AUDIO_PREROLL_MS, 0.0);
 	// TS/PS seek by DTS, often into the middle of a GOP. Back up on the first
 	// exact attempt to avoid reopening again on the next (too late) keyframe.
-	else if(Vid_settings_read().seek_exact && vid_player.video_info[0].needs_seek_preroll)
+	else if(s_seek_exact && vid_player.video_info[0].needs_seek_preroll)
 	{
 		const double video_end = vid_player.video_info[0].stream_end_ms;
 		// In an audio-only tail, land before the last GOP so that the final
@@ -266,7 +207,7 @@ static void vid_decode_enter_seeking(void)
 	s_seek_audio_cut_pending = (vid_player.num_of_audio_tracks > 0);
 	s_seek_late_audio_chunks = 0;
 	vid_decode_seek_mark_progress();
-	vid_player.state = PLAYER_STATE_SEEKING;
+	Player_transition(PLAYER_STATE_SEEKING);
 }
 
 /* Precise seek, audio side: decide about one decoded chunk.
@@ -465,7 +406,7 @@ void Vid_decode_thread(void* arg)
 						Vid_init_media_data();
 						Vid_init_video_data();
 						Vid_init_audio_data();
-						vid_player.state = PLAYER_STATE_PLAYING;
+						Player_transition(PLAYER_STATE_PLAYING);
 						vid_player.user_playback_paused = false;
 						vid_player.sub_state = PLAYER_SUB_STATE_NONE;
 						s_next_audio_ms = 0;
@@ -807,64 +748,20 @@ void Vid_decode_thread(void* arg)
 				}
 
 				case DECODE_THREAD_PAUSE_REQUEST:
-				{
-					//Do nothing if player state is idle, prepare playing or pause.
-					if(vid_player.state == PLAYER_STATE_IDLE || vid_player.state == PLAYER_STATE_PREPARE_PLAYING
-					|| vid_player.state == PLAYER_STATE_PAUSE)
-						break;
-
-					if(vid_player.state == PLAYER_STATE_PLAYING)
-					{
-						Util_speaker_pause(DEF_VID_SPEAKER_SESSION_ID);
-						vid_player.state = PLAYER_STATE_PAUSE;
-					}
-					else
-					{
-						//Remove resume later bit.
-						vid_player.sub_state = (Vid_player_sub_state)(vid_player.sub_state & ~PLAYER_SUB_STATE_RESUME_LATER);
-					}
-
+					Player_apply_pause(true);
 					break;
-				}
 
 				case DECODE_THREAD_RESUME_REQUEST:
-				{
-					//Do nothing if player state is idle, prepare playing or playing.
-					if(vid_player.state == PLAYER_STATE_IDLE || vid_player.state == PLAYER_STATE_PREPARE_PLAYING
-					|| vid_player.state == PLAYER_STATE_PLAYING)
-						break;
-
-					//Recheck EOF on resume so an exhausted session pauses again.
-					natural_eof_session_held = false;
-
-					if(vid_player.state == PLAYER_STATE_PAUSE)
-					{
-						Util_speaker_resume(DEF_VID_SPEAKER_SESSION_ID);
-						vid_player.state = PLAYER_STATE_PLAYING;
-						LightEvent_Signal(&vid_player.convert_wakeup_event);
-					}
-					else
-					{
-						//Add resume later bit.
-						vid_player.sub_state = (Vid_player_sub_state)(vid_player.sub_state | PLAYER_SUB_STATE_RESUME_LATER);
-					}
-
+					// Recheck end-of-stream after resuming a held final frame.
+					if(Player_apply_pause(false))
+						natural_eof_session_held = false;
 					break;
-				}
 
 				case DECODE_THREAD_SEEK_REQUEST:
 				{
-					if(vid_player.state == PLAYER_STATE_IDLE || vid_player.state == PLAYER_STATE_PREPARE_PLAYING
-					|| vid_player.media_duration <= 0 || !isfinite(vid_player.seek_queued_pos_ms)
-					|| vid_player.seek_queued_pos_ms < 0)
+					double target = 0;
+					if(!VidSeekEngine_take(&target))
 						break;
-
-					if(vid_player.state == PLAYER_STATE_PREPARE_SEEKING)
-					{
-						/* Let the workers finish cleanup before processing the latest request. */
-						vid_player.seek_request_deferred = true;
-						break;
-					}
 
 					if(vid_player.state == PLAYER_STATE_PLAYING)//Add resume later bit.
 					{
@@ -878,10 +775,7 @@ void Vid_decode_thread(void* arg)
 					is_eof = false;
 					natural_eof_session_held = false;
 					is_waiting_video_decoder = false;
-					/* Clear the flag so FINISHED_BUFFERING cannot enqueue this request twice. */
-					vid_player.seek_request_deferred = false;
-					vid_player.seek_exec_epoch_start_ms = osGetTime();
-					vid_decode_start_seek(vid_player.seek_queued_pos_ms);
+					vid_decode_start_seek(target);
 
 					break;
 				}
@@ -899,7 +793,7 @@ void Vid_decode_thread(void* arg)
 					if(vid_player.num_of_audio_tracks > 0)
 						Util_speaker_pause(DEF_VID_SPEAKER_SESSION_ID);
 
-					vid_player.state = PLAYER_STATE_PAUSE;
+					Player_transition(PLAYER_STATE_PAUSE);
 					vid_player.user_playback_paused = true;
 					vid_player.sub_state = (Vid_player_sub_state)(
 						vid_player.sub_state & PLAYER_SUB_STATE_PERSIST_AFTER_NATURAL_EOF_MASK);
@@ -907,8 +801,7 @@ void Vid_decode_thread(void* arg)
 					if(vid_player.media_duration > 0.0)
 						vid_player.media_current_pos = vid_player.media_duration;
 
-					vid_player.seek_request_deferred = false;
-					vid_player.seek_exec_epoch_start_ms = 0;
+					VidSeekEngine_reset();
 
 					break;
 				}
@@ -921,16 +814,14 @@ void Vid_decode_thread(void* arg)
 					//Do nothing if player state is idle or prepare playing.
 					if(vid_player.state == PLAYER_STATE_IDLE || vid_player.state == PLAYER_STATE_PREPARE_PLAYING)
 					{
-						vid_player.state = PLAYER_STATE_IDLE;
+						Player_transition(PLAYER_STATE_IDLE);
 						vid_player.user_playback_paused = true;
 						vid_player.sub_state = PLAYER_SUB_STATE_NONE;
 						natural_eof_session_held = false;
 						Player_set_file(NULL);
 						vid_player.media_current_pos = 0;
 						vid_player.media_duration = 0;
-						vid_player.seek_request_deferred = false;
-						vid_player.seek_exec_epoch_start_ms = 0;
-						vid_player.seek_queued_pos_ms = 0;
+						VidSeekEngine_reset();
 						vid_player.seek_demux_target_ms = 0;
 						vid_decode_seek_clear_state();
 
@@ -1018,7 +909,6 @@ void Vid_decode_thread(void* arg)
 			if(!Vid_has_video(vid_player.num_of_video_tracks, vid_player.video_frametime))
 						Util_watch_remove(WATCH_HANDLE_VIDEO_PLAYER, &audio_bar_pos);
 
-					vid_player.seek_bar.selected = false;
 
 					{
 						for(uint32_t i = 0; i < EYE_MAX; i++)
@@ -1027,15 +917,13 @@ void Vid_decode_thread(void* arg)
 						Vid_exit_full_screen();
 						//Reset key state on scene change.
 						Util_hid_reset_key_state(HID_KEY_BIT_ALL);
-						vid_player.state = PLAYER_STATE_IDLE;
+						Player_transition(PLAYER_STATE_IDLE);
 						vid_player.user_playback_paused = true;
 						Player_set_file(NULL);
 						vid_player.media_current_pos = 0;
 						vid_player.media_duration = 0;
 						natural_eof_session_held = false;
-						vid_player.seek_request_deferred = false;
-						vid_player.seek_exec_epoch_start_ms = 0;
-						vid_player.seek_queued_pos_ms = 0;
+						VidSeekEngine_reset();
 						vid_player.seek_demux_target_ms = 0;
 						vid_decode_seek_clear_state();
 					}
@@ -1080,8 +968,7 @@ void Vid_decode_thread(void* arg)
 			}
 		}
 
-		/* 每圈解码线程：自本波 seek 开始满 100ms 才把 deferred 的「最新 seek_pos」入队 */
-		vid_decode_finish_seek_wave_try_deferred();
+		VidSeekEngine_retry();
 
 		result = Util_queue_get(&vid_player.decode_thread_notification_queue, (uint32_t*)&notification, NULL,
 		((is_waiting_video_decoder && event == NONE_REQUEST) ? VID_DECODE_WAIT_VIDEO_DECODER_US : 0));
@@ -1202,28 +1089,9 @@ void Vid_decode_thread(void* arg)
 
 					vid_player.sub_state = (Vid_player_sub_state)(vid_player.sub_state & ~PLAYER_SUB_STATE_POST_SEEK_BUFFERING);
 
-					if(vid_player.sub_state & PLAYER_SUB_STATE_RESUME_LATER)
-					{
-						//Remove resume later bit.
-						vid_player.sub_state = (Vid_player_sub_state)(vid_player.sub_state & ~PLAYER_SUB_STATE_RESUME_LATER);
-
-						if(!vid_player.user_playback_paused)
-						{
-							Util_speaker_resume(DEF_VID_SPEAKER_SESSION_ID);
-							vid_player.state = PLAYER_STATE_PLAYING;
-						}
-						else
-							vid_player.state = PLAYER_STATE_PAUSE;
-					}
-					else
-					{
-						//Don't resume.
-						vid_player.state = PLAYER_STATE_PAUSE;
-					}
-
+					Player_finish_wait();
 					LightEvent_Signal(&vid_player.convert_wakeup_event);
-					/* e.g. follow-up seek 入队失败时 seek_request_deferred 仍为 true：缓冲结束后再试一次 */
-					vid_decode_finish_seek_wave_try_deferred();
+					VidSeekEngine_retry();
 
 					break;
 				}
@@ -1238,7 +1106,7 @@ void Vid_decode_thread(void* arg)
 
 					Util_speaker_pause(DEF_VID_SPEAKER_SESSION_ID);
 					vid_player.sub_state = (Vid_player_sub_state)(vid_player.sub_state | PLAYER_SUB_STATE_RESUME_LATER);
-					vid_player.state = PLAYER_STATE_BUFFERING;
+					Player_transition(PLAYER_STATE_BUFFERING);
 					LightEvent_Signal(&vid_player.convert_wakeup_event);
 					break;
 				}
@@ -1296,7 +1164,7 @@ void Vid_decode_thread(void* arg)
 									Util_converter_y2r_init();
 							}
 
-							if(reopen_ok && !Vid_settings_read().seek_exact && Vid_has_video(vid_player.num_of_video_tracks, vid_player.video_frametime))
+							if(reopen_ok && !s_seek_exact && Vid_has_video(vid_player.num_of_video_tracks, vid_player.video_frametime))
 								vid_decode_move_target_to_keyframe();
 
 							// A subtitle may begin before the GOP that contains the seek target.

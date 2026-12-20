@@ -259,10 +259,6 @@ typedef struct
 	bool is_eof;
 	double media_duration;
 	double media_current_pos;
-	double seek_pos_cache;
-	double seek_pos;
-	/* 一次 seek 波：入队时冻结的目标(ms)；demux/完成判定用 seek_demux_target_ms，避免 seek 进行中 UI 改写 seek_pos。 */
-	double seek_queued_pos_ms;
 	double seek_demux_target_ms;
 	/* Where the demuxer jumps to (ms): the target, or earlier (audio preroll, retry). */
 	double seek_demux_pos_ms;
@@ -272,11 +268,8 @@ typedef struct
 	/* A seek has finished and its first frame is not on screen yet. The draw thread shows it
 	 * even if playback is paused, so that the picture matches the new position. */
 	bool seek_first_frame_pending;
-	bool seek_request_deferred;
 	/* true=尚不允许 seek。入队打开前置 true；初始化完成后，H.264 硬解等首帧进入显示管线时置 false，其他视频和音频立即置 false。 */
 	bool playback_not_started;
-	/* 当前这波 seek 在解码线程「开始执行」的时刻(osGetTime ms)；合并的 deferred 须晚于该时刻 +100ms 才入队。0 表示未起算。 */
-	uint64_t seek_exec_epoch_start_ms;
 
 	//Video.
 	uint8_t num_of_video_tracks;
@@ -323,8 +316,6 @@ typedef struct
 
 	//UI.
 
-	//Buttons (底屏进度条命中区；R/L 肩键菜单已移除)。
-	Draw_image_data seek_bar;
 
 	//Threads and queues.
 	Thread decode_thread;

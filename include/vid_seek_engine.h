@@ -4,31 +4,15 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/*
- * Seek 分层（与 vid_decode.c 解码线程配合）：
- *
- * 1) 用户意图（本模块入口）
- *    - on_bar_drag：只写 seek_pos_cache，不入队、不碰解码。
- *    - on_bar_commit：松手提交触摸预览 → seek_pos + submit。
- *    - 左右键/摇杆：on_kbd_lr_preview_* 只累加 seek_pos_cache；on_kbd_lr_release 松手才 seek_pos=cache + submit。
- *
- * 2) 提交策略 seek_engine_submit
- *    - seek_queued_pos_ms：仅在本波 demux 发起前由引擎写入，供解码线程冻结为 seek_demux_target_ms。
- *    - seek_request_deferred：管道忙或入队失败时置 true；解码线程自本波 seek 在解码侧开始（PREPARE_SEEKING）起
- *      满 100ms 才把「当前 seek_pos」（始终为最新，中间旧请求丢弃）再入队一次 DECODE_THREAD_SEEK_REQUEST。
- *    - 管道忙：仅 PREPARE_SEEKING / SEEKING；BUFFERING 不视为忙（可立即 submit seek）。
- *
- * 3) Decode thread
- *    - PREPARE_SEEKING drains the audio path, seeks the demuxer and clears video queues.
- *      SEEKING decodes from a keyframe and discards samples and frames before the target.
- *      Video then enters BUFFERING until enough data is ready to resume playback.
- *    - A newer request can interrupt SEEKING or BUFFERING once cleanup is complete.
- */
+/* HID owns previews. A commit updates a single target, the decoder takes a
+ * copy before demux. Changes during cleanup are retried after 100 ms. */
+void VidSeekEngine_init(void);
+void VidSeekEngine_reset(void);
+bool VidSeekEngine_take(double *target);
+void VidSeekEngine_retry(void);
+void VidSeekEngine_select_bar(bool selected);
+bool VidSeekEngine_bar_selected(void);
 
-/* Read-only snapshot for进度条/时间字（毫秒）。VidSeekEngine_get_view() 中 display_pos_ms 优先级：
- *  1) 触摸拖条或左右键/摇杆预览中 → seek_pos_cache（「将要 seek 到」的预览）；
- *  2) 已提交 seek、管道在 PREPARE_SEEKING/SEEKING 或 BUFFERING+deferred → seek_pos（已选目标）；
- *  3) 正常播放/暂停等 → media_current_pos（实际播放头，由解码/转码线程更新）。 */
 typedef struct
 {
 	double	display_pos_ms;

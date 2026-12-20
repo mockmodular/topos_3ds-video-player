@@ -1,0 +1,14 @@
+2026-12-20 23:17 GPT
+第五阶段用一个带锁的请求槽合并拖动、键盘及主题跳转，解码线程领取目标后冻结本次精确跳转选项。集中暂停、恢复和缓冲完成处理。3DSX、时间轴、播放流程、补包及新控制测试通过。
+涉及文件
+include/vid_control.h
+include/vid_seek_engine.h
+include/vid_state.h
+scripts/check_player_controls.py
+source/vid_control.c
+source/vid_decode.c
+source/vid_input.c
+source/vid_lifecycle.c
+source/vid_seek_engine.c
+尚未在 3DS 真机验证。
+

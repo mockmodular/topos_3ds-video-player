@@ -1,4 +1,6 @@
 #include "vid_control.h"
+#include "video_player.h"
+#include "system/util/speaker.h"
 #include "vid_seek_engine.h"
 #include "vid_texture.h"
 #include "vid_screen.h"
@@ -201,7 +203,7 @@ void Player_capture(void)
     }
     LightLock_Unlock(&control_lock);
     view->settings = Vid_settings_read();
-    view->state = vid_player.state;
+    view->state = __atomic_load_n(&vid_player.state, __ATOMIC_ACQUIRE);
     view->user_playback_paused = vid_player.user_playback_paused;
     view->playback_not_started = vid_player.playback_not_started;
     view->media_current_pos = vid_player.media_current_pos;
@@ -242,4 +244,44 @@ void Player_refresh_layout(void)
     for (bi = 0; bi < VIDEO_BUFFERS; bi++)
         for (i = 0; i < EYE_MAX; i++)
             Vid_large_texture_set_filter(&vid_player.large_image[bi][i], Vid_effective_use_linear_texture_filter(i));
+}
+
+// The decoder thread alone advances the playback state. During buffering or
+// seeking, pause/resume changes the intent without starting an empty speaker.
+void Player_transition(Vid_player_main_state next)
+{
+    __atomic_store_n(&vid_player.state, next, __ATOMIC_RELEASE);
+}
+
+bool Player_apply_pause(bool paused)
+{
+    Vid_player_main_state state = vid_player.state;
+    if(state == PLAYER_STATE_IDLE || state == PLAYER_STATE_PREPARE_PLAYING ||
+       state == (paused ? PLAYER_STATE_PAUSE : PLAYER_STATE_PLAYING))
+        return false;
+    if(state == PLAYER_STATE_PLAYING || state == PLAYER_STATE_PAUSE)
+    {
+        if(paused)
+            Util_speaker_pause(DEF_VID_SPEAKER_SESSION_ID);
+        else
+            Util_speaker_resume(DEF_VID_SPEAKER_SESSION_ID);
+        Player_transition(paused ? PLAYER_STATE_PAUSE : PLAYER_STATE_PLAYING);
+        if(!paused)
+            LightEvent_Signal(&vid_player.convert_wakeup_event);
+    }
+    else if(paused)
+        vid_player.sub_state &= ~PLAYER_SUB_STATE_RESUME_LATER;
+    else
+        vid_player.sub_state |= PLAYER_SUB_STATE_RESUME_LATER;
+    return true;
+}
+
+void Player_finish_wait(void)
+{
+    bool resume = (vid_player.sub_state & PLAYER_SUB_STATE_RESUME_LATER) &&
+                  !vid_player.user_playback_paused;
+    vid_player.sub_state &= ~PLAYER_SUB_STATE_RESUME_LATER;
+    if(resume)
+        Util_speaker_resume(DEF_VID_SPEAKER_SESSION_ID);
+    Player_transition(resume ? PLAYER_STATE_PLAYING : PLAYER_STATE_PAUSE);
 }

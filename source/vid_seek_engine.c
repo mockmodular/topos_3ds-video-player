@@ -1,248 +1,198 @@
-//Includes.
-#include "video_player.h"
-#include "vid_state.h"
-#include "vid_seekbar.h"
 #include "vid_seek_engine.h"
-
+#include "vid_seekbar.h"
+#include "vid_state.h"
+#include "system/util/err_types.h"
 #include <math.h>
 
-#include "system/util/err.h"
-#include "system/util/log.h"
-#include "system/util/util.h"
+// One wakeup per pending target. Never wait for queue space while holding the lock.
+typedef enum { PREVIEW_NONE, PREVIEW_KEY, PREVIEW_FREE, PREVIEW_TOUCH } Preview;
+typedef struct {
+    double preview, target;
+    uint64_t started;
+    Preview kind;
+    int direction;
+    bool selected, pending, posted;
+} SeekRequest;
 
-//Code.
+static LightLock lock;
+static SeekRequest request;
 
-/* 左右键/摇杆：按下只动 seek_pos_cache，松手才 commit+submit */
-static bool s_kbd_lr_previewing;
-static int8_t s_kbd_lr_dir; /* +1 前进预览，-1 后退预览 */
-static bool s_free_previewing; /* Skins: VidSeekEngine_preview_to() */
-
-/* Align with Vid_hid_enqueue_seek: no seek while no playable session yet. */
-static bool seek_engine_can_submit(void)
+void VidSeekEngine_init(void)
 {
-	// No usable timeline (e.g. a raw elementary stream): keep sequential playback intact.
-	return vid_player.media_duration > 0.0 && !vid_player.playback_not_started
-		&& vid_player.state != PLAYER_STATE_IDLE && vid_player.state != PLAYER_STATE_PREPARE_PLAYING;
+    LightLock_Init(&lock);
+    VidSeekEngine_reset();
 }
 
-/* Coalesce requests during PREPARE_SEEKING and SEEKING for 100 ms. Cleanup must finish
- * before another seek can start. BUFFERING accepts a new request immediately. */
-static bool seek_engine_seek_busy(void)
+void VidSeekEngine_reset(void)
 {
-	return vid_player.state == PLAYER_STATE_PREPARE_SEEKING
-	    || vid_player.state == PLAYER_STATE_SEEKING;
+    LightLock_Lock(&lock);
+    request = (SeekRequest){0};
+    LightLock_Unlock(&lock);
 }
 
-/* 步进基准：管道内已有「用户选定」的 seek_pos 时（含 deferred / seek 后填缓冲 BUFFERING）应相对 seek_pos 累加，避免相对 media 双计。 */
-static bool seek_engine_step_base_is_seek_pos(void)
+static bool playable(void)
 {
-	return vid_player.state == PLAYER_STATE_PREPARE_SEEKING
-	    || vid_player.state == PLAYER_STATE_SEEKING
-	    || vid_player.seek_request_deferred
-	    || (vid_player.state == PLAYER_STATE_BUFFERING
-	        && (vid_player.sub_state & PLAYER_SUB_STATE_POST_SEEK_BUFFERING));
+    return vid_player.media_duration > 0 && !vid_player.playback_not_started &&
+           vid_player.state != PLAYER_STATE_IDLE && vid_player.state != PLAYER_STATE_PREPARE_PLAYING;
 }
 
-/* Clamp seek_pos, enqueue DECODE_THREAD_SEEK_REQUEST (bar commit + step seek share this). */
-static void seek_engine_submit(void)
+static double clamp_time(double ms)
 {
-	uint32_t result = DEF_ERR_OTHER;
+    return ms < 0 ? 0 : ms > vid_player.media_duration ? vid_player.media_duration : ms;
+}
 
-	if(!seek_engine_can_submit())
-		return;
+static bool busy(void)
+{
+    return vid_player.state == PLAYER_STATE_SEEKING || vid_player.state == PLAYER_STATE_PREPARE_SEEKING;
+}
 
-	/* 初始化完成后允许 seek；H.264 硬解还须等待首帧进入显示管线。 */
-	if(vid_player.playback_not_started)
-		return;
+static void post_locked(void)
+{
+    if(!request.pending || request.posted || !playable() || vid_player.state == PLAYER_STATE_PREPARE_SEEKING)
+        return;
+    if(Util_queue_add(&vid_player.decode_thread_command_queue, DECODE_THREAD_SEEK_REQUEST,
+        NULL, 0, QUEUE_OPTION_SEND_TO_FRONT | QUEUE_OPTION_DO_NOT_ADD_IF_EXIST) == DEF_SUCCESS)
+        request.posted = true;
+}
 
-	if(vid_player.media_duration > 0.0)
-		vid_player.seek_pos = Util_min_d(Util_max_d(vid_player.seek_pos, 0.0), vid_player.media_duration);
-	else if(vid_player.seek_pos < 0.0)
-		vid_player.seek_pos = 0.0;
+void VidSeekEngine_retry(void)
+{
+    LightLock_Lock(&lock);
+    if(request.pending && !request.posted && (!request.started || osGetTime() >= request.started + 100))
+        post_locked();
+    LightLock_Unlock(&lock);
+}
 
-	/* The decode thread retries only the latest target after the coalescing interval. */
-	if(seek_engine_seek_busy())
-	{
-		vid_player.seek_request_deferred = true;
-		return;
-	}
-
-	/* 先冻结 seek_queued 再入队，避免解码线程在「入队成功、主线程尚未写 seek_queued」的窗口读到旧值。
-	 * 若 DO_NOT_ADD_IF_EXIST 失败则回滚 seek_queued，避免污染队列里尚未处理的那次 seek 的目标。 */
-	{
-		double saved_queued = vid_player.seek_queued_pos_ms;
-
-		vid_player.seek_queued_pos_ms = vid_player.seek_pos;
-		DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.decode_thread_command_queue,
-			DECODE_THREAD_SEEK_REQUEST, NULL, QUEUE_OP_TIMEOUT_US,
-			(Queue_option)(QUEUE_OPTION_SEND_TO_FRONT | QUEUE_OPTION_DO_NOT_ADD_IF_EXIST)),
-			(result == DEF_SUCCESS), result);
-		if(result != DEF_SUCCESS)
-		{
-			vid_player.seek_queued_pos_ms = saved_queued;
-			vid_player.seek_request_deferred = true;
-		}
-	}
+bool VidSeekEngine_take(double *target)
+{
+    LightLock_Lock(&lock);
+    bool accepted = request.pending && request.posted && playable() &&
+                    vid_player.state != PLAYER_STATE_PREPARE_SEEKING;
+    request.posted = false;
+    if(accepted)
+    {
+        *target = request.target;
+        request.pending = false;
+        request.started = osGetTime();
+    }
+    LightLock_Unlock(&lock);
+    return accepted;
 }
 
 void VidSeekEngine_mark_playback_started(void)
 {
-	vid_player.playback_not_started = false;
+    vid_player.playback_not_started = false;
 }
 
-/* 将 playback_not_started 置 true 的唯一实现体。调用点：入队打开、Lifecycle 的 init/exit 复位。 */
 void VidSeekEngine_mark_playback_not_started(void)
 {
-	vid_player.playback_not_started = true;
+    vid_player.playback_not_started = true;
 }
 
-static void seek_engine_clamp_seek_pos_cache(void)
+void VidSeekEngine_select_bar(bool selected)
 {
-	if(vid_player.media_duration > 0.0)
-		vid_player.seek_pos_cache = Util_min_d(Util_max_d(vid_player.seek_pos_cache, 0.0), vid_player.media_duration);
-	else if(vid_player.seek_pos_cache < 0.0)
-		vid_player.seek_pos_cache = 0.0;
+    LightLock_Lock(&lock);
+    bool changed = request.selected != selected;
+    request.selected = selected;
+    if(!selected && request.kind == PREVIEW_TOUCH)
+        request.kind = PREVIEW_NONE;
+    LightLock_Unlock(&lock);
+    if(changed)
+        Draw_set_refresh_needed(true);
+}
+
+bool VidSeekEngine_bar_selected(void)
+{
+    LightLock_Lock(&lock);
+    bool result = request.selected;
+    LightLock_Unlock(&lock);
+    return result;
 }
 
 void VidSeekEngine_cancel_kbd_preview(void)
 {
-	s_kbd_lr_previewing = false;
-	s_kbd_lr_dir = 0;
-	s_free_previewing = false;
+    LightLock_Lock(&lock);
+    bool changed = request.kind != PREVIEW_NONE;
+    request.kind = PREVIEW_NONE;
+    LightLock_Unlock(&lock);
+    if(changed)
+        Draw_set_refresh_needed(true);
 }
 
-void VidSeekEngine_on_bar_drag(int16_t touch_x)
+static bool preview(Preview kind, double ms)
 {
-	VidSeekEngine_cancel_kbd_preview();
-	vid_player.seek_pos_cache = VidSeekBar_touch_x_to_pos(touch_x, vid_player.media_duration);
+    LightLock_Lock(&lock);
+    bool ok = playable() && isfinite(ms);
+    request.kind = ok ? kind : PREVIEW_NONE;
+    if(ok)
+        request.preview = clamp_time(ms);
+    LightLock_Unlock(&lock);
+    Draw_set_refresh_needed(true);
+    return ok;
 }
 
-void VidSeekEngine_on_bar_commit(void)
+static bool commit(Preview kind)
 {
-	VidSeekEngine_cancel_kbd_preview();
-	/* 与 submit 一致：未进入可播放会话前勿写 seek_pos，否则 OPEN 完成后的首帧会与错误目标不一致。 */
-	if(!seek_engine_can_submit())
-		return;
-
-	vid_player.seek_pos = vid_player.seek_pos_cache;
-	seek_engine_submit();
+    LightLock_Lock(&lock);
+    bool ok = request.kind == kind && playable();
+    if(request.kind == kind)
+        request.kind = PREVIEW_NONE;
+    if(ok)
+    {
+        request.target = request.preview;
+        request.pending = true;
+        if(!busy())
+            post_locked();
+    }
+    LightLock_Unlock(&lock);
+    Draw_set_refresh_needed(true);
+    return ok;
 }
 
-void VidSeekEngine_on_kbd_lr_preview_fwd(void)
+static void step(int direction)
 {
-	const double step = DEF_UTIL_S_TO_MS_D(Vid_settings_read().seek_duration);
-
-	if(!seek_engine_can_submit())
-	{
-		VidSeekEngine_cancel_kbd_preview();
-		return;
-	}
-
-	if(!s_kbd_lr_previewing || s_kbd_lr_dir != 1)
-	{
-		const double base = seek_engine_step_base_is_seek_pos()
-			? vid_player.seek_pos : vid_player.media_current_pos;
-
-		vid_player.seek_pos_cache = base + step;
-		s_kbd_lr_previewing = true;
-		s_kbd_lr_dir = 1;
-	}
-	else
-		vid_player.seek_pos_cache += step;
-
-	seek_engine_clamp_seek_pos_cache();
+    double delta = direction * 1000.0 * Vid_settings_read().seek_duration;
+    LightLock_Lock(&lock);
+    if(playable())
+    {
+        if(request.kind != PREVIEW_KEY || request.direction != direction)
+        {
+            bool use_target = request.pending || busy() ||
+                (vid_player.state == PLAYER_STATE_BUFFERING &&
+                 (vid_player.sub_state & PLAYER_SUB_STATE_POST_SEEK_BUFFERING));
+            request.preview = use_target ? request.target : vid_player.media_current_pos;
+        }
+        request.preview = clamp_time(request.preview + delta);
+        request.direction = direction;
+        request.kind = PREVIEW_KEY;
+    }
+    else
+        request.kind = PREVIEW_NONE;
+    LightLock_Unlock(&lock);
+    Draw_set_refresh_needed(true);
 }
 
-void VidSeekEngine_on_kbd_lr_preview_back(void)
+void VidSeekEngine_on_bar_drag(int16_t x)
 {
-	const double step = DEF_UTIL_S_TO_MS_D(Vid_settings_read().seek_duration);
-
-	if(!seek_engine_can_submit())
-	{
-		VidSeekEngine_cancel_kbd_preview();
-		return;
-	}
-
-	if(!s_kbd_lr_previewing || s_kbd_lr_dir != -1)
-	{
-		const double base = seek_engine_step_base_is_seek_pos()
-			? vid_player.seek_pos : vid_player.media_current_pos;
-
-		vid_player.seek_pos_cache = base - step;
-		s_kbd_lr_previewing = true;
-		s_kbd_lr_dir = -1;
-	}
-	else
-		vid_player.seek_pos_cache -= step;
-
-	seek_engine_clamp_seek_pos_cache();
+    preview(PREVIEW_TOUCH, VidSeekBar_touch_x_to_pos(x, vid_player.media_duration));
 }
 
-bool VidSeekEngine_on_kbd_lr_release(void)
-{
-	if(!s_kbd_lr_previewing)
-		return false;
-
-	s_kbd_lr_previewing = false;
-	s_kbd_lr_dir = 0;
-
-	if(!seek_engine_can_submit())
-		return false;
-
-	vid_player.seek_pos = vid_player.seek_pos_cache;
-	seek_engine_submit();
-	return true;
-}
-
-bool VidSeekEngine_preview_to(double pos_ms)
-{
-	if(!seek_engine_can_submit() || !isfinite(pos_ms))
-	{
-		VidSeekEngine_cancel_kbd_preview();
-		return false;
-	}
-
-	s_kbd_lr_previewing = false;
-	s_kbd_lr_dir = 0;
-	vid_player.seek_pos_cache = pos_ms;
-	seek_engine_clamp_seek_pos_cache();
-	s_free_previewing = true;
-	return true;
-}
-
-bool VidSeekEngine_preview_commit(void)
-{
-	if(!s_free_previewing)
-		return false;
-
-	s_free_previewing = false;
-
-	if(!seek_engine_can_submit())
-		return false;
-
-	vid_player.seek_pos = vid_player.seek_pos_cache;
-	seek_engine_submit();
-	return true;
-}
+void VidSeekEngine_on_bar_commit(void) { commit(PREVIEW_TOUCH); }
+void VidSeekEngine_on_kbd_lr_preview_fwd(void) { step(1); }
+void VidSeekEngine_on_kbd_lr_preview_back(void) { step(-1); }
+bool VidSeekEngine_on_kbd_lr_release(void) { return commit(PREVIEW_KEY); }
+bool VidSeekEngine_preview_to(double ms) { return preview(PREVIEW_FREE, ms); }
+bool VidSeekEngine_preview_commit(void) { return commit(PREVIEW_FREE); }
 
 VidSeekEngineView VidSeekEngine_get_view(void)
 {
-	VidSeekEngineView v;
-	/* 预览 cache > 已提交目标 seek_pos > 播放头 media_current_pos（见 vid_seek_engine.h 说明）。 */
-	bool show_committed_seek_target = (vid_player.state == PLAYER_STATE_SEEKING
-	                                || vid_player.state == PLAYER_STATE_PREPARE_SEEKING
-	                                || (vid_player.state == PLAYER_STATE_BUFFERING && vid_player.seek_request_deferred));
-
-	v.duration_ms    = vid_player.media_duration;
-	v.is_seeking     = show_committed_seek_target;
-	v.is_drag_active = (vid_player.seek_bar.selected || s_kbd_lr_previewing || s_free_previewing);
-
-	if(v.is_drag_active)
-		v.display_pos_ms = vid_player.seek_pos_cache;
-	else if(show_committed_seek_target)
-		v.display_pos_ms = vid_player.seek_pos;
-	else
-		v.display_pos_ms = vid_player.media_current_pos;
-
-	return v;
+    VidSeekEngineView view;
+    LightLock_Lock(&lock);
+    view.duration_ms = vid_player.media_duration;
+    view.is_seeking = busy() || request.pending;
+    view.is_drag_active = request.selected || request.kind != PREVIEW_NONE;
+    view.display_pos_ms = view.is_drag_active ? request.preview :
+                          view.is_seeking ? request.target : vid_player.media_current_pos;
+    LightLock_Unlock(&lock);
+    return view;
 }
