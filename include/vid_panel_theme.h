@@ -2,46 +2,25 @@
 
 #include <citro2d.h>
 
-#define VP_FONT_SCALE       0.45f
-/* 顶栏路径 + Player 标题与 chrome 按钮标签共用（p_draw_text_bar 只用此宏，便于与列表等区分） */
-#define VP_CHROME_TOP_TEXT_SCALE    VP_FONT_SCALE
+/*
+ * 两条规则：
+ *   1. 亮 = 你现在的位置。选中的行、当前标签、已经播过的刻度是亮的，其余是灰的；没有底色块和分隔线。
+ *   2. 红 = 影片现在的位置，只有这一个意思。
+ * 有大小的东西（时间、音量、列表位置）都画成同一种刻度。
+ */
+
+/* 系统字体字号（C2D scale，行高 30 px）；大号时间用 vid_numerals */
+#define VP_FONT_TITLE  0.60f
+#define VP_FONT_BODY   0.54f
+#define VP_FONT_SMALL  0.45f
+#define VP_FONT_HINT   0.40f
 
 #define VP_TEXT_BUF_CHARS   4096
 
-/* ── 底色 ── */
-#define VP_COL_BG          C2D_Color32(0x00, 0x00, 0x00, 0xFF)
-#define VP_COL_PATH_BG     C2D_Color32(0x08, 0x0A, 0x0E, 0xFF)
-#define VP_COL_FOOTER_BG   C2D_Color32(0x08, 0x0A, 0x0E, 0xFF)
-#define VP_COL_SEP         C2D_Color32(0x1C, 0x20, 0x30, 0xFF)
-
-/* ── 交互状态 ── */
-#define VP_COL_HIGHLIGHT   C2D_Color32(0x10, 0x18, 0x28, 0xFF)
-#define VP_COL_FLASH       C2D_Color32(0x1A, 0x28, 0x40, 0xFF)
-
-/* ── 文字 ── */
-#define VP_COL_TEXT        C2D_Color32(0xD4, 0xD8, 0xDE, 0xFF)
-#define VP_COL_DIR         C2D_Color32(0x5C, 0x8C, 0xB8, 0xFF)
-#define VP_COL_FOOTER_TEXT C2D_Color32(0x78, 0x84, 0x94, 0xFF)
-
-/* ── 按钮 ── */
-#define VP_COL_BTN_BG      C2D_Color32(0x0C, 0x0E, 0x14, 0xFF)
-#define VP_COL_BTN_BORDER  C2D_Color32(0x26, 0x30, 0x46, 0xFF)
-/* Alias matching topos.ui0.04 naming (same value) */
-#define VP_COL_BTN_BORDER2 VP_COL_BTN_BORDER
-
-/* ── 进度条 ── */
-#define VP_COL_PROGRESS_BG   C2D_Color32(0x0E, 0x10, 0x18, 0xFF)
-#define VP_COL_PROGRESS_FILL C2D_Color32(0x2C, 0x50, 0x74, 0xFF)
-#define VP_COL_PROGRESS_HEAD C2D_Color32(0xC8, 0xD4, 0xE0, 0xFF)
-#define VP_COL_SEEK_LINE     C2D_Color32(0x40, 0x58, 0x70, 0xFF)
-/* 端帽：近黑，与主轨道未播放背景(0x0E,0x10,0x18)形成明显对比 */
-#define VP_COL_PROGRESS_END  C2D_Color32(0x04, 0x04, 0x06, 0xFF)
-
-/* ── 覆盖层 ── */
-#define VP_COL_OVERLAY_BG  C2D_Color32(0x08, 0x0A, 0x10, 0xFF)
-
-/* ── 强调色 ── */
-#define VP_COL_ACCENT      C2D_Color32(0x24, 0x44, 0x70, 0xFF)
-
-/* 与 DEF_DRAW_GREEN 一致（原 state.msg 行） */
-#define VP_COL_FPS         C2D_Color32(0x00, 0xFF, 0x00, 0xFF)
+#define VP_COL_BG       C2D_Color32(0x00, 0x00, 0x00, 0xFF) /* 与边框连成一片 */
+#define VP_COL_PRESSED  C2D_Color32(0x24, 0x24, 0x24, 0xFF) /* 仅按下的瞬间 */
+#define VP_COL_LINE     C2D_Color32(0x40, 0x40, 0x40, 0xFF) /* 未点亮的刻度 */
+#define VP_COL_FAINT    C2D_Color32(0x7C, 0x7C, 0x7C, 0xFF) /* 按键提示、扩展名 */
+#define VP_COL_DIM      C2D_Color32(0xA0, 0xA0, 0xA0, 0xFF)
+#define VP_COL_TEXT     C2D_Color32(0xF5, 0xF4, 0xF0, 0xFF)
+#define VP_COL_ACCENT   C2D_Color32(0xFF, 0x57, 0x38, 0xFF)

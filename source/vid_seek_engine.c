@@ -4,6 +4,8 @@
 #include "vid_seekbar.h"
 #include "vid_seek_engine.h"
 
+#include <math.h>
+
 #include "system/util/err.h"
 #include "system/util/log.h"
 #include "system/util/util.h"
@@ -13,6 +15,7 @@
 /* 左右键/摇杆：按下只动 seek_pos_cache，松手才 commit+submit */
 static bool s_kbd_lr_previewing;
 static int8_t s_kbd_lr_dir; /* +1 前进预览，-1 后退预览 */
+static bool s_free_previewing; /* Skins: VidSeekEngine_preview_to() */
 
 /* Align with Vid_hid_enqueue_seek: no seek while no playable session yet. */
 static bool seek_engine_can_submit(void)
@@ -105,6 +108,7 @@ void VidSeekEngine_cancel_kbd_preview(void)
 {
 	s_kbd_lr_previewing = false;
 	s_kbd_lr_dir = 0;
+	s_free_previewing = false;
 }
 
 void VidSeekEngine_on_bar_drag(int16_t touch_x)
@@ -216,6 +220,37 @@ bool VidSeekEngine_on_kbd_lr_release(void)
 	return true;
 }
 
+bool VidSeekEngine_preview_to(double pos_ms)
+{
+	if(!seek_engine_can_submit() || !isfinite(pos_ms))
+	{
+		VidSeekEngine_cancel_kbd_preview();
+		return false;
+	}
+
+	s_kbd_lr_previewing = false;
+	s_kbd_lr_dir = 0;
+	vid_player.seek_pos_cache = pos_ms;
+	seek_engine_clamp_seek_pos_cache();
+	s_free_previewing = true;
+	return true;
+}
+
+bool VidSeekEngine_preview_commit(void)
+{
+	if(!s_free_previewing)
+		return false;
+
+	s_free_previewing = false;
+
+	if(!seek_engine_can_submit())
+		return false;
+
+	vid_player.seek_pos = vid_player.seek_pos_cache;
+	seek_engine_submit();
+	return true;
+}
+
 VidSeekEngineView VidSeekEngine_get_view(void)
 {
 	VidSeekEngineView v;
@@ -226,7 +261,7 @@ VidSeekEngineView VidSeekEngine_get_view(void)
 
 	v.duration_ms    = vid_player.media_duration;
 	v.is_seeking     = show_committed_seek_target;
-	v.is_drag_active = (vid_player.seek_bar.selected || s_kbd_lr_previewing);
+	v.is_drag_active = (vid_player.seek_bar.selected || s_kbd_lr_previewing || s_free_previewing);
 
 	if(v.is_drag_active)
 		v.display_pos_ms = vid_player.seek_pos_cache;

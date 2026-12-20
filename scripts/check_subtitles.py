@@ -23,7 +23,7 @@ static uint64_t osGetTime(void){return 0;}
     subprocess.run(["gcc", "-O2", "-Wall", "-Wextra", "-Werror",
                     "-I"+tmp, "-I"+str(root/"library/include"), "-I"+str(root/"include"),
                     root/"scripts/check_subtitles.c", root/"source/subtitle_text.c",
-                    root/"source/vid_subtitle.c", ffmpeg/"avformat-61.dll",
+                    root/"source/gbk_table.c", root/"source/vid_subtitle.c", ffmpeg/"avformat-61.dll",
                     ffmpeg/"avcodec-61.dll", ffmpeg/"avutil-59.dll", "-o", exe], check=True)
     env = dict(os.environ)
     env["PATH"] = str(ffmpeg) + os.pathsep + env["PATH"]

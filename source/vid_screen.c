@@ -3,6 +3,7 @@
 #include <math.h>
 #include <stdbool.h>
 
+#include "vid_panel.h"
 #include "system/draw/draw.h"
 #include "system/sem.h"
 
@@ -162,6 +163,7 @@ void Vid_exit_full_screen(void)
 void Vid_toggle_bottom_lcd_player(void)
 {
 	Sem_toggle_bottom_lcd();
+	Vid_panel_show_top_time();
 
 	for(uint32_t i = 0; i < EYE_MAX; i++)
 		Vid_fit_to_screen(VID_PLAYER_TOP_FIT_W, VID_PLAYER_TOP_FIT_H, i);

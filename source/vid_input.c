@@ -10,6 +10,8 @@
 #include "vid_seek_engine.h"
 #include "vid_panel_layout.h"
 #include "vid_hid_macros.h"
+#include "vid_skin.h"
+#include "vid_watch.h"
 
 #include <3ds.h>
 
@@ -99,7 +101,27 @@ static void Vid_process_hid_cmd_queue(void)
 				Util_hid_reset_key_state(HID_KEY_BIT_ALL);
 				break;
 
+			case VID_CMD_VOLUME_UP:
+				Vid_panel_volume_step(5);
+				break;
+
+			case VID_CMD_VOLUME_DOWN:
+				Vid_panel_volume_step(-5);
+				break;
+
+			case VID_CMD_TOGGLE_SUBTITLES:
+				Vid_panel_toggle_subtitles();
+				break;
+
 			case VID_CMD_ABORT:
+				//Stopping returns to the file list. While a file is still being opened
+				//the decode thread decides which panel to show.
+				if(vid_player.state != PLAYER_STATE_PREPARE_PLAYING)
+				{
+					Vid_panel_select_playing_file();
+					Vid_panel_go_files();
+					Util_hid_reset_key_state(HID_KEY_BIT_ALL);
+				}
 				DEF_LOG_RESULT_SMART(result, Util_queue_add(&vid_player.decode_thread_command_queue, DECODE_THREAD_ABORT_REQUEST,
 				NULL, QUEUE_OP_TIMEOUT_US, QUEUE_OPTION_SEND_TO_FRONT), (result == DEF_SUCCESS), result);
 				break;
@@ -206,11 +228,11 @@ static void Vid_process_hid_cmd_queue(void)
 			break;
 
 		case VID_CMD_PANEL_NAV_PAGE_UP:
-			Vid_panel_nav_select(-11);
+			Vid_panel_nav_page(-1);
 			break;
 
 		case VID_CMD_PANEL_NAV_PAGE_DOWN:
-			Vid_panel_nav_select(11);
+			Vid_panel_nav_page(1);
 			break;
 
 		case VID_CMD_PANEL_CONFIRM:
@@ -235,7 +257,7 @@ static void Vid_process_hid_cmd_queue(void)
 			break;
 
 		case VID_CMD_SET_CONFIRM:
-			Vid_panel_settings_kbd_submenu_a();
+			Vid_panel_settings_kbd_use();
 			break;
 
 		default:
@@ -255,6 +277,10 @@ void Vid_hid(const Hid_info* key)
 
 	if(!key)
 		return;
+
+	Vid_panel_save_when_idle();
+	Vid_watch_tick();
+	Vid_skin_tick();
 
 	if(vid_player.is_setting_volume || vid_player.is_setting_seek_duration)
 		return;
@@ -322,6 +348,7 @@ void Vid_hid(const Hid_info* key)
 		while(vid_player.state == PLAYER_STATE_PREPARE_PLAYING || vid_player.state == PLAYER_STATE_PLAYING)
 			Util_sleep(10000);
 
+		Vid_watch_tick();//Saves the position.
 		return;
 	}
 	else
@@ -341,7 +368,7 @@ void Vid_hid(const Hid_info* key)
 		Util_err_main(key);
 	else
 	{
-		if(config.is_bottom_lcd_on && vid_player.panel == VID_PANEL_PLAYER
+		if(vid_player.skin == VID_SKIN_BLACK && config.is_bottom_lcd_on && vid_player.panel == VID_PANEL_PLAYER
 		&& vid_player.state != PLAYER_STATE_IDLE && vid_player.state != PLAYER_STATE_PREPARE_PLAYING)
 		{
 			if(HID_SEEK_BAR_SEL(*key))
@@ -373,6 +400,12 @@ void Vid_hid(const Hid_info* key)
 			vid_fill_locks(&locks);
 
 			Vid_cmd_queue_reset();
+			if(Vid_skin_on() && !rs.player_bottom_off)
+			{
+				Vid_skin_hid(key);
+				Vid_process_hid_cmd_queue();
+				return;
+			}
 			Vid_hid_enqueue(key, &layout, &rs, &locks);
 			Vid_process_hid_cmd_queue();
 

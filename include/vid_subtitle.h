@@ -22,6 +22,13 @@ bool VidSub_filter(struct AVFormatContext *fmt);
 void VidSub_packet(const struct AVFormatContext *fmt, const struct AVPacket *pkt);
 bool VidSub_snapshot(int64_t ms, char out[SUB_TEXT_CAP]);
 
+/* For the cloth skin. Embedded lines are known only after they have been read. The serial changes
+ * whenever the known lines may have changed. */
+unsigned VidSub_serial(void);
+void VidSub_each(void (*line)(void *arg, int64_t start, int64_t end), void *arg);
+/* Start of the next (dir > 0) or previous line, seen from ms. false = none known. */
+bool VidSub_neighbour(int64_t ms, int dir, int64_t *start);
+
 /* Published by the UI/open path. Only the demux owner changes AVStream.discard. */
 extern unsigned vid_sub_embedded;
 static inline bool VidSub_reading(void)

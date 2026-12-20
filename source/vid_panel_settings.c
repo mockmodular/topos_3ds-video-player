@@ -1,11 +1,12 @@
 #include "vid_panel_settings.h"
 #include "system/draw/draw.h"
 #include "vid_panel.h"
-#include "vid_panel_layout.h"
+#include "vid_panel_draw.h"
 #include "vid_panel_menu.h"
 #include "vid_state.h"
 #include "video_player.h"
 #include "vid_settings.h"
+#include "vid_skin.h"
 #include "vid_screen.h"
 #include "vid_texture.h"
 #include "vid_worker.h"
@@ -14,12 +15,9 @@
 #include "system/util/err.h"
 #include "system/util/queue.h"
 
-/* ── Sub-page row tables ────────────────────────────────────────────────
- * ROOT   : volume, track, custom, video, advanced, ui mod (UI labels and options all lowercase)
- * CUSTOM : seek step, seek mode (exact / keyframe), browse root (/movies / sd root), auto dim (5s), eco, font
- * VIDEO  : 3d or 2d / tex filter / scale / 3d eyes swap
- * ADVANCED: HW decode(auto) / HW color / fake model / multi decode / no audio / no video (MVD upload = Unroll4 fixed)
- * ────────────────────────────────────────────────────────────────────── */
+#include <3ds.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 /* Sem_screen_mode ↔ settings UI chip index (0=3d, 1=2d, 2=auto) */
 static int screen_mode_ui_from_sem(Sem_screen_mode sm)
@@ -49,198 +47,112 @@ void vid_panel_refit_layout_refresh_tex(void)
             Vid_large_texture_set_filter(&vid_player.large_image[bi][i], Vid_effective_use_linear_texture_filter(i));
 }
 
+/* ── Pages (UI labels and options all lowercase; off is always before on) ── */
+
+#define CHOICE(id, label, n, ...)     { VP_SETTING_ROW_CHOICE,  id, label, n, { __VA_ARGS__ }, 0, 0 }
+#define SLIDER(id, label, lo, hi)     { VP_SETTING_ROW_SLIDER,  id, label, 0, { "" }, lo, hi }
+#define STEPPER(id, label)            { VP_SETTING_ROW_STEPPER, id, label, 2, { "<", ">" }, 0, 0 }
+#define SUBMENU(id, label)            { VP_SETTING_ROW_SUBMENU, id, label, 0, { "" }, 0, 0 }
+
 static const VpSettingRowDesc s_root_rows[] = {
-    {
-        VP_SETTING_ROW_SLIDER, VP_SETTING_ID_VOLUME,
-        "volume",
-        0, {""}, 0, 100
-    },
-    {
-        VP_SETTING_ROW_CHOICE, VP_SETTING_ID_AUDIO_TRACK,
-        "track",
-        4, {"3", "2", "1", "0"}, 0, 0
-    },
-    { VP_SETTING_ROW_SUBMENU, VP_SETTING_ID_ENTER_SUBTITLES, "subtitles", 0, {""}, 0, 0 },
-    {
-        VP_SETTING_ROW_SUBMENU, VP_SETTING_ID_ENTER_CUSTOM,
-        "custom",
-        0, {""}, 0, 0
-    },
-    {
-        VP_SETTING_ROW_SUBMENU, VP_SETTING_ID_ENTER_VIDEO,
-        "video",
-        0, {""}, 0, 0
-    },
-    {
-        VP_SETTING_ROW_SUBMENU, VP_SETTING_ID_ENTER_ADVANCED,
-        "advanced",
-        0, {""}, 0, 0
-    },
-    {
-        VP_SETTING_ROW_CHOICE, VP_SETTING_ID_UI_MOD,
-        "ui mod",
-        2, {"off", "on"}, 0, 0
-    },
+    CHOICE (VP_SETTING_ID_SKIN,            "theme", VID_SKIN_COUNT, "classic", "black", "cloth", "fibre"),
+    SLIDER (VP_SETTING_ID_VOLUME,          "volume", 0, 100),
+    SUBMENU(VP_SETTING_ID_ENTER_PLAYBACK,  "playback"),
+    SUBMENU(VP_SETTING_ID_ENTER_PICTURE,   "picture"),
+    SUBMENU(VP_SETTING_ID_ENTER_SUBTITLES, "subtitles"),
+    SUBMENU(VP_SETTING_ID_ENTER_SYSTEM,    "system"),
+    SUBMENU(VP_SETTING_ID_ENTER_DECODER,   "decoder"),
 };
 
-static const VpSettingRowDesc s_sub_rows[] = {
-    { VP_SETTING_ROW_CHOICE, VP_SETTING_ID_SUB_ENABLE, "subtitles", 2, {"off", "on"}, 0, 0 },
-    { VP_SETTING_ROW_CHOICE, VP_SETTING_ID_SUB_PRIORITY, "priority", 2, {"internal", "external"}, 0, 0 },
-    { VP_SETTING_ROW_CHOICE, VP_SETTING_ID_SUB_LANGUAGE, "language", 2, {"<", ">"}, 0, 0 },
-    { VP_SETTING_ROW_SLIDER, VP_SETTING_ID_SUB_SIZE, "font size (px)", 0, {""}, 12, 24 },
+static const VpSettingRowDesc s_playback_rows[] = {
+    CHOICE (VP_SETTING_ID_AUDIO_TRACK,      "audio track", 4, "3", "2", "1", "0"),
+    SLIDER (VP_SETTING_ID_SW_SEEK_DURATION, "seek step (s)", 1, 99),
+    CHOICE (VP_SETTING_ID_SEEK_MODE,        "seek mode", 2, "exact", "keyframe"),
+    CHOICE (VP_SETTING_ID_PAD_TURN,         "pad turn", VID_TURN_COUNT, "30 s", "1 min", "5 min"), /* last: see page_rows() */
 };
 
-static const VpSettingRowDesc s_custom_rows[] = {
-    {
-        VP_SETTING_ROW_SLIDER, VP_SETTING_ID_SW_SEEK_DURATION,
-        "seek step (s)",
-        0, {""}, 1, 99
-    },
-    {
-        VP_SETTING_ROW_CHOICE, VP_SETTING_ID_SEEK_MODE,
-        "seek mode",
-        2, {"exact", "keyframe"}, 0, 0
-    },
-    {
-        VP_SETTING_ROW_CHOICE, VP_SETTING_ID_FS_BROWSER_ROOT,
-        "browse root",
-        2, {"/movies", "sd root"}, 0, 0
-    },
-    {
-        VP_SETTING_ROW_CHOICE, VP_SETTING_ID_AUTO_DIM_5S,
-        "auto dim (5s)",
-        2, {"on", "off"}, 0, 0
-    },
-    {
-        VP_SETTING_ROW_CHOICE, VP_SETTING_ID_ECO_MODE,
-        "eco mode",
-        2, {"off", "on"}, 0, 0
-    },
-    {
-        VP_SETTING_ROW_CHOICE, VP_SETTING_ID_FONT,
-        "font",
-        VID_FONT_COUNT, {"kor", "std", "twn", "chn"}, 0, 0
-    },
+static const VpSettingRowDesc s_picture_rows[] = {
+    CHOICE (VP_SETTING_ID_SCREEN_MODE,   "3d or 2d", 3, "3d", "2d", "auto"),
+    CHOICE (VP_SETTING_ID_VIDEO_SCALE,   "scale", 2, "pixel", "fit"),
+    CHOICE (VP_SETTING_ID_SW_TEX_FILTER, "filter", 3, "bilinear", "nearest", "auto"),
+    CHOICE (VP_SETTING_ID_SW_SBS_SWAP,   "swap 3d eyes", 2, "off", "on"),
 };
 
-static const VpSettingRowDesc s_video_rows[] = {
-    {
-        VP_SETTING_ROW_CHOICE, VP_SETTING_ID_SCREEN_MODE,
-        "3d or 2d",
-        3, {"3d", "2d", "auto"}, 0, 0
-    },
-    {
-        VP_SETTING_ROW_CHOICE, VP_SETTING_ID_SW_TEX_FILTER,
-        "tex filter",
-        3, {"bilinear", "nearest", "auto"}, 0, 0
-    },
-    {
-        VP_SETTING_ROW_CHOICE, VP_SETTING_ID_VIDEO_SCALE,
-        "scale",
-        2, {"pixel", "fit"}, 0, 0
-    },
-    {
-        VP_SETTING_ROW_CHOICE, VP_SETTING_ID_SW_SBS_SWAP,
-        "3d eyes swap",
-        2, {"l<>r", "normal"}, 0, 0
-    },
+static const VpSettingRowDesc s_subtitle_rows[] = {
+    CHOICE (VP_SETTING_ID_SUB_ENABLE,   "show", 2, "off", "on"),
+    CHOICE (VP_SETTING_ID_SUB_PRIORITY, "use first", 2, "internal", "external"),
+    STEPPER(VP_SETTING_ID_SUB_LANGUAGE, "language"),
+    SLIDER (VP_SETTING_ID_SUB_SIZE,     "text size (px)", 12, 24),
 };
 
-static const VpSettingRowDesc s_advanced_rows[] = {
-    {
-        VP_SETTING_ROW_CHOICE, VP_SETTING_ID_ADV_HW_DECODE,
-        "hw decode",
-        2, {"sw", "hw(auto)"}, 0, 0
-    },
-    {
-        VP_SETTING_ROW_CHOICE, VP_SETTING_ID_ADV_HW_COLOR,
-        "hw color",
-        2, {"cpu", "y2r(auto)"}, 0, 0
-    },
-    {
-        VP_SETTING_ROW_CHOICE, VP_SETTING_ID_FAKE_MODEL,
-        "fake model",
-        3, {"n3ds", "o3ds", "off"}, 0, 0
-    },
-    {
-        VP_SETTING_ROW_CHOICE, VP_SETTING_ID_SW_MULTI_DECODE,
-        "multi decode",
-        2, {"off", "on"}, 0, 0
-    },
-    {
-        VP_SETTING_ROW_CHOICE, VP_SETTING_ID_SW_SE1_NO_AUDIO,
-        "no audio",
-        2, {"on", "off"}, 0, 0
-    },
-    {
-        VP_SETTING_ROW_CHOICE, VP_SETTING_ID_SW_SE1_NO_VIDEO,
-        "no video",
-        2, {"on", "off"}, 0, 0
-    },
+static const VpSettingRowDesc s_system_rows[] = {
+    CHOICE (VP_SETTING_ID_FS_BROWSER_ROOT, "start folder", 2, "/movies", "sd root"),
+    CHOICE (VP_SETTING_ID_FONT,            "font", VID_FONT_COUNT, "kor", "std", "twn", "chn"),
+    CHOICE (VP_SETTING_ID_AUTO_DIM_5S,     "auto dim (5s)", 2, "off", "on"),
+    CHOICE (VP_SETTING_ID_ECO_MODE,        "eco mode", 2, "off", "on"),
 };
 
-#define ROOT_ROW_COUNT     ((int)(sizeof(s_root_rows)     / sizeof(s_root_rows[0])))
-#define VIDEO_ROW_COUNT    ((int)(sizeof(s_video_rows)    / sizeof(s_video_rows[0])))
-#define CUSTOM_ROW_COUNT   ((int)(sizeof(s_custom_rows)   / sizeof(s_custom_rows[0])))
-#define ADVANCED_ROW_COUNT ((int)(sizeof(s_advanced_rows) / sizeof(s_advanced_rows[0])))
+static const VpSettingRowDesc s_decoder_rows[] = {
+    CHOICE (VP_SETTING_ID_ADV_HW_DECODE,   "hw decode", 2, "off", "auto"),
+    CHOICE (VP_SETTING_ID_ADV_HW_COLOR,    "hw color", 2, "off", "auto"),
+    CHOICE (VP_SETTING_ID_SW_MULTI_DECODE, "multi decode", 2, "off", "on"),
+    CHOICE (VP_SETTING_ID_FAKE_MODEL,      "fake model", 3, "off", "o3ds", "n3ds"),
+    CHOICE (VP_SETTING_ID_SW_SE1_NO_AUDIO, "play audio", 2, "off", "on"),
+    CHOICE (VP_SETTING_ID_SW_SE1_NO_VIDEO, "play video", 2, "off", "on"),
+    CHOICE (VP_SETTING_ID_UI_MOD,          "player info", 2, "off", "on"), /* last: see page_rows() */
+};
 
-/* ── Runtime state ─────────────────────────────────────────────────────── */
+#define COUNT(rows) ((int)(sizeof(rows) / sizeof((rows)[0])))
+/* A page must fit on the screen: otherwise this does not compile. */
+typedef char p_pages_fit[COUNT(s_root_rows) <= VP_SETTINGS_MAX_ROWS && COUNT(s_playback_rows) <= VP_SETTINGS_MAX_ROWS
+                      && COUNT(s_picture_rows) <= VP_SETTINGS_MAX_ROWS && COUNT(s_subtitle_rows) <= VP_SETTINGS_MAX_ROWS
+                      && COUNT(s_system_rows) <= VP_SETTINGS_MAX_ROWS && COUNT(s_decoder_rows) <= VP_SETTINGS_MAX_ROWS ? 1 : -1];
+
+static const struct { const char *title; const VpSettingRowDesc *rows; int count; } s_pages[VP_SUBPAGE_COUNT] = {
+    [VP_SUBPAGE_ROOT]      = { "settings",  s_root_rows,     COUNT(s_root_rows) },
+    [VP_SUBPAGE_PLAYBACK]  = { "playback",  s_playback_rows, COUNT(s_playback_rows) },
+    [VP_SUBPAGE_PICTURE]   = { "picture",   s_picture_rows,  COUNT(s_picture_rows) },
+    [VP_SUBPAGE_SUBTITLES] = { "subtitles", s_subtitle_rows, COUNT(s_subtitle_rows) },
+    [VP_SUBPAGE_SYSTEM]    = { "system",    s_system_rows,   COUNT(s_system_rows) },
+    [VP_SUBPAGE_DECODER]   = { "decoder",   s_decoder_rows,  COUNT(s_decoder_rows) },
+};
+
+/* ── Runtime state ── */
 static VpSubpage s_subpage      = VP_SUBPAGE_ROOT;
 static int       s_selected     = 0;
-static int       s_scroll_px    = 0;   /* pixels scrolled from top */
-static bool      s_slider_defer_disk_save = false;
+static int       s_parent_row   = 0;   /* root row the open sub-page belongs to */
 
-/* Returns current page's row table and count */
-static const VpSettingRowDesc *current_rows(int *count_out)
+/* Rows of the open page. A row that does nothing in the current theme is left out; it is the last one. */
+static const VpSettingRowDesc *page_rows(int *count_out)
 {
-    switch (s_subpage) {
-        case VP_SUBPAGE_SUBTITLES:
-            *count_out = (int)(sizeof(s_sub_rows) / sizeof(s_sub_rows[0]));
-            return s_sub_rows;
-        case VP_SUBPAGE_VIDEO:    *count_out = VIDEO_ROW_COUNT;    return s_video_rows;
-        case VP_SUBPAGE_CUSTOM:   *count_out = CUSTOM_ROW_COUNT;   return s_custom_rows;
-        case VP_SUBPAGE_ADVANCED: *count_out = ADVANCED_ROW_COUNT; return s_advanced_rows;
-        default:                  *count_out = ROOT_ROW_COUNT;     return s_root_rows;
-    }
+    int n = s_pages[s_subpage].count;
+    const VpSettingRowDesc *rows = s_pages[s_subpage].rows;
+    const VpSettingId last = rows[n - 1].id;
+    if ((last == VP_SETTING_ID_PAD_TURN && vid_player.skin != VID_SKIN_FIBRE) || (last == VP_SETTING_ID_UI_MOD && Vid_skin_on()))
+        n--;
+    *count_out = n;
+    return rows;
 }
 
-static int current_total_h(int row_count)
-{
-    /* VP_SET_TOTAL_H(n) = first_row_y + n*stride - content_y + 4 */
-    return VP_SET_TOTAL_H(row_count);
-}
-
-static void clamp_scroll(int row_count)
-{
-    int max_scroll = current_total_h(row_count) - VP_SET_CONTENT_H;
-    if (max_scroll < 0) max_scroll = 0;
-    if (s_scroll_px < 0)          s_scroll_px = 0;
-    if (s_scroll_px > max_scroll) s_scroll_px = max_scroll;
-}
-
-/* ── Init ────────────────────────────────────────────────────────────── */
 void vid_panel_settings_init(void)
 {
-    s_slider_defer_disk_save = false;
-    s_subpage   = VP_SUBPAGE_ROOT;
-    s_selected  = 0;
-    s_scroll_px = 0;
+    s_subpage    = VP_SUBPAGE_ROOT;
+    s_selected   = 0;
+    s_parent_row = 0;
 }
 
-/* ── Row access ──────────────────────────────────────────────────────── */
 int vid_panel_settings_row_count(void)
 {
     int n;
-    current_rows(&n);
+    page_rows(&n);
     return n;
 }
 
 const VpSettingRowDesc *vid_panel_settings_row(int i)
 {
     int n;
-    const VpSettingRowDesc *rows = current_rows(&n);
-    if (i < 0 || i >= n) return (void*)0;
-    return &rows[i];
+    const VpSettingRowDesc *rows = page_rows(&n);
+    return (i < 0 || i >= n) ? NULL : &rows[i];
 }
 
 /* ── Value read ──────────────────────────────────────────────────────── */
@@ -249,13 +161,14 @@ static int get_value(VpSettingId id)
     Sem_config cfg = { 0, };
     switch (id) {
         case VP_SETTING_ID_FONT: return __atomic_load_n(&vid_player.font_choice, __ATOMIC_ACQUIRE);
+        case VP_SETTING_ID_SKIN: return vid_player.skin;
+        case VP_SETTING_ID_PAD_TURN: return vid_player.pad_turn;
         case VP_SETTING_ID_SUB_ENABLE: return vid_player.subtitles.enabled;
         case VP_SETTING_ID_SUB_PRIORITY: return vid_player.subtitles.external;
         case VP_SETTING_ID_SUB_SIZE: return vid_player.subtitles.pixels;
         case VP_SETTING_ID_SUB_LANGUAGE: return -1;
         case VP_SETTING_ID_AUTO_DIM_5S:
-            /* Custom UI: 0=on, 1=off */
-            return vid_player.auto_dim_5s ? 0 : 1;
+            return vid_player.auto_dim_5s ? 1 : 0;
         case VP_SETTING_ID_ADV_HW_DECODE:
             /* 0=SW, 1=HW — 与存档一致的是 pending（已载入时下一文件才进解码） */
             return vid_player.use_hw_decoding_pending ? 1 : 0;
@@ -275,9 +188,8 @@ static int get_value(VpSettingId id)
             Sem_get_config(&cfg); return cfg.is_eco ? 1 : 0;
         case VP_SETTING_ID_FAKE_MODEL: {
             uint8_t fm = Sem_query_fake_model();
-            if (fm >= DEF_SEM_MODEL_MAX) return 2;
-            if (fm == DEF_SEM_MODEL_N3DS) return 0;
-            return 1;
+            if (fm >= DEF_SEM_MODEL_MAX) return 0;
+            return fm == DEF_SEM_MODEL_N3DS ? 2 : 1;
         }
 
         case VP_SETTING_ID_VOLUME:
@@ -305,11 +217,9 @@ static int get_value(VpSettingId id)
         case VP_SETTING_ID_SW_MULTI_DECODE:
             return vid_player.use_multi_threaded_decoding ? 1 : 0;
         case VP_SETTING_ID_SW_SBS_SWAP:
-            /* UI chip 0 = l<>r (swap on), 1 = normal */
-            return vid_player.sbs_swap_eyes ? 0 : 1;
+            return vid_player.sbs_swap_eyes ? 1 : 0;
 
         case VP_SETTING_ID_SW_SE1_NO_AUDIO:
-            /* 0=On (no audio), 1=Off */
             return vid_player.disable_audio ? 0 : 1;
         case VP_SETTING_ID_SW_SE1_NO_VIDEO:
             return vid_player.disable_video ? 0 : 1;
@@ -327,7 +237,16 @@ static void set_value(VpSettingId id, int v)
             if (v < 0 || v >= VID_FONT_COUNT) break;
             __atomic_store_n(&vid_player.font_choice, (uint8_t)v, __ATOMIC_RELEASE);
             Draw_set_refresh_needed(true);
-            Vid_save_settings();
+            break;
+        case VP_SETTING_ID_SKIN:
+            if (v < 0 || v >= VID_SKIN_COUNT) break;
+            vid_player.skin = (uint8_t)v;
+            Vid_ui_list_select(Vid_ui_list_selected()); /* the themes show different numbers of rows */
+            Draw_set_refresh_needed(true);
+            break;
+        case VP_SETTING_ID_PAD_TURN:
+            if (v < 0 || v >= VID_TURN_COUNT) break;
+            vid_player.pad_turn = (uint8_t)v;
             break;
         case VP_SETTING_ID_SUB_ENABLE:
         case VP_SETTING_ID_SUB_PRIORITY:
@@ -344,21 +263,17 @@ static void set_value(VpSettingId id, int v)
                 VidSub_apply(*prefs, vid_player.media_current_pos);
             }
             Draw_set_refresh_needed(true);
-            if (!s_slider_defer_disk_save) Vid_save_settings();
             break;
         }
         case VP_SETTING_ID_AUTO_DIM_5S:
-            vid_player.auto_dim_5s = (v == 0);
-            Vid_save_settings();
+            vid_player.auto_dim_5s = (v != 0);
             break;
         case VP_SETTING_ID_ADV_HW_DECODE:
             Vid_set_use_hw_decoding(v != 0);
-            Vid_save_settings();
             break;
         case VP_SETTING_ID_ADV_HW_COLOR: {
             uint8_t m = (v == 0) ? VID_HW_CONV_CPU : VID_HW_CONV_Y2R_X2;
             Vid_set_use_hw_color_conversion(m);
-            Vid_save_settings();
             break;
         }
         case VP_SETTING_ID_SCREEN_MODE:
@@ -368,19 +283,16 @@ static void set_value(VpSettingId id, int v)
             cfg.screen_mode = screen_mode_sem_from_ui(v);
             Sem_set_config(&cfg);
             vid_panel_refit_layout_refresh_tex();
-            Vid_save_settings();
             break;
         case VP_SETTING_ID_ECO_MODE:
             Sem_get_config(&cfg);
             cfg.is_eco = (v != 0);
             Sem_set_config(&cfg);
-            Vid_save_settings();
             break;
         case VP_SETTING_ID_FAKE_MODEL:
-            if (v == 2) Sem_set_fake_model(255);
-            else if (v == 0) Sem_set_fake_model(DEF_SEM_MODEL_N3DS);
+            if (v == 0) Sem_set_fake_model(255);
+            else if (v == 2) Sem_set_fake_model(DEF_SEM_MODEL_N3DS);
             else Sem_set_fake_model(DEF_SEM_MODEL_O3DS);
-            Vid_save_settings();
             break;
 
         case VP_SETTING_ID_VOLUME: {
@@ -388,34 +300,27 @@ static void set_value(VpSettingId id, int v)
             if (vol < 0) vol = 0;
             if (vol > 100) vol = 100;
             Vid_set_volume((uint16_t)vol);
-            if (!s_slider_defer_disk_save)
-                Vid_save_settings();
             break;
         }
         case VP_SETTING_ID_AUDIO_TRACK:
             if (v < 0 || v > 3) break;
             vid_player.audio_track = (uint8_t)(3 - v);
-            Vid_save_settings();
             break;
         case VP_SETTING_ID_SW_SEEK_DURATION: {
             int s = v;
             if (s < 1) s = 1;
             if (s > 99) s = 99;
             vid_player.seek_duration = (uint8_t)s;
-            if (!s_slider_defer_disk_save)
-                Vid_save_settings();
             break;
         }
         case VP_SETTING_ID_SEEK_MODE:
             vid_player.seek_exact = (v == 0); /* Used from the next seek on. */
-            Vid_save_settings();
             break;
         case VP_SETTING_ID_FS_BROWSER_ROOT: {
             int m = v;
             if (m < 0) m = 0;
             if (m > 1) m = 1;
             vid_player.fs_browser_root_mode = (m == 0) ? VID_FS_BROWSER_ROOT_MOVIE : VID_FS_BROWSER_ROOT_TF;
-            Vid_save_settings();
             Vid_panel_files_on_root_mode_changed();
             break;
         }
@@ -425,7 +330,6 @@ static void set_value(VpSettingId id, int v)
             if (m > 1) m = 1;
             vid_player.ui_mod = (m == 1);
             Vid_panel_player_invalidate_cpu_bar_layout();
-            Vid_save_settings();
             break;
         }
         case VP_SETTING_ID_SW_TEX_FILTER: {
@@ -436,7 +340,6 @@ static void set_value(VpSettingId id, int v)
             for (uint8_t i = 0; i < VIDEO_BUFFERS; i++)
                 for (uint32_t k = 0; k < EYE_MAX; k++)
                     Vid_large_texture_set_filter(&vid_player.large_image[i][k], Vid_effective_use_linear_texture_filter(k));
-            Vid_save_settings();
             break;
         }
         case VP_SETTING_ID_VIDEO_SCALE: {
@@ -444,287 +347,200 @@ static void set_value(VpSettingId id, int v)
             if (s < 0) s = 0;
             if (s > 1) s = 1;
             vid_player.video_scale_mode = (uint8_t)s;
-            Vid_save_settings();
             vid_panel_refit_layout_refresh_tex();
             break;
         }
         case VP_SETTING_ID_SW_MULTI_DECODE:
             vid_player.use_multi_threaded_decoding = (v != 0);
-            Vid_save_settings();
             break;
         case VP_SETTING_ID_SW_SBS_SWAP:
-            vid_player.sbs_swap_eyes = (v == 0);
-            Vid_save_settings();
+            vid_player.sbs_swap_eyes = (v != 0);
             break;
 
         case VP_SETTING_ID_SW_SE1_NO_AUDIO:
             vid_player.disable_audio = (v == 0);
-            Vid_save_settings();
             break;
         case VP_SETTING_ID_SW_SE1_NO_VIDEO:
             vid_player.disable_video = (v == 0);
-            Vid_save_settings();
             break;
 
-        default: (void)v; break;
+        default: return;
     }
+    Vid_panel_save_soon();
 }
 
-/* ── Fill view ───────────────────────────────────────────────────────── */
+/* ── View ── */
 void vid_panel_settings_fill_view(VpSettingsView *out)
 {
-    int i, n;
-    const VpSettingRowDesc *rows = current_rows(&n);
+    int n;
+    const VpSettingRowDesc *rows = page_rows(&n);
     out->row_count    = n;
     out->selected_row = s_selected;
-    out->scroll_offset = s_scroll_px;
-    out->total_height  = current_total_h(n);
-    out->content_h     = VP_SET_CONTENT_H;
-    out->subpage       = s_subpage;
-    for (i = 0; i < n && i < VP_SETTINGS_MAX_ROWS; i++)
+    out->subpage      = s_subpage;
+    out->title        = s_pages[s_subpage].title;
+    for (int i = 0; i < n; i++)
         out->values[i] = get_value(rows[i].id);
 }
 
-/* ── Apply / Adjust ──────────────────────────────────────────────────── */
-void vid_panel_settings_apply_change(int row, int value)
+static const char *option_text(const VpSettingRowDesc *d)
 {
-    int n;
-    const VpSettingRowDesc *rows = current_rows(&n);
-    if (row < 0 || row >= n) return;
-    /* Submenu navigation is handled separately; ignore here */
-    if (rows[row].kind == VP_SETTING_ROW_SUBMENU) return;
-    set_value(rows[row].id, value);
+    const int v = get_value(d->id);
+    return v >= 0 && v < d->num_opts ? d->opt_labels[v] : "";
 }
 
-int vid_panel_settings_slider_value_at_x(int px, int row)
+const char *vid_panel_settings_value_text(int row, char *buf, size_t cap)
 {
-    int n;
-    const VpSettingRowDesc *rows = current_rows(&n);
-    if (row < 0 || row >= n) return 0;
-    const VpSettingRowDesc *d = &rows[row];
-    if (d->kind != VP_SETTING_ROW_SLIDER) return 0;
-
-    int slider_right = VP_SET_SCROLLBAR_X - 26;
-    int slider_w     = slider_right - VP_SET_CTRL_X;
-    if (slider_w < 8) slider_w = 8;
-
-    int range = d->slider_max - d->slider_min;
-    int v     = d->slider_min;
-    if (range > 0) {
-        int rx = px - VP_SET_CTRL_X;
-        if (rx < 0) rx = 0;
-        if (rx > slider_w) rx = slider_w;
-        v = d->slider_min + (rx * range + (d->id == VP_SETTING_ID_SUB_SIZE ? slider_w / 2 : 0)) / slider_w;
-        if (v < d->slider_min) v = d->slider_min;
-        if (v > d->slider_max) v = d->slider_max;
+    const VpSettingRowDesc *d = vid_panel_settings_row(row);
+    buf[0] = '\0';
+    if (!d) return buf;
+    switch (d->kind) {
+        case VP_SETTING_ROW_STEPPER:
+            VidSub_label(buf, cap);
+            break;
+        case VP_SETTING_ROW_SLIDER:
+            snprintf(buf, cap, "%d", get_value(d->id));
+            break;
+        case VP_SETTING_ROW_CHOICE:
+            snprintf(buf, cap, "%s%s", option_text(d), d->id == VP_SETTING_ID_FONT && Vid_ui_font_missing() ? " (missing)" : "");
+            break;
+        case VP_SETTING_ROW_SUBMENU:
+            /* What you would otherwise have to open the page for. */
+            if (d->id == VP_SETTING_ID_ENTER_PLAYBACK)
+                snprintf(buf, cap, "%d s, %s", get_value(VP_SETTING_ID_SW_SEEK_DURATION), option_text(&s_playback_rows[2]));
+            else if (d->id == VP_SETTING_ID_ENTER_PICTURE)
+                snprintf(buf, cap, "%s, %s", option_text(&s_picture_rows[0]), option_text(&s_picture_rows[1]));
+            else if (d->id == VP_SETTING_ID_ENTER_SUBTITLES && vid_player.subtitles.enabled)
+                snprintf(buf, cap, "on, %u px", (unsigned)vid_player.subtitles.pixels);
+            else if (d->id == VP_SETTING_ID_ENTER_SUBTITLES)
+                snprintf(buf, cap, "off");
+            else if (d->id == VP_SETTING_ID_ENTER_SYSTEM)
+                snprintf(buf, cap, "%s, %s", option_text(&s_system_rows[0]), option_text(&s_system_rows[1]));
+            else
+                snprintf(buf, cap, "hw %s", option_text(&s_decoder_rows[0]));
+            break;
     }
-    return v;
+    return buf;
 }
 
-void vid_panel_settings_slider_drag_begin(void)
+/* ── Change a value ── */
+void vid_panel_settings_choose(int row, int k)
 {
-    s_slider_defer_disk_save = true;
+    const VpSettingRowDesc *d = vid_panel_settings_row(row);
+    if (d && k >= 0 && k < d->num_opts) set_value(d->id, k);
 }
 
-void vid_panel_settings_slider_drag_end(void)
+void vid_panel_settings_slide(int row, float part)
 {
-    if (s_slider_defer_disk_save) {
-        s_slider_defer_disk_save = false;
-        Vid_save_settings();
-    }
-}
-
-void vid_panel_settings_slider_drag_abort(void)
-{
-    if (s_slider_defer_disk_save) {
-        s_slider_defer_disk_save = false;
-        Vid_save_settings();
-    }
+    const VpSettingRowDesc *d = vid_panel_settings_row(row);
+    if (!d || d->kind != VP_SETTING_ROW_SLIDER) return;
+    part = part < 0.0f ? 0.0f : part > 1.0f ? 1.0f : part;
+    const int v = d->slider_min + (int)(part * (float)(d->slider_max - d->slider_min) + 0.5f);
+    if (v != get_value(d->id)) set_value(d->id, v);
 }
 
 void vid_panel_settings_adjust(int row, int delta)
 {
-    int n;
-    const VpSettingRowDesc *rows = current_rows(&n);
-    if (row < 0 || row >= n) return;
-    const VpSettingRowDesc *d = &rows[row];
-    if (d->id == VP_SETTING_ID_SUB_LANGUAGE) {
-        set_value(d->id, delta > 0);
-        return;
-    }
-    int cur = get_value(d->id);
+    static VpSettingId last_id;
+    static int last_delta, held;
+    static u64 last_ts;
+    const VpSettingRowDesc *d = vid_panel_settings_row(row);
+    if (!d || !delta) return;
+    const int cur = get_value(d->id);
+
     switch (d->kind) {
-        case VP_SETTING_ROW_TOGGLE:
-        case VP_SETTING_ROW_CHOICE: {
-            int opts = d->num_opts;
-            if (opts > 0)
-                set_value(d->id, (cur + delta % opts + opts) % opts);
+        case VP_SETTING_ROW_STEPPER:
+            set_value(d->id, delta > 0);
             break;
-        }
+        case VP_SETTING_ROW_CHOICE:
+            set_value(d->id, (cur + delta % d->num_opts + d->num_opts) % d->num_opts);
+            break;
         case VP_SETTING_ROW_SLIDER: {
+            /* Held for a while: over a long range go on in fives. */
+            const u64 now = osGetTime();
+            held = (d->id == last_id && delta == last_delta && now - last_ts < 150) ? held + 1 : 0;
+            last_id = d->id; last_delta = delta; last_ts = now;
             int v = cur + delta;
+            if (held > 5 && abs(delta) == 1 && d->slider_max - d->slider_min > 50)
+                v = delta > 0 ? (cur / 5 + 1) * 5 : (cur - 1) / 5 * 5;
             if (v < d->slider_min) v = d->slider_min;
             if (v > d->slider_max) v = d->slider_max;
-            set_value(d->id, v);
+            if (v != cur) set_value(d->id, v);
             break;
         }
         case VP_SETTING_ROW_SUBMENU:
+            if (delta > 0) vid_panel_settings_use(row);
             break;
     }
 }
 
-/* ── Selection ───────────────────────────────────────────────────────── */
+void vid_panel_settings_use(int row)
+{
+    const VpSettingRowDesc *d = vid_panel_settings_row(row);
+    if (!d) return;
+    if (d->kind == VP_SETTING_ROW_SUBMENU) {
+        s_parent_row = row;
+        s_subpage    = (VpSubpage)(VP_SUBPAGE_PLAYBACK + (d->id - VP_SETTING_ID_ENTER_PLAYBACK));
+        s_selected   = 0;
+    } else if (d->kind != VP_SETTING_ROW_SLIDER)
+        vid_panel_settings_adjust(row, 1);
+}
+
+/* ── Selection, pages ── */
+void vid_panel_settings_select(int row)
+{
+    if (row >= 0 && row < vid_panel_settings_row_count()) s_selected = row;
+}
+
 void vid_panel_settings_move_selection(int delta)
 {
-    int n;
-    current_rows(&n);
-    s_selected += delta;
-    if (s_selected < 0)    s_selected = 0;
-    if (s_selected >= n)   s_selected = n - 1;
-
-    /* Auto-scroll selected row into view */
-    int row_top = VP_SETTINGS_ROW_Y(s_selected) - VP_SET_CONTENT_Y;
-    int row_bot = row_top + VP_SET_OPT_H;
-    if (row_top < s_scroll_px)
-        s_scroll_px = row_top;
-    if (row_bot > s_scroll_px + VP_SET_CONTENT_H)
-        s_scroll_px = row_bot - VP_SET_CONTENT_H;
-    clamp_scroll(n);
+    const int last = vid_panel_settings_row_count() - 1, to = s_selected + delta;
+    s_selected = to < 0 ? 0 : to > last ? last : to;
 }
 
-void vid_panel_settings_reset_selection(void)
-{
-    vid_panel_settings_slider_drag_abort();
-    s_selected = 0;
-    s_scroll_px = 0;
-}
-int  vid_panel_settings_get_selected(void)    { return s_selected; }
+int vid_panel_settings_get_selected(void) { return s_selected; }
 
-/* ── Submenu navigation ──────────────────────────────────────────────── */
-void vid_panel_settings_enter_subpage(VpSubpage page)
-{
-    vid_panel_settings_slider_drag_abort();
-    s_subpage   = page;
-    s_selected  = 0;
-    s_scroll_px = 0;
-}
-
-void vid_panel_settings_open_submenu_row(int row)
-{
-    int n;
-    const VpSettingRowDesc *rows = current_rows(&n);
-    if (row < 0 || row >= n) return;
-    const VpSettingRowDesc *d = &rows[row];
-    if (d->kind != VP_SETTING_ROW_SUBMENU) return;
-    if (d->id == VP_SETTING_ID_ENTER_SUBTITLES)
-        vid_panel_settings_enter_subpage(VP_SUBPAGE_SUBTITLES);
-    else if (d->id == VP_SETTING_ID_ENTER_VIDEO)
-        vid_panel_settings_enter_subpage(VP_SUBPAGE_VIDEO);
-    else if (d->id == VP_SETTING_ID_ENTER_ADVANCED)
-        vid_panel_settings_enter_subpage(VP_SUBPAGE_ADVANCED);
-    else if (d->id == VP_SETTING_ID_ENTER_CUSTOM)
-        vid_panel_settings_enter_subpage(VP_SUBPAGE_CUSTOM);
-}
+bool vid_panel_settings_can_go_back(void) { return s_subpage != VP_SUBPAGE_ROOT; }
 
 void vid_panel_settings_go_back(void)
 {
-    vid_panel_settings_slider_drag_abort();
-    s_subpage   = VP_SUBPAGE_ROOT;
-    s_selected  = 0;
-    s_scroll_px = 0;
+    s_subpage  = VP_SUBPAGE_ROOT;
+    s_selected = s_parent_row;
 }
 
-bool vid_panel_settings_can_go_back(void)
+/* ── One line about a row ── */
+const char *vid_panel_settings_hint(VpSettingId id)
 {
-    return s_subpage != VP_SUBPAGE_ROOT;
-}
-
-/* ── Scroll ──────────────────────────────────────────────────────────── */
-void vid_panel_settings_scroll_by(int dy_pixels)
-{
-    int n;
-    current_rows(&n);
-    s_scroll_px += dy_pixels;
-    clamp_scroll(n);
-}
-
-void vid_panel_settings_scroll_set(int abs_pixels)
-{
-    int n;
-    current_rows(&n);
-    s_scroll_px = abs_pixels;
-    clamp_scroll(n);
-}
-
-void vid_panel_settings_scroll_to_bar(int touch_y)
-{
-    int n;
-    current_rows(&n);
-    int total_h  = current_total_h(n);
-    int track_h  = VP_SET_CONTENT_H;
-    if (total_h <= track_h) return;
-
-    /* thumb_h proportional to visible / total */
-    int thumb_h = track_h * track_h / total_h;
-    if (thumb_h < 12) thumb_h = 12;
-    int track_travel = track_h - thumb_h;
-    if (track_travel <= 0) return;
-
-    /* Map touch_y (screen coords) to scroll position */
-    int rel = touch_y - VP_SET_CONTENT_Y - thumb_h / 2;
-    if (rel < 0) rel = 0;
-    if (rel > track_travel) rel = track_travel;
-    s_scroll_px = rel * (total_h - track_h) / track_travel;
-    clamp_scroll(n);
-}
-
-/* ── Touch hit test ──────────────────────────────────────────────────── */
-int vid_panel_settings_resolve_touch(int px, int py, int *row_out, int *value_out)
-{
-    int i, n;
-    const VpSettingRowDesc *rows = current_rows(&n);
-
-    /* Reject touches outside content area */
-    if (py < VP_SET_CONTENT_Y || py >= VP_SET_CONTENT_BOT) return 0;
-    /* Reject scrollbar column */
-    if (px >= VP_SET_SCROLLBAR_X) return 0;
-
-    /* Convert screen-y → virtual-y */
-    int vy = py + s_scroll_px;
-
-    for (i = 0; i < n; i++) {
-        int ry = VP_SETTINGS_ROW_Y(i);
-        if (vy < ry || vy >= ry + VP_SET_OPT_H) continue;
-
-        switch (rows[i].kind) {
-            case VP_SETTING_ROW_TOGGLE:
-            case VP_SETTING_ROW_CHOICE: {
-                int nc = rows[i].num_opts;
-                int cw = vp_set_chip_w(nc);
-                int j;
-                for (j = 0; j < nc; j++) {
-                    int cx = vp_set_chip_x(nc, j);
-                    if (px >= cx && px < cx + cw) {
-                        *row_out = i; *value_out = j; return 1;
-                    }
-                }
-                break;
-            }
-            case VP_SETTING_ROW_SLIDER: {
-                /* Slider touch area matches the rendered track:
-                 * from VP_SET_CTRL_X to (VP_SET_SCROLLBAR_X - 26) */
-                int slider_right = VP_SET_SCROLLBAR_X - 26;
-                int slider_w     = slider_right - VP_SET_CTRL_X;
-                if (slider_w < 8) slider_w = 8;
-                if (px >= VP_SET_CTRL_X && px < VP_SET_CTRL_X + slider_w) {
-                    int v = vid_panel_settings_slider_value_at_x(px, i);
-                    *row_out = i; *value_out = v; return 1;
-                }
-                break;
-            }
-            case VP_SETTING_ROW_SUBMENU:
-                *row_out = i; *value_out = 0; return 1;
-        }
+    switch (id) {
+        case VP_SETTING_ID_ENTER_PLAYBACK:   return "audio track and seeking";
+        case VP_SETTING_ID_ENTER_PICTURE:    return "3d, scale and filter";
+        case VP_SETTING_ID_ENTER_SUBTITLES:  return "on or off, source and size";
+        case VP_SETTING_ID_ENTER_SYSTEM:     return "start folder, font and battery";
+        case VP_SETTING_ID_ENTER_DECODER:    return "hardware use and test options";
+        case VP_SETTING_ID_SKIN:             return "the look and the controls";
+        case VP_SETTING_ID_VOLUME:           return "output volume";
+        case VP_SETTING_ID_AUDIO_TRACK:      return "used from the next file";
+        case VP_SETTING_ID_SW_SEEK_DURATION: return "seconds for each left or right press";
+        case VP_SETTING_ID_SEEK_MODE:        return "exact: precise.  keyframe: faster";
+        case VP_SETTING_ID_PAD_TURN:         return "time for one turn of the circle pad";
+        case VP_SETTING_ID_SCREEN_MODE:      return "auto follows the video";
+        case VP_SETTING_ID_VIDEO_SCALE:      return "pixel: original size.  fit: fill screen";
+        case VP_SETTING_ID_SW_TEX_FILTER:    return "bilinear: smooth.  nearest: sharp";
+        case VP_SETTING_ID_SW_SBS_SWAP:      return "try this if the 3d depth looks wrong";
+        case VP_SETTING_ID_SUB_ENABLE:       return "press y in the player to switch";
+        case VP_SETTING_ID_SUB_PRIORITY:     return "in the video, or a file next to it";
+        case VP_SETTING_ID_SUB_LANGUAGE:     return "subtitle track inside the video";
+        case VP_SETTING_ID_SUB_SIZE:         return "size on the top screen";
+        case VP_SETTING_ID_FS_BROWSER_ROOT:  return "where the file list starts";
+        case VP_SETTING_ID_FONT:             return "system font for all text";
+        case VP_SETTING_ID_AUTO_DIM_5S:      return "turn this screen off after 5 seconds";
+        case VP_SETTING_ID_ECO_MODE:         return "redraw less to save battery";
+        case VP_SETTING_ID_ADV_HW_DECODE:    return "h.264 on new 3ds, if the file allows it";
+        case VP_SETTING_ID_ADV_HW_COLOR:     return "off: cpu.  auto: y2r hardware";
+        case VP_SETTING_ID_SW_MULTI_DECODE:  return "decode on several cores";
+        case VP_SETTING_ID_FAKE_MODEL:       return "for testing only";
+        case VP_SETTING_ID_SW_SE1_NO_AUDIO:  return "off: play without sound";
+        case VP_SETTING_ID_SW_SE1_NO_VIDEO:  return "off: play sound only";
+        case VP_SETTING_ID_UI_MOD:           return "codec, speed and memory in the player";
     }
-    return 0;
+    return "";
 }

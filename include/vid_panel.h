@@ -38,8 +38,19 @@ void Vid_panel_draw_subtitle(void);
 
 /* ── 每帧渲染 ── */
 void Vid_panel_draw_bottom(void);             /* FILES / SETTING 面板完整渲染 */
-void Vid_panel_draw_player_chrome_bg(void);   /* PLAYER 面板：先画条带背景（底层） */
-void Vid_panel_draw_player_chrome(void);      /* PLAYER 面板：后画 chrome 按钮（顶层） */
+
+/* ── 上屏：跳转、暂停、关下屏时短暂显示的时间和进度 ── */
+void Vid_panel_show_top_time(void);
+bool Vid_panel_prepare_top_time(void);        /* 每帧一次；true = 两只眼各画一次下面的函数 */
+void Vid_panel_draw_top_time(bool right_eye);
+void Vid_panel_draw_top_idle(bool right_eye); /* 没有播放时 */
+
+/* ── Player 面板按键 ── */
+void Vid_panel_volume_step(int delta);
+void Vid_panel_save_soon(void);
+void Vid_panel_save_when_idle(void);          /* 每次扫描按键时调用：停手 1 秒后写一次存档 */
+void Vid_panel_toggle_subtitles(void);
+void Vid_panel_select_playing_file(void);     /* 列表光标移到正在播放的文件 */
 
 /* ── 面板导航（由 vid_input.c 的 VID_CMD_PANEL_* 处理器调用） ── */
 void Vid_panel_go_files(void);
@@ -60,6 +71,7 @@ void Vid_panel_list_scroll(int px, int py);
 void Vid_panel_list_release(int px, int py);
 void Vid_panel_list_go_up(void);
 void Vid_panel_nav_select(int delta);  /* 正数=向下，负数=向上，自动同步滚动偏移 */
+void Vid_panel_nav_page(int dir);
 void Vid_panel_confirm(void);          /* A键：打开当前选中项 */
 void Vid_panel_list_press_flash(int px, int py); /* 按下瞬间flash高亮 */
 
@@ -69,7 +81,7 @@ bool Vid_panel_player_touch_resets_auto_dim(int px, int py);
 /* ── Settings panel keyboard control (called from vid_input.c SET_NAV/VALUE_LEFT/RIGHT) ── */
 void Vid_panel_settings_kbd_nav(int delta);     /* 上(-1)/下(+1) 移动选中行 */
 void Vid_panel_settings_kbd_adjust(int delta);  /* 左(-1)/右(+1) 修改当前行的值 */
-void Vid_panel_settings_kbd_submenu_a(void);    /* A：仅打开子菜单，不改选项值 */
+void Vid_panel_settings_kbd_use(void);          /* A：打开一页，或换到下一个选项 */
 
 /* ── Lawvere 信息覆盖层（仅设置面板） ── */
 void Vid_panel_toggle_quick_menu(void);
@@ -87,11 +99,9 @@ void Vid_panel_files_play_error_hid(const Hid_info *key);
  *
  * 参数：
  *   is_bottom_lcd_on  : config.is_bottom_lcd_on
- *   back_color        : 当前主题背景色
  *   is_err_shown      : Util_err_query_show_flag()
  */
 void Vid_panel_draw_bottom_screen(bool     is_bottom_lcd_on,
-                                   uint32_t back_color,
                                    bool     is_err_shown);
 
 /* ── 触摸命令坐标打包/解包辅助（在 vid_hid.c / vid_input.c 共用） ── */

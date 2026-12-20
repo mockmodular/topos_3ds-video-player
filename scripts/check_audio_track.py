@@ -27,6 +27,7 @@ PREAMBLE = r'''
 #include "system/topos_setting.h"
 #include "vid_panel_settings.h"
 #include "vid_subtitle.h"
+#include "vid_skin.h"
 #define DEF_LOG_STRING(...) ((void)0)
 #define DEF_LOG_INT(...) ((void)0)
 #define DEF_LOG_FORMAT(...) ((void)0)
@@ -49,7 +50,7 @@ PREAMBLE = r'''
 #define VID_FIXED_RESTART_PLAYBACK_THRESHOLD 24
 static struct {
  VidSubPrefs subtitles;
- uint8_t font_choice;
+ uint8_t font_choice,skin,pad_turn;
  bool seek_exact,auto_dim_5s,ui_mod,disable_audio,disable_video,use_hw_decoding,use_hw_decoding_pending;
  bool use_multi_threaded_decoding,sbs_swap_eyes;
  uint8_t fs_browser_root_mode,texture_filter_mode,video_scale_mode,seek_duration;
@@ -84,10 +85,10 @@ uint32_t Topos_md_write_bundle(const char* s,uint32_t sn,const char* v,uint32_t 
 
 TESTS = r'''
 int main(void) {
- assert(!strcmp(s_root_rows[0].label,"volume"));
- assert(s_root_rows[1].id==VP_SETTING_ID_AUDIO_TRACK && !strcmp(s_root_rows[1].label,"track"));
- assert(s_root_rows[1].num_opts==4);
- for(int i=0;i<4;i++)assert(atoi(s_root_rows[1].opt_labels[i])==3-i);
+ size_t track_row=0;
+ while(s_playback_rows[track_row].id!=VP_SETTING_ID_AUDIO_TRACK) track_row++;
+ assert(!strcmp(s_playback_rows[track_row].label,"audio track") && s_playback_rows[track_row].num_opts==4);
+ for(int i=0;i<4;i++)assert(atoi(s_playback_rows[track_row].opt_labels[i])==3-i);
  Vid_init_settings();assert(vid_player.audio_track==0 && get_track()==3);
  Vid_load_settings();assert(vid_player.audio_track==0); /* absent file */
  assert(!vid_player.seek_exact);
@@ -102,6 +103,16 @@ int main(void) {
   Vid_load_settings();
   assert(vid_player.font_choice==i);
  }
+ assert(vid_player.skin==VID_SKIN_CLASSIC && vid_player.pad_turn==VID_TURN_1MIN);
+ for(uint8_t i=0; i<VID_SKIN_COUNT; i++) {
+  vid_player.skin=i; vid_player.pad_turn=i%VID_TURN_COUNT; Vid_save_settings();
+  vid_player.skin=vid_player.pad_turn=255; Vid_load_settings();
+  assert(vid_player.skin==i && vid_player.pad_turn==i%VID_TURN_COUNT);
+ }
+ char* turntag=strstr(disk,"<37>"); assert(turntag); *turntag=0; /* 37 fields, as another build writes */
+ Vid_load_settings(); assert(vid_player.skin==VID_SKIN_CLASSIC && vid_player.pad_turn==VID_TURN_1MIN);
+ puts("PASS: skin and pad turn settings");
+ Vid_save_settings();
  char* fonttag=strstr(disk,"<35>"); assert(fonttag); *fonttag=0;
  vid_player.font_choice=VID_FONT_KOR;
  vid_player.subtitles=(VidSubPrefs){0};
@@ -178,13 +189,15 @@ def main():
     code += re.search(r"enum \{ VID_FONT_KOR,[^}]+\};", state).group() + "\n"
     code += function("source/vid_settings.c", "parse_font_choice")
     code += function("source/system/util/util.c", "Util_parse_file")
+    vid_settings = (ROOT / "source/vid_settings.c").read_text(encoding="utf-8")
+    code += vid_settings[vid_settings.index("static const uint8_t saved_skin["):].split("};", 1)[0] + "};\n"
     for name in ("Vid_init_settings", "Vid_load_settings", "Vid_save_settings"):
         code += function("source/vid_settings.c", name)
-    code += settings[settings.index("static const VpSettingRowDesc s_root_rows[]"):].split("};", 1)[0] + "};\n"
+    code += settings[settings.index("#define CHOICE("):settings.index("static const VpSettingRowDesc s_root_rows[]")] + settings[settings.index("static const VpSettingRowDesc s_playback_rows[]"):].split("};", 1)[0] + "};\n"
     get_case = settings.split("static int get_value", 1)[1].split("case VP_SETTING_ID_AUDIO_TRACK:", 1)[1].split("case ", 1)[0]
     set_case = settings.split("static void set_value", 1)[1].split("case VP_SETTING_ID_AUDIO_TRACK:", 1)[1].split("case ", 1)[0]
     code += "static int get_track(void){" + get_case + "}\n"
-    code += "static void set_track(int v){switch(VP_SETTING_ID_AUDIO_TRACK){case VP_SETTING_ID_AUDIO_TRACK:" + set_case + "}}\n"
+    code += "static void set_track(int v){switch(VP_SETTING_ID_AUDIO_TRACK){case VP_SETTING_ID_AUDIO_TRACK:" + set_case + "}\n if(v>=0 && v<=3) Vid_save_settings();}\n" # the real one saves a little later
     snapshot = re.search(r"uint8_t requested_audio_track = [^;]+;", decode).group()
     selection = re.search(r"vid_player\.active_audio_track = [^;]+;", decode).group()
     packet_gate = re.search(r"if\((vid_player.num_of_audio_tracks > packet_index && packet_index == vid_player.active_audio_track)\)", decode).group(1)
@@ -196,7 +209,7 @@ def main():
         source.write_text(code, encoding="utf-8")
         subprocess.run([args.cc, "-std=c99", "-O2", "-Wall", "-Wextra",
                         "-I" + str(ROOT / "include"), str(source),
-                        str(ROOT / "source/system/util/str.c"), str(ROOT / "source/subtitle_text.c"), "-lm", "-o", str(executable)], check=True)
+                        str(ROOT / "source/system/util/str.c"), str(ROOT / "source/subtitle_text.c"), str(ROOT / "source/gbk_table.c"), "-lm", "-o", str(executable)], check=True)
         subprocess.run([str(executable)], check=True)
 
 

@@ -55,6 +55,11 @@ void VidSeekEngine_on_kbd_lr_preview_back(void);
 bool VidSeekEngine_on_kbd_lr_release(void);
 void VidSeekEngine_cancel_kbd_preview(void);
 
+/* Skins: any position, shown like a drag until it is committed or cancelled.
+ * false = no seek possible now, nothing was changed. */
+bool VidSeekEngine_preview_to(double pos_ms);
+bool VidSeekEngine_preview_commit(void);
+
 //──Engine → UI────────────────────────────────────────────────────────────────
 //Returns the current display state; safe to call every frame from the draw path.
 VidSeekEngineView VidSeekEngine_get_view(void);

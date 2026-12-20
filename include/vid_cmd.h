@@ -47,8 +47,8 @@ typedef enum
 	VID_CMD_PANEL_TOGGLE_PLAYER_FILES, /* Player/文件 互切（右下 / Y） */
 	VID_CMD_PANEL_NAV_UP,             /* iarg = step (1 or accel) */
 	VID_CMD_PANEL_NAV_DOWN,           /* iarg = step (1 or accel) */
-	VID_CMD_PANEL_NAV_PAGE_UP,        /* jump up   11 rows */
-	VID_CMD_PANEL_NAV_PAGE_DOWN,      /* jump down 11 rows */
+	VID_CMD_PANEL_NAV_PAGE_UP,        /* jump up one screen */
+	VID_CMD_PANEL_NAV_PAGE_DOWN,      /* jump down one screen */
 	VID_CMD_PANEL_CONFIRM,            /* A key: open selected item */
 
 	/* ── Settings panel keyboard navigation ── */
@@ -56,6 +56,9 @@ typedef enum
 	VID_CMD_SET_NAV_DOWN,             /* 下键：移动选中行向下 */
 	VID_CMD_SET_VALUE_LEFT,           /* 左键：当前行值 -1（循环/滑块） */
 	VID_CMD_SET_VALUE_RIGHT,          /* 右键：当前行值 +1（循环/滑块） */
+	VID_CMD_VOLUME_UP,                /* Player: up */
+	VID_CMD_VOLUME_DOWN,              /* Player: down */
+	VID_CMD_TOGGLE_SUBTITLES,         /* Player: Y */
 	VID_CMD_SET_CONFIRM,              /* 设置面板 A：仅打开子菜单行；改值用左右键 */
 } VidCmdId;
 

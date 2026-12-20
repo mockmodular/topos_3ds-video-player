@@ -22,6 +22,8 @@
 #include "system/util/log.h"
 #include "system/util/watch.h"
 #include "vid_panel.h"
+#include "vid_skin.h"
+#include "vid_watch.h"
 
 
 //Code.
@@ -309,6 +311,9 @@ void Vid_main(void)
 		Draw_set_refresh_needed(false);
 		Draw_frame_ready();
 		Vid_panel_sync_font();
+		const bool skin_on = Vid_skin_on();
+		if(skin_on)
+			Vid_skin_frame(vid_player.large_image[image_index[EYE_LEFT]][EYE_LEFT].num_of_images > 0);
 
 		/* FrameBegin waits for the previous GPU draw before its old slots
 		 * become writable. Publish both eyes before waking conversion. */
@@ -325,12 +330,16 @@ void Vid_main(void)
 			Util_str_init(&bottom_left_msg);
 			Util_str_init(&bottom_center_msg);
 
-			bool draw_subtitle = vid_player.subtitles.enabled && vid_player.num_of_video_tracks &&
+			bool draw_subtitle = (!skin_on || Vid_skin_film_visible()) && vid_player.subtitles.enabled && vid_player.num_of_video_tracks &&
 				(vid_player.state == PLAYER_STATE_PLAYING || vid_player.state == PLAYER_STATE_PAUSE ||
 				 vid_player.state == PLAYER_STATE_BUFFERING) && isfinite(vid_player.media_current_pos) &&
 				Vid_panel_prepare_subtitle((int64_t)vid_player.media_current_pos, vid_player.subtitles.pixels);
 
-			Draw_screen_ready(DRAW_SCREEN_TOP_LEFT, Vid_player_top_should_fill_black() ? DEF_DRAW_BLACK : back_color);
+			const bool is_idle = vid_player.state == PLAYER_STATE_IDLE;
+			/* The skins show the time on the bottom screen; classic leaves the film alone. */
+			const bool draw_time = Vid_panel_prepare_top_time() && !(skin_on && config.is_bottom_lcd_on) && vid_player.skin != VID_SKIN_CLASSIC;
+			const uint32_t top_color = (is_idle || skin_on || Vid_player_top_should_fill_black()) ? DEF_DRAW_BLACK : back_color;
+			Draw_screen_ready(DRAW_SCREEN_TOP_LEFT, top_color);
 
 			if(vid_player.state != PLAYER_STATE_IDLE)
 			{
@@ -338,13 +347,17 @@ void Vid_main(void)
 				if(Util_sync_lock(&vid_player.texture_init_free_lock, 0) == DEF_SUCCESS)
 				{
 					{ Vid_eye left_src = vid_player.sbs_swap_eyes ? EYE_RIGHT : EYE_LEFT;
-					Vid_large_texture_draw(&vid_player.large_image[image_index[EYE_LEFT]][left_src], video_x_offset[SCREEN_POS_TOP_LEFT], video_y_offset[SCREEN_POS_TOP_LEFT], image_width[EYE_LEFT], image_height[EYE_LEFT]); }
+					Vid_large_texture_draw(&vid_player.large_image[image_index[EYE_LEFT]][left_src], video_x_offset[SCREEN_POS_TOP_LEFT], video_y_offset[SCREEN_POS_TOP_LEFT], image_width[EYE_LEFT], image_height[EYE_LEFT]);
+					if(skin_on) Vid_watch_sample(vid_player.num_of_video_tracks ? &vid_player.large_image[image_index[EYE_LEFT]][left_src] : NULL); }
 					Util_sync_unlock(&vid_player.texture_init_free_lock);
 				}
 
 			}
 
 			if(draw_subtitle) Vid_panel_draw_subtitle();
+			if(skin_on) Vid_skin_draw_top(false);
+			if(is_idle && !skin_on) Vid_panel_draw_top_idle(false);
+			else if(draw_time) Vid_panel_draw_top_time(false);
 			if(Util_str_has_data(&top_center_msg))
 			{
 				Draw_with_background(&top_center_msg, 0, 20, DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, DEF_DRAW_WHITE, DRAW_X_ALIGN_CENTER, DRAW_Y_ALIGN_CENTER,
@@ -365,7 +378,7 @@ void Vid_main(void)
 
 			if(Draw_is_3d_mode())
 			{
-				Draw_screen_ready(DRAW_SCREEN_TOP_RIGHT, Vid_player_top_should_fill_black() ? DEF_DRAW_BLACK : back_color);
+				Draw_screen_ready(DRAW_SCREEN_TOP_RIGHT, top_color);
 
 
 				if(vid_player.state != PLAYER_STATE_IDLE)
@@ -391,6 +404,9 @@ void Vid_main(void)
 				}
 
 				if(draw_subtitle) Vid_panel_draw_subtitle();
+				if(skin_on) Vid_skin_draw_top(true);
+				if(is_idle && !skin_on) Vid_panel_draw_top_idle(true);
+				else if(draw_time) Vid_panel_draw_top_time(true);
 				if(Util_str_has_data(&top_center_msg))
 				{
 					Draw_with_background(&top_center_msg, 0, 20, DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, DEF_DRAW_WHITE, DRAW_X_ALIGN_CENTER, DRAW_Y_ALIGN_CENTER,
@@ -418,7 +434,6 @@ void Vid_main(void)
 
 		Vid_panel_draw_bottom_screen(
 			config.is_bottom_lcd_on,
-			back_color,
 			Util_err_query_show_flag());
 
 		Draw_apply_draw();

@@ -74,7 +74,7 @@ A lot of work went into making software decode competitive. FFmpeg was rebuilt f
 
 ### Hardware color conversion — zero CPU copy
 
-For software-decoded YUV420P content, two Y2RU hardware passes write directly into left and right eye texture memory using DMA gap addressing. No CPU memcpy, no per-frame heap allocation. The previous approach was doing ~48 `linearAlloc`/`free` calls per second just for this step. Switchable in Advanced settings: CPU / Y2R / Y2R×2.
+For software-decoded YUV420P content, two Y2RU hardware passes write directly into left and right eye texture memory using DMA gap addressing. No CPU memcpy, no per-frame heap allocation. The previous approach was doing ~48 `linearAlloc`/`free` calls per second just for this step. Switchable in the decoder settings: CPU (off) or Y2R (auto).
 
 
 ### it automatically uses nearest-neighbor or bicubic filtering.
@@ -100,18 +100,22 @@ The bottom screen panel has been rebuilt from scratch with three navigation sect
 
 ### Settings
 
-The main settings page includes volume, audio track selection, UI mode and four submenus.
+The main page has the theme, the volume and five groups. Each group shows its most important values before you open it, and every page fits on the screen.
 
-- **Subtitles** — enable plain-text subtitles, choose internal or external priority, select an embedded track and set the text size from 12 to 24 pixels.
-- **Custom** — set the seek step, seek mode, file browser root, auto-dim, power saving and font.
-- **Video** — select the screen mode, texture filter, scaling and left/right eye order.
-- **Advanced** — configure hardware decoding, color conversion, model simulation, multithreading and audio/video playback.
+- **Theme** — `classic` (the original blue look), `black`, `cloth` or `fibre`.
+- **Playback** — audio track, seek step and seek mode.
+- **Picture** — 3D or 2D, scaling, texture filter and left/right eye order.
+- **Subtitles** — enable plain-text subtitles, use internal or external ones first, select an embedded track and set the text size from 12 to 24 pixels.
+- **System** — folder the file list starts in, font, auto-dim and power saving.
+- **Decoder** — hardware decoding, color conversion, multithreading, model simulation, audio/video playback and the details shown in the player.
+
+Up and down select a row, left and right change it. A opens a group or takes the next option, B goes back. On the touch screen, tap the option you want.
 
 On first launch, topos creates `/3ds/topos/topos_setting.txt` and any missing parent folders on the SD card. In Azahar, look for this file on the virtual SD card. Settings persist across reboots.
 
 #### System font
 
-Choose **Settings → Custom → Font** to use one system font for menus, file names, overlays and subtitles. The change takes effect on the next frame. Existing settings files default to `chn` until you choose another font.
+Choose **Settings → System → Font** to use one system font for menus, file names, overlays and subtitles. The change takes effect on the next frame. Existing settings files default to `chn` until you choose another font.
 
 | Option | System font |
 | --- | --- |

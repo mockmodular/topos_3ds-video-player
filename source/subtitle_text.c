@@ -1,4 +1,5 @@
 #include "subtitle_text.h"
+#include "gbk_table.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -187,6 +188,140 @@ static char *ass_event(char *p, Fields f, SubCue *cue)
     return p;
 }
 
+/* Subtitle files are converted to UTF-8 while reading: UTF-8, UTF-16 and GBK
+ * (the "ANSI" encoding of Chinese Windows) are all common. */
+typedef enum { ENC_UTF8, ENC_UTF16LE, ENC_UTF16BE, ENC_GBK } Encoding;
+
+typedef struct {
+    FILE *fp;
+    Encoding encoding;
+    size_t pos, size;
+    bool cut; /* the last line did not fit and lost its end */
+    unsigned char buf[4096];
+} Reader;
+
+static int next_byte(Reader *r)
+{
+    if (r->pos == r->size) {
+        r->size = fread(r->buf, 1, sizeof(r->buf), r->fp);
+        r->pos = 0;
+        if (!r->size) return EOF;
+    }
+    return r->buf[r->pos++];
+}
+
+static int peek_byte(Reader *r)
+{
+    int c = next_byte(r);
+    if (c != EOF) --r->pos;
+    return c;
+}
+
+static unsigned gbk_char(int lead, int trail)
+{
+    if (lead < 0x81 || lead > 0xfe || trail < 0x40 || trail > 0xfe || trail == 0x7f) return 0;
+    return gbk_table[(lead - 0x81) * GBK_TRAILS + trail - 0x40 - (trail > 0x7f)];
+}
+
+static int next_utf16(Reader *r)
+{
+    int a = next_byte(r), b = a == EOF ? EOF : next_byte(r);
+    if (b == EOF) return EOF;
+    return r->encoding == ENC_UTF16LE ? a | b << 8 : a << 8 | b;
+}
+
+static size_t put_utf8(char out[4], unsigned c)
+{
+    if (c < 0x80) { out[0] = (char)c; return 1; }
+    if (c < 0x800) { out[0] = (char)(0xc0 | c >> 6); out[1] = (char)(0x80 | (c & 63)); return 2; }
+    if (c < 0x10000) {
+        out[0] = (char)(0xe0 | c >> 12); out[1] = (char)(0x80 | (c >> 6 & 63));
+        out[2] = (char)(0x80 | (c & 63)); return 3;
+    }
+    out[0] = (char)(0xf0 | c >> 18); out[1] = (char)(0x80 | (c >> 12 & 63));
+    out[2] = (char)(0x80 | (c >> 6 & 63)); out[3] = (char)(0x80 | (c & 63));
+    return 4;
+}
+
+/* Next line as UTF-8, including '\n' when there is one. False at the end of the file. */
+static bool next_line(Reader *r, char *line, size_t cap)
+{
+    size_t n = 0;
+    bool any = false;
+    unsigned high = 0;
+    r->cut = false;
+    for (;;) {
+        char utf8[4];
+        size_t len = 1;
+        unsigned c;
+        int b = r->encoding == ENC_UTF16LE || r->encoding == ENC_UTF16BE ? next_utf16(r) : next_byte(r);
+        if (b == EOF) break;
+        any = true;
+        c = (unsigned)b;
+        if (r->encoding == ENC_UTF8) utf8[0] = (char)c;
+        else if (r->encoding == ENC_GBK) {
+            if (c >= 0x80) {
+                /* Damaged pair: drop only the lead byte, the next one may start a new character or line. */
+                c = gbk_char((int)c, peek_byte(r));
+                if (!c) continue;
+                next_byte(r);
+            }
+            len = put_utf8(utf8, c);
+        } else {
+            if (c >= 0xd800 && c < 0xdc00) { high = c; continue; }
+            if (c >= 0xdc00 && c < 0xe000) {
+                if (!high) continue;
+                c = 0x10000 + ((high - 0xd800) << 10) + (c - 0xdc00);
+            }
+            high = 0;
+            if (c == 0 || c == 0xfeff) continue;
+            len = put_utf8(utf8, c);
+        }
+        if (n + len < cap) { memcpy(line + n, utf8, len); n += len; }
+        else r->cut = true;
+        if (len == 1 && utf8[0] == '\n') break;
+    }
+    line[n] = 0;
+    return any;
+}
+
+/* A byte order mark decides. Otherwise look at the whole file: zero bytes mean UTF-16, and bytes
+ * that are mostly not UTF-8 but pair up as common Chinese characters mean GBK. Other legacy
+ * encodings (Latin-1, Big5) do not pair up like that and are read as UTF-8, as before. */
+static Encoding detect(Reader *r)
+{
+    size_t total = 0, zero[2] = {0, 0}, good = 0, bad = 0, common = 0, pairs = 0;
+    unsigned char s[4] = {0};
+    int lead = 0;
+    unsigned need = 0, have = 0;
+    int c;
+    while ((c = next_byte(r)) != EOF) {
+        if (total < 2) s[total] = (unsigned char)c;
+        if (total == 1 && s[0] == 0xff && s[1] == 0xfe) return ENC_UTF16LE;
+        if (total == 1 && s[0] == 0xfe && s[1] == 0xff) return ENC_UTF16BE;
+        if (!c) ++zero[total & 1];
+        ++total;
+
+        if (need && (c & 0xc0) == 0x80) {
+            if (++have == need) { ++good; need = 0; }
+        } else {
+            if (need) ++bad;
+            need = have = 0;
+            if (c >= 0xc2 && c <= 0xf4) need = c < 0xe0 ? 1 : c < 0xf0 ? 2 : 3;
+            else if (c >= 0x80) ++bad;
+        }
+
+        if (lead) {
+            ++pairs;
+            if (lead >= 0xa1 && c >= 0xa1 && gbk_char(lead, c)) ++common;
+            lead = 0;
+        } else if (c >= 0x80) lead = c;
+    }
+    if (zero[1] > total / 8 && zero[1] > zero[0]) return ENC_UTF16LE;
+    if (zero[0] > total / 8) return ENC_UTF16BE;
+    return bad > good && common * 4 >= pairs * 3 ? ENC_GBK : ENC_UTF8;
+}
+
 /* Bound both temporary storage and permanent index size on Old 3DS.
  * Reject oversized files atomically so another candidate can be tried. */
 bool Sub_load(SubFile *file, const char *path, bool ass)
@@ -200,13 +335,15 @@ bool Sub_load(SubFile *file, const char *path, bool ass)
     Fields fields = {1, 2, 9};
     size_t total = 0;
     int64_t end = 0;
-    if (!line || fseek(fp, 0, SEEK_END) || ftell(fp) > 8 * 1024 * 1024 || fseek(fp, 0, SEEK_SET)) goto done;
-    while (fgets(line, 16384, fp)) {
-        if (!strchr(line, '\n') && !feof(fp)) {
-            int ch;
-            do ch = fgetc(fp); while (ch != EOF && ch != '\n');
-            continue;
-        }
+    Reader *reader = malloc(sizeof(*reader));
+    if (!line || !reader || fseek(fp, 0, SEEK_END) || ftell(fp) > 8 * 1024 * 1024 || fseek(fp, 0, SEEK_SET)) goto done;
+    reader->fp = fp;
+    reader->pos = reader->size = 0;
+    reader->encoding = detect(reader);
+    reader->pos = reader->size = 0;
+    if (ferror(fp) || fseek(fp, 0, SEEK_SET)) goto done;
+    while (next_line(reader, line, 16384)) {
+        if (reader->cut) continue;
         char *p = trim(line);
         if (!strncmp(p, "\xef\xbb\xbf", 3)) p += 3;
         SubCue cue = {.order = (uint32_t)file->count};
@@ -224,7 +361,7 @@ bool Sub_load(SubFile *file, const char *path, bool ass)
             cue.start = timestamp(p);
             cue.end = timestamp(arrow + 3);
             size_t used = 0;
-            while (fgets(line, 16384, fp)) {
+            while (next_line(reader, line, 16384)) {
                 p = trim(line);
                 if (!*p) break;
                 if (used && used < sizeof(raw)-1) raw[used++] = '\n';
@@ -258,6 +395,7 @@ bool Sub_load(SubFile *file, const char *path, bool ass)
     }
     ok = true;
 done:
+    free(reader);
     free(line);
     fclose(fp);
     if (!ok) Sub_free(file);

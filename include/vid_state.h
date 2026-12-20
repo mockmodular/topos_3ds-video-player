@@ -93,7 +93,8 @@
 #define SETTINGS_ELEMENTS_V17						(uint8_t)(30)
 #define SETTINGS_ELEMENTS_V18						(uint8_t)(35)
 #define SETTINGS_ELEMENTS_V19						(uint8_t)(36)
-#define SETTINGS_ELEMENTS_NEWEST					(uint8_t)(SETTINGS_ELEMENTS_V19)
+#define SETTINGS_ELEMENTS_V20						(uint8_t)(38)
+#define SETTINGS_ELEMENTS_NEWEST					(uint8_t)(SETTINGS_ELEMENTS_V20)
 
 // Saved as field 35. Keep these values in the same order as the Custom row.
 enum { VID_FONT_KOR, VID_FONT_STD, VID_FONT_TWN, VID_FONT_CHN, VID_FONT_COUNT };
@@ -296,6 +297,8 @@ typedef struct
 	uint8_t seek_duration;
 	VidSubPrefs subtitles;
 	uint8_t font_choice;
+	uint8_t skin;				/* VID_SKIN_*, vid_skin.h */
+	uint8_t pad_turn;			/* VID_TURN_*, vid_skin.h */
 	bool seek_exact;			/* true = start exactly at the chosen time; false (default) = at the keyframe before it. */
 	uint16_t volume;			/* NDSP output volume, 0–100; queued PCM remains unscaled. */
 	uint8_t audio_track;		/* Preferred audio index, 0–3; applied on the next explicit file open. */

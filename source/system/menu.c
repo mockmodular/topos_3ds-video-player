@@ -21,6 +21,7 @@
 #include "system/util/watch.h"
 #include "app_version.h"
 #include "video_player.h"
+#include "vid_skin.h"
 
 static void Menu_hid_callback(void);
 
@@ -157,6 +158,9 @@ void Menu_main(void)
 		if(is_3d != Draw_is_3d_mode())
 		{
 			uint32_t result = DEF_ERR_OTHER;
+#ifdef DEF_VID_ENABLE
+			Vid_skin_release_targets();
+#endif
 			DEF_LOG_RESULT_SMART(result, Draw_reinit(is_3d), (result == DEF_SUCCESS), result);
 			Draw_set_refresh_needed(true);
 		}

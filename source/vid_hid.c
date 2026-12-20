@@ -30,6 +30,10 @@ static NavRepeatState s_set_down  = { false, 0 };
 static NavRepeatState s_set_left  = { false, 0 };
 static NavRepeatState s_set_right = { false, 0 };
 
+/* Player 面板：上下调音量 */
+static NavRepeatState s_pl_vol_up   = { false, 0 };
+static NavRepeatState s_pl_vol_down = { false, 0 };
+
 /* Player 面板 / 全屏：左右 seek 各一条重复状态 */
 static NavRepeatState s_pl_seek_left  = { false, 0 };
 static NavRepeatState s_pl_seek_right = { false, 0 };
@@ -163,7 +167,7 @@ void Vid_hid_enqueue(const Hid_info *key, const VidHidLayout *layout, const VidH
 		{
 			(void)vid_push(VID_CMD_PANEL_TOGGLE_QUICK_MENU);
 		}
-		/* 设置面板 A：仅进入子菜单行；开关/选项/滑块须用左右键改值 */
+		/* 设置面板 A：打开一页，或换到下一个选项 */
 		else if(rs->panel == VID_PANEL_SETTING && (DEF_HID_PR_EM(k->a, 1) || DEF_HID_HD(k->a)))
 		{
 			(void)vid_push(VID_CMD_SET_CONFIRM);
@@ -250,6 +254,24 @@ void Vid_hid_enqueue(const Hid_info *key, const VidHidLayout *layout, const VidH
 				(void)vid_push(VID_CMD_PANEL_GO_FILES);
 			else if(VID_HID_PANEL_GO_SETTING_CFM(*k))
 				(void)vid_push(VID_CMD_PANEL_GO_SETTING);
+			else if(DEF_HID_PHY_PR(k->y))
+				(void)vid_push(VID_CMD_TOGGLE_SUBTITLES);
+			else
+			{
+				bool up_fire = false;
+				bool down_fire = false;
+				vid_hid_key_repeat_tick(k->d_up, &s_pl_vol_up, &up_fire, VID_HID_NAV_INITIAL_DELAY_MS, VID_HID_NAV_REPEAT_INTERVAL_MS);
+				vid_hid_key_repeat_tick(k->d_down, &s_pl_vol_down, &down_fire, VID_HID_NAV_INITIAL_DELAY_MS, VID_HID_NAV_REPEAT_INTERVAL_MS);
+
+				/* 摇杆斜推时以左右 seek 为准，不顺带改音量 */
+				if(!k->d_left.is_active && !k->d_right.is_active)
+				{
+					if(DEF_HID_PHY_PR(k->d_up) || up_fire)
+						(void)vid_push(VID_CMD_VOLUME_UP);
+					else if(DEF_HID_PHY_PR(k->d_down) || down_fire)
+						(void)vid_push(VID_CMD_VOLUME_DOWN);
+				}
+			}
 		}
 	}
 }

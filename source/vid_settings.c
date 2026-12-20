@@ -1,4 +1,5 @@
 //Includes.
+#include "vid_skin.h"
 #include "vid_settings.h"
 
 #include <inttypes.h>
@@ -46,6 +47,8 @@ void Vid_init_settings(void)
 	vid_player.seek_duration = 10;
 	vid_player.subtitles = (VidSubPrefs){.pixels = 16};
 	vid_player.font_choice = VID_FONT_CHN;
+	vid_player.skin = VID_SKIN_CLASSIC;
+	vid_player.pad_turn = VID_TURN_1MIN;
 	vid_player.seek_exact = false;
 	/* Output volume; missing <7> in old settings also falls back to unity gain. */
 	Vid_set_volume(100);
@@ -96,6 +99,11 @@ void Vid_init_hidden_settings(void)
 	}
 }
 
+/* Field 36 of each theme. Cloth and fibre keep the numbers they had before there were four. */
+static const uint8_t saved_skin[VID_SKIN_COUNT] = {
+	[VID_SKIN_CLASSIC] = 0, [VID_SKIN_CLOTH] = 1, [VID_SKIN_FIBRE] = 2, [VID_SKIN_BLACK] = 3,
+};
+
 static uint8_t parse_font_choice(const char *s)
 {
 	if (s && s[0] >= '0' && s[0] < '0' + VID_FONT_COUNT && !s[1])
@@ -137,6 +145,7 @@ uint32_t Vid_load_settings(void)
 		{
 		const uint8_t settings_element_list[] =
 		{
+			SETTINGS_ELEMENTS_V20,
 			SETTINGS_ELEMENTS_V19,
 			SETTINGS_ELEMENTS_V18,
 			SETTINGS_ELEMENTS_V17,
@@ -243,6 +252,16 @@ uint32_t Vid_load_settings(void)
 	vid_player.subtitles = (VidSubPrefs){.pixels = 16};
 	vid_player.font_choice = settings_valid_until >= SETTINGS_ELEMENTS_V19
 		? parse_font_choice(DEF_STR_NEVER_NULL(&out_data[35])) : VID_FONT_CHN;
+	vid_player.skin = VID_SKIN_CLASSIC;
+	vid_player.pad_turn = VID_TURN_1MIN;
+	if(settings_valid_until >= SETTINGS_ELEMENTS_V20)
+	{
+		const unsigned long skin = strtoul(DEF_STR_NEVER_NULL(&out_data[36]), NULL, 10);
+		const unsigned long turn = strtoul(DEF_STR_NEVER_NULL(&out_data[37]), NULL, 10);
+		for(uint8_t i = 0; i < VID_SKIN_COUNT; i++)
+			if(saved_skin[i] == skin) vid_player.skin = i;
+		if(turn < VID_TURN_COUNT) vid_player.pad_turn = (uint8_t)turn;
+	}
 	if(settings_valid_until >= SETTINGS_ELEMENTS_V18)
 	{
 		VidSubPrefs *prefs = &vid_player.subtitles;
@@ -370,6 +389,7 @@ uint32_t Vid_save_settings(void)
 	Util_str_format_append(&data, "<30>%d</30><31>%d</31><32>%d</32><33>%s</33><34>%u</34>",
 		(int)prefs->enabled, (int)prefs->external, (int)prefs->pixels, prefs->language, prefs->occurrence);
 	Util_str_format_append(&data, "<35>%u</35>", (unsigned)__atomic_load_n(&vid_player.font_choice, __ATOMIC_ACQUIRE));
+	Util_str_format_append(&data, "<36>%u</36><37>%u</37>", (unsigned)saved_skin[vid_player.skin < VID_SKIN_COUNT ? vid_player.skin : VID_SKIN_CLASSIC], (unsigned)vid_player.pad_turn);
 
 	{
 		Topos_md_bundle b = { 0, };

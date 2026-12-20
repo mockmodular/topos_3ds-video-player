@@ -3,7 +3,6 @@
  *
  * 播放器底屏 UI 绘制层 —— Player 面板：
  *   - 状态栏 / 编解码信息 / CPU+内存诊断
- *   - 时间条 / seek 进度
  *
  * 所有对 vid_player 的访问通过模块初始化时注入的 VidPanelCtx 完成，
  * 不直接 include vid_state.h，使本文件可整体替换。
@@ -23,7 +22,6 @@
 #include <malloc.h>
 #include <libavutil/cpu.h>
 
-#include "vid_panel_layout.h"
 
 #include "system/draw/draw.h"
 #include "system/sem.h"
@@ -41,6 +39,9 @@
 static bool s_cpu_bar_layout_ready;
 static int  s_cpu_bar_core_slots; /* 2 或 4 */
 
+#define ROW_Y(n) (style->y + (float)((n) * 11))
+#define COL_X(n) (style->x + (float)(n) * style->step)
+
 void Vid_panel_player_invalidate_cpu_bar_layout(void)
 {
 	s_cpu_bar_layout_ready = false;
@@ -49,9 +50,7 @@ void Vid_panel_player_invalidate_cpu_bar_layout(void)
 /* ─────────────────────────────────────────────────────────────────────────────
  * 状态栏 + 编解码信息 + CPU/内存诊断区（PLAYER 面板底屏上部）
  * ───────────────────────────────────────────────────────────────────────────*/
-void Vid_panel_player_draw_status(uint32_t color,
-                                   uint32_t back_color,
-                                   uint64_t current_ts,
+void Vid_panel_player_draw_status(const VidStatusStyle *style,
                                    double   video_x_offset_bottom,
                                    double   video_y_offset_bottom,
                                    double   image_width_left,
@@ -60,21 +59,19 @@ void Vid_panel_player_draw_status(uint32_t color,
 {
 	Str_data format_str = { 0, };
 	Draw_image_data background = Draw_get_empty_image();
-	(void)back_color;
-	(void)current_ts;
 
 	Util_str_init(&format_str);
 
 	// ——— VIDEO / AUDIO：各占一行，与顶栏一致左对齐 ————————————————————————
 	Util_str_format(&format_str, "v:%-6s",
 		vid_player.video_info[EYE_LEFT].short_format_name);
-	Draw(&format_str, (float)VP_PLAYER_UI_STATUS_LEFT_X, (float)VP_PLAYER_STATUS_ROW_V_Y, DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, color);
+	Draw(&format_str, style->x, ROW_Y(0), DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, style->text);
 
 	Util_str_format(&format_str, "a:%-6s",
 		vid_player.audio_info[vid_player.active_audio_track].short_format_name);
-	Draw(&format_str, (float)VP_PLAYER_UI_STATUS_LEFT_X, (float)VP_PLAYER_STATUS_ROW_A_Y, DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, color);
+	Draw(&format_str, style->x, ROW_Y(1), DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, style->text);
 
-	// ——— 分辨率、帧率、SBS、3D 同一行；列左缘间距 VP_PLAYER_UI_HCOL_STEP ————————
+	// ——— 分辨率、帧率、SBS、3D 同一行；列左缘间距 step ————————
 	// AV1: show visible width/height (decoder context), not 128-padded codec_*.
 	{
 		const float res_scale = DEF_DRAW_TEXT_SCALE;
@@ -89,24 +86,24 @@ void Vid_panel_player_draw_status(uint32_t color,
 		}
 		/* 无视频/未打开文件时为 0x0；有流后为例如 400x240 */
 		Util_str_format(&format_str, "%" PRIu32 "x%" PRIu32, rw, rh);
-		Draw(&format_str, VP_PLAYER_UI_STATUS_RES_X, (float)VP_PLAYER_STATUS_ROW_RES_Y, res_scale, res_scale, color);
+		Draw(&format_str, COL_X(0), ROW_Y(2), res_scale, res_scale, style->text);
 
 		{
 			unsigned fps_i = 0;
 			if(vi->framerate > 0.0)
 				fps_i = (unsigned)(vi->framerate + 0.5);
 			Util_str_format(&format_str, "fps%uhz", fps_i);
-			Draw(&format_str, VP_PLAYER_UI_STATUS_FPS_X, (float)VP_PLAYER_STATUS_ROW_RES_Y, res_scale, res_scale, color);
+			Draw(&format_str, COL_X(1), ROW_Y(2), res_scale, res_scale, style->text);
 		}
 
 		Util_str_format(&format_str, "sbs:%d", (int)vid_player.is_sbs_3d);
-		Draw(&format_str, VP_PLAYER_UI_STATUS_SBS_X, (float)VP_PLAYER_STATUS_ROW_RES_Y, res_scale, res_scale, color);
+		Draw(&format_str, COL_X(2), ROW_Y(2), res_scale, res_scale, style->text);
 
 		Util_str_format(&format_str, "3d:%d", (int)Draw_is_3d_mode());
-		Draw(&format_str, VP_PLAYER_UI_STATUS_3D_X, (float)VP_PLAYER_STATUS_ROW_RES_Y, res_scale, res_scale, color);
+		Draw(&format_str, COL_X(3), ROW_Y(2), res_scale, res_scale, style->text);
 	}
 
-	// ——— DECODE：Dec / Tex / SAR / ASM 同一行，列左缘间距 VP_PLAYER_UI_HCOL_STEP ——————————
+	// ——— DECODE：Dec / Tex / SAR / ASM 同一行，列左缘间距 step ——————————
 	{
 		static int cached_cpu_flags = -1;
 		if(cached_cpu_flags < 0)
@@ -123,18 +120,18 @@ void Vid_panel_player_draw_status(uint32_t color,
 			Vid_effective_use_linear_texture_filter(EYE_LEFT) ? "linear" : "near";
 
 		Util_str_format(&format_str, "dec:%s", dec_tag);
-		Draw(&format_str, VP_PLAYER_UI_HCOL_X(0), (float)VP_PLAYER_STATUS_ROW_DEC_Y, DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, DEF_DRAW_GREEN);
+		Draw(&format_str, COL_X(0), ROW_Y(3), DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, style->detail);
 
 		Util_str_format(&format_str, "tex:%s", tex_tag);
-		Draw(&format_str, VP_PLAYER_UI_HCOL_X(1), (float)VP_PLAYER_STATUS_ROW_DEC_Y, DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, DEF_DRAW_GREEN);
+		Draw(&format_str, COL_X(1), ROW_Y(3), DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, style->detail);
 
 		Util_str_format(&format_str, "sar:%d/%d",
 			(int)vid_player.video_info[EYE_LEFT].sar_width,
 			(int)vid_player.video_info[EYE_LEFT].sar_height);
-		Draw(&format_str, VP_PLAYER_UI_HCOL_X(2), (float)VP_PLAYER_STATUS_ROW_DEC_Y, DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, DEF_DRAW_GREEN);
+		Draw(&format_str, COL_X(2), ROW_Y(3), DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, style->detail);
 
 		Util_str_format(&format_str, "asm:%s", asm_tag);
-		Draw(&format_str, VP_PLAYER_UI_HCOL_X(3), (float)VP_PLAYER_STATUS_ROW_DEC_Y, DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, DEF_DRAW_GREEN);
+		Draw(&format_str, COL_X(3), ROW_Y(3), DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, style->detail);
 	}
 
 	// ——— Lin / Heap（一行两列）；下一行 CPU MHz + 条形图 ——————————————————————
@@ -176,31 +173,32 @@ void Vid_panel_player_draw_status(uint32_t color,
 		}
 
 		Util_str_format(&format_str, "lin:%luk", diag_lin_kb);
-		Draw(&format_str, VP_PLAYER_UI_DIAG_LIN_X, (float)VP_PLAYER_STATUS_ROW_DIAG_LIN_Y, DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, DEF_DRAW_YELLOW);
+		Draw(&format_str, COL_X(0), ROW_Y(4), DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, style->memory);
 
 		Util_str_format(&format_str, "heap:%lu/%luk",
 			diag_heap_free_kb, diag_heap_tot_kb);
-		Draw(&format_str, VP_PLAYER_UI_DIAG_HEAP_X, (float)VP_PLAYER_STATUS_ROW_DIAG_LIN_Y, DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, DEF_DRAW_YELLOW);
+		Draw(&format_str, COL_X(1), ROW_Y(4), DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, style->memory);
 
 		Util_str_format(&format_str, "cpu %lumhz", (unsigned long)diag_cpu_mhz);
-		Draw(&format_str, (float)VP_PLAYER_UI_STATUS_LEFT_X, (float)VP_PLAYER_STATUS_ROW_CPUHDR_Y, DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, DEF_DRAW_YELLOW);
+		Draw(&format_str, style->x, ROW_Y(5), DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, style->memory);
 
 		{
 			int k;
 			int row = 0;
 			for(k = 0; k < k_draw_max; k++)
 			{
-				int    bar_y  = VP_PLAYER_STATUS_BAR0_Y + row * VP_PLAYER_STATUS_BAR_STRIDE;
+				float  bar_y  = ROW_Y(6) + 2.0f + (float)(row * 12);
+				float  bar_top = bar_y + 5.5f - style->bar_h * 0.5f;
 				double pct    = diag_c[k] > 100.0 ? 100.0 : diag_c[k];
-				int    fill_w = (int)(265.0 * pct / 100.0);
+				int    fill_w = (int)((double)style->bar_w * pct / 100.0);
 
 				Util_str_format(&format_str, "c%d", k);
-				Draw(&format_str, VP_PLAYER_UI_STATUS_LEFT_X, bar_y, DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, DEF_DRAW_YELLOW);
-				Draw_texture(&background, DEF_DRAW_WEAK_WHITE, VP_PLAYER_UI_STATUS_BAR_X, bar_y + 2, 265, 7);
+				Draw(&format_str, style->x, bar_y, DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, style->memory);
+				Draw_texture(&background, style->bar_back, style->bar_x, bar_top, style->bar_w, style->bar_h);
 				if(fill_w > 0)
-					Draw_texture(&background, DEF_DRAW_YELLOW, VP_PLAYER_UI_STATUS_BAR_X, bar_y + 2, fill_w, 7);
+					Draw_texture(&background, style->bar, style->bar_x, bar_top, fill_w, style->bar_h);
 				Util_str_format(&format_str, "%.0f%%", pct);
-				Draw(&format_str, VP_PLAYER_UI_STATUS_PCT_X, bar_y, DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, DEF_DRAW_YELLOW);
+				Draw(&format_str, style->percent_x, bar_y, DEF_DRAW_TEXT_SCALE, DEF_DRAW_TEXT_SCALE, style->memory);
 				row++;
 			}
 		}
@@ -212,55 +210,11 @@ void Vid_panel_player_draw_status(uint32_t color,
 		if(Util_sync_lock(&vid_player.texture_init_free_lock, 0) == DEF_SUCCESS)
 		{
 			Vid_large_texture_draw(&vid_player.large_image[image_index_left][EYE_LEFT],
-				video_x_offset_bottom + (double)VP_PLAYER_UI_STATUS_THUMB_SHIFT_X, video_y_offset_bottom,
+				video_x_offset_bottom + 4.0, video_y_offset_bottom,
 				image_width_left, image_height_left);
 			Util_sync_unlock(&vid_player.texture_init_free_lock);
 		}
 	}
 
 	Util_str_free(&format_str);
-}
-
-/* ─────────────────────────────────────────────────────────────────────────────
- * 时间条 / seek 进度
- * 字号与 Vid_panel_player_draw_status 相同：均为 DEF_DRAW_TEXT_SCALE（Draw 内再 ×1.2 → C2D）。
- * ───────────────────────────────────────────────────────────────────────────*/
-void Vid_panel_player_draw_timebar(uint32_t color, uint64_t current_ts)
-{
-	Str_data format_str  = { 0, };
-	Str_data time_str[2] = { 0, };
-	const float txt_sc = DEF_DRAW_TEXT_SCALE;
-
-	Util_str_init(&format_str);
-	Util_str_init(&time_str[0]);
-	Util_str_init(&time_str[1]);
-
-	VidSeekEngineView sv = VidSeekEngine_get_view();
-	double current_bar_pos = DEF_UTIL_MS_TO_S_D(sv.display_pos_ms);
-
-	Util_convert_seconds_to_time(current_bar_pos, &time_str[0]);
-	Util_convert_seconds_to_time(DEF_UTIL_MS_TO_S_D(sv.duration_ms), &time_str[1]);
-
-	const float timebar_text_y = (float)VP_PROGRESS_Y - VP_TIMEBAR_TEXT_ABOVE_PROGRESS;
-
-	Util_str_format(&format_str, "%s/%s", DEF_STR_NEVER_NULL(&time_str[0]), DEF_STR_NEVER_NULL(&time_str[1]));
-	Draw(&format_str, VP_TIMEBAR_TIME_X, timebar_text_y, txt_sc, txt_sc, color);
-
-	if(sv.is_seeking)
-	{
-		Util_str_format(&format_str, "%s", "seeking...");
-		Draw(&format_str, VP_TIMEBAR_SEEK_X, timebar_text_y, txt_sc, txt_sc, color);
-	}
-	else if(vid_player.state == PLAYER_STATE_BUFFERING)
-	{
-		Util_str_format(&format_str, "buffering... (%.2f%%)", vid_player.buffer_progress);
-		Draw(&format_str, VP_TIMEBAR_SEEK_X, timebar_text_y, txt_sc, txt_sc, color);
-	}
-
-	(void)current_bar_pos;
-	(void)current_ts;
-
-	Util_str_free(&format_str);
-	Util_str_free(&time_str[0]);
-	Util_str_free(&time_str[1]);
 }

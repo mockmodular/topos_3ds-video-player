@@ -25,6 +25,7 @@ static SubFile side;
 static Recent history[HISTORY];
 static unsigned cursor, generation;
 static int64_t origin;
+static unsigned serial;
 unsigned vid_sub_embedded;
 
 static bool supported(enum AVCodecID id)
@@ -43,8 +44,14 @@ bool VidSub_filter(AVFormatContext *fmt)
     return active;
 }
 
+static void changed(void)
+{
+    __atomic_add_fetch(&serial, 1, __ATOMIC_ACQ_REL);
+}
+
 static void clear_recent(void)
 {
+    changed();
     for (unsigned i = 0; i < HISTORY; ++i) free(history[i].cue.text);
     memset(history, 0, sizeof(history));
     cursor = 0;
@@ -72,6 +79,7 @@ static void load_side(void)
 
 static void select_source(void)
 {
+    changed();
     selected = 0;
     for (int i = 0; i < count; ++i) {
         if (strcmp(pref.language, tracks[i].language)) continue;
@@ -171,6 +179,7 @@ void VidSub_step(VidSubPrefs *prefs, int delta)
         strcpy(prefs->language, t->language);
         prefs->occurrence = t->occurrence;
         pref = *prefs;
+        changed();
     }
     LightLock_Unlock(&lock);
 }
@@ -215,6 +224,7 @@ static void store_packet(const AVFormatContext *fmt, const AVPacket *pkt, const 
     free(history[cursor].cue.text);
     history[cursor] = (Recent){cue, pkt->stream_index};
     cursor = (cursor + 1) % HISTORY;
+    changed();
 done:
     LightLock_Unlock(&lock);
 }
@@ -343,4 +353,44 @@ bool VidSub_snapshot(int64_t ms, char out[SUB_TEXT_CAP])
     out[used] = 0;
     LightLock_Unlock(&lock);
     return used != 0;
+}
+
+unsigned VidSub_serial(void)
+{
+    return __atomic_load_n(&serial, __ATOMIC_ACQUIRE);
+}
+
+void VidSub_each(void (*line)(void *arg, int64_t start, int64_t end), void *arg)
+{
+    LightLock_Lock(&lock);
+    if (side.count) {
+        for (size_t i = 0; i < side.count; ++i)
+            if (side.items[i].text) line(arg, side.items[i].start, side.items[i].end);
+    } else if (VidSub_reading()) {
+        for (unsigned i = 0; i < HISTORY; ++i)
+            if (history[i].cue.text && history[i].stream == tracks[selected].stream)
+                line(arg, history[i].cue.start, history[i].cue.end);
+    }
+    LightLock_Unlock(&lock);
+}
+
+typedef struct { int64_t ms, best; int dir; bool found; } Neighbour;
+
+static void nearer(void *arg, int64_t start, int64_t end)
+{
+    Neighbour *n = arg;
+    (void)end;
+    if (n->dir > 0 ? start <= n->ms : start >= n->ms) return;
+    if (n->found && (n->dir > 0 ? start >= n->best : start <= n->best)) return;
+    n->best = start;
+    n->found = true;
+}
+
+bool VidSub_neighbour(int64_t ms, int dir, int64_t *start)
+{
+    /* Backwards: to the beginning of this line first, then to the one before it. */
+    Neighbour n = {.ms = dir > 0 ? ms + 200 : ms - 1200, .dir = dir};
+    VidSub_each(nearer, &n);
+    if (n.found) *start = n.best;
+    return n.found;
 }
